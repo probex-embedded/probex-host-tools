@@ -492,7 +492,10 @@ fn cortex_operation(
             .map(|()| l.t("Erase complete.", "擦除完成。").into());
     }
     if let TargetAction::Readback(range, path) = action {
-        let external = form.loader.as_ref().is_some_and(|loader| loader.external_flash);
+        let external = form
+            .loader
+            .as_ref()
+            .is_some_and(|loader| loader.external_flash);
         let custom_bus = !form.swd_targets.trim().is_empty() || !form.jtag_ir.trim().is_empty();
         if external || custom_bus || form.target_script()?.is_some() {
             return cortex_readback(runtime, probe, form, range, &path, work);
@@ -514,7 +517,7 @@ fn cortex_operation(
             .map(|region| region.region)
             .or_else(|| form.loader.as_ref().map(|loader| loader.flash));
         if !range.start.is_multiple_of(4)
-            || range.size % 4 != 0
+            || !range.size.is_multiple_of(4)
             || !known.is_some_and(|flash| flash.contains(range))
         {
             let _ = session.finish();
@@ -676,7 +679,7 @@ fn cortex_readback(
         form.loader.as_ref().map(|loader| loader.flash)
     };
     if !range.start.is_multiple_of(4)
-        || range.size % 4 != 0
+        || !range.size.is_multiple_of(4)
         || !known.is_some_and(|flash| flash.contains(range))
     {
         return Err("Readback must be word-aligned and within the selected flash region".into());
@@ -724,11 +727,13 @@ fn cortex_readback(
                 },
             )
         } else {
-            let message = readback_to_file(path, range.size, work, |offset, size| {
-                arm.read_bytes(range.start + offset, size as usize)
-            })?;
-            note = Some(message);
-            Ok(())
+            arm.read_with_flash_hooks(script, &mut globals, &mut report, |arm| {
+                let message = readback_to_file(path, range.size, work, |offset, size| {
+                    arm.read_bytes(range.start + offset, size as usize)
+                })?;
+                note = Some(message);
+                Ok(())
+            })
         }
     })();
     arm.disconnect(script, &mut globals, &mut report, result)?;

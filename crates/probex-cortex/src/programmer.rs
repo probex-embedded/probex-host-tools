@@ -568,6 +568,27 @@ impl<'a> Arm<'a> {
         self.read(address, bytes)
     }
 
+    pub fn read_with_flash_hooks(
+        &mut self,
+        script: Option<&Script>,
+        globals: &mut Option<BTreeMap<String, i64>>,
+        report: &mut dyn FnMut(Progress),
+        read: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let hooks = script.is_some_and(|script| {
+            script.has("HandleBeforeFlashProg") || script.has("HandleAfterFlashProg")
+        });
+        if !hooks {
+            return read(self);
+        }
+        self.halt()?;
+        self.hook(script, "AfterHalt", globals, report)?;
+        self.hook(script, "HandleBeforeFlashProg", globals, report)?;
+        let outcome = read(self);
+        let after = self.hook(script, "HandleAfterFlashProg", globals, report);
+        combine(outcome, after, "HandleAfterFlashProg")
+    }
+
     pub fn read_attached_flm(
         &mut self,
         loader: &Loader,
@@ -592,16 +613,39 @@ impl<'a> Arm<'a> {
             })?;
             self.halt()?;
             self.hook(script, "AfterHalt", globals, report)?;
-            self.with_flash_work_area(loader, &layout, |arm| {
-                arm.upload_loader(loader, &layout)?;
-                arm.phase(loader, &layout, settings.cpu_hz, 3, |arm| {
-                    let mut reader = |address: u32, size: usize| arm.read(address, size);
-                    read(&mut reader)
+            self.hook(script, "HandleBeforeFlashProg", globals, report)?;
+            let outcome = (|| {
+                if script.is_some_and(|script| script.has("PrepareFlashWorkArea")) {
+                    let ram = layout.ram;
+                    let prepared = self.hook_with_args(
+                        script,
+                        "PrepareFlashWorkArea",
+                        globals,
+                        report,
+                        [u64::from(ram.start), u64::from(ram.size), 0, 0],
+                    );
+                    let released = self.hook(script, "FinishFlashWorkArea", globals, report);
+                    combine(
+                        prepared,
+                        released,
+                        "Releasing Flashloader RAM initialization resources",
+                    )?;
+                }
+                self.with_flash_work_area(loader, &layout, |arm| {
+                    arm.upload_loader(loader, &layout)?;
+                    arm.phase(loader, &layout, settings.cpu_hz, 3, |arm| {
+                        let mut reader = |address: u32, size: usize| arm.read(address, size);
+                        read(&mut reader)
+                    })
                 })
-            })
+            })();
+            let after = self.hook(script, "HandleAfterFlashProg", globals, report);
+            combine(outcome, after, "HandleAfterFlashProg")
         } else {
-            let mut reader = |address: u32, size: usize| self.read(address, size);
-            read(&mut reader)
+            self.read_with_flash_hooks(script, globals, report, |arm| {
+                let mut reader = |address: u32, size: usize| arm.read(address, size);
+                read(&mut reader)
+            })
         }
     }
 
@@ -2597,6 +2641,34 @@ mod tests {
             "../../../desktop/examples/cortex-m-attach.hpscript"
         ))
         .unwrap();
+    }
+
+    #[test]
+    fn read_with_flash_hooks_halts_and_runs_before_and_after_hooks() {
+        let script = Script::parse(
+            "int HandleBeforeFlashProg(void) { return 0; } \
+             int HandleAfterFlashProg(void) { return 0; }",
+        )
+        .unwrap();
+        let mut wire = MockCortexWire::default();
+        let mut messages = Vec::new();
+        {
+            let mut arm = Arm::from_session(&mut wire, 1_000_000, ArmLink::Swd, 0, None);
+            let mut globals = None;
+            arm.read_with_flash_hooks(
+                Some(&script),
+                &mut globals,
+                &mut |event| {
+                    if let Progress::Message(message) = event {
+                        messages.push(message);
+                    }
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(wire.calls, ["arm_core_halt"]);
+        assert_eq!(messages, ["HandleBeforeFlashProg", "HandleAfterFlashProg"]);
     }
 
     #[cfg(feature = "catalog")]

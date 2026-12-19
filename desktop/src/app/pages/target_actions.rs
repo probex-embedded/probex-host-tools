@@ -486,9 +486,49 @@ fn cortex_operation(
     work: &Work<'_>,
 ) -> Result<String, String> {
     let l = work.language;
+    form.check_jtag_supported()?;
     if let TargetAction::Erase(range) = action {
         return cortex_erase(runtime, probe, form, range, work)
             .map(|()| l.t("Erase complete.", "擦除完成。").into());
+    }
+    if let TargetAction::Readback(range, path) = action {
+        let external = form.loader.as_ref().is_some_and(|loader| loader.external_flash);
+        let custom_bus = !form.swd_targets.trim().is_empty() || !form.jtag_ir.trim().is_empty();
+        if external || custom_bus || form.target_script()?.is_some() {
+            return cortex_readback(runtime, probe, form, range, &path, work);
+        }
+        let link = if form.jtag {
+            Link::ArmJtag
+        } else {
+            Link::ArmSwd
+        };
+        let session = runtime
+            .open_target(
+                probe,
+                link.target_link(form.ap, form.bypass_ir_bits, 0),
+                clock,
+            )
+            .map_err(format_error)?;
+        let known = form
+            .sequence_flash()
+            .map(|region| region.region)
+            .or_else(|| form.loader.as_ref().map(|loader| loader.flash));
+        if !range.start.is_multiple_of(4)
+            || range.size % 4 != 0
+            || !known.is_some_and(|flash| flash.contains(range))
+        {
+            let _ = session.finish();
+            return Err(
+                "Readback must be word-aligned and within the selected flash region".into(),
+            );
+        }
+        let message = readback_to_file(&path, range.size, work, |offset, size| {
+            session
+                .read_memory(range.start + offset, size)
+                .map_err(format_error)
+        })?;
+        session.finish().map_err(format_error)?;
+        return Ok(message);
     }
     if matches!(action, TargetAction::Identify) {
         let mut client = runtime.clone();
@@ -528,25 +568,6 @@ fn cortex_operation(
                 .map_err(format_error)?;
             l.t("Target reset requested.", "已发出目标复位请求。")
                 .to_owned()
-        }
-        TargetAction::Readback(range, path) => {
-            let known = form
-                .sequence_flash()
-                .map(|region| region.region)
-                .or_else(|| form.loader.as_ref().map(|loader| loader.flash));
-            if !range.start.is_multiple_of(4)
-                || range.size % 4 != 0
-                || !known.is_some_and(|flash| flash.contains(range))
-            {
-                return Err(
-                    "Readback must be word-aligned and within the selected flash region".into(),
-                );
-            }
-            readback_to_file(&path, range.size, work, |offset, size| {
-                session
-                    .read_memory(range.start + offset, size)
-                    .map_err(format_error)
-            })?
         }
         _ => unreachable!(),
     };
@@ -630,6 +651,88 @@ fn cortex_erase(
         }
     })();
     arm.disconnect(script, &mut globals, &mut report, result)
+}
+
+fn cortex_readback(
+    runtime: &RuntimeClient,
+    probe: &str,
+    form: &CortexForm,
+    range: Range,
+    path: &Path,
+    work: &Work<'_>,
+) -> Result<String, String> {
+    work.cancel.check()?;
+    let settings = form.settings(probe.to_owned())?;
+    let bank = form
+        .catalog
+        .as_ref()
+        .and_then(|catalog| catalog.devices.get(form.device))
+        .and_then(|device| device.banks.get(form.bank));
+    let known = if let Some(region) = form.sequence_flash() {
+        Some(region.region)
+    } else if let (Some(loader), Some(bank)) = (form.loader.as_ref(), bank) {
+        Some(programmer::flm_geometry(loader, bank, &settings)?)
+    } else {
+        form.loader.as_ref().map(|loader| loader.flash)
+    };
+    if !range.start.is_multiple_of(4)
+        || range.size % 4 != 0
+        || !known.is_some_and(|flash| flash.contains(range))
+    {
+        return Err("Readback must be word-aligned and within the selected flash region".into());
+    }
+    let memory_ap = form
+        .loader
+        .as_ref()
+        .and_then(|loader| loader.fixed)
+        .map(|fixed| fixed.memory_ap);
+    let wire = runtime.open_cortex_wire(probe).map_err(format_error)?;
+    work.cancel.check()?;
+    let mut arm = programmer::Arm::from_wire(
+        wire,
+        settings.clock_hz,
+        settings.link,
+        settings.ap,
+        memory_ap,
+    );
+    arm.set_cancel_check(|| work.cancel.check());
+    arm.set_dfp_inputs(settings.dfp_inputs.clone());
+    let script = settings.script.as_ref();
+    let mut globals = None;
+    let mut report = |event| work.report(event);
+    let mut note = None;
+    let result = (|| {
+        let dpidr = arm.attach(script, &mut globals, &mut report)?;
+        if let Some(loader) = form.loader.as_ref().filter(|loader| loader.external_flash) {
+            let bank = bank.ok_or("Select a Flash bank")?;
+            arm.read_attached_flm(
+                loader,
+                bank,
+                &settings,
+                dpidr,
+                programmer::FlashHooks {
+                    script,
+                    globals: &mut globals,
+                    report: &mut report,
+                },
+                |read| {
+                    let message = readback_to_file(path, range.size, work, |offset, size| {
+                        read(range.start + offset, size as usize)
+                    })?;
+                    note = Some(message);
+                    Ok(())
+                },
+            )
+        } else {
+            let message = readback_to_file(path, range.size, work, |offset, size| {
+                arm.read_bytes(range.start + offset, size as usize)
+            })?;
+            note = Some(message);
+            Ok(())
+        }
+    })();
+    arm.disconnect(script, &mut globals, &mut report, result)?;
+    Ok(note.unwrap_or_default())
 }
 
 fn readback_to_file(

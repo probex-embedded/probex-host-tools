@@ -252,6 +252,10 @@ fn stm32n6_board_selection_binds_the_exact_xspi_loader() {
             );
             assert_eq!(loader.regions, [(0, 64 << 10)]);
             assert_eq!(bank.ram.unwrap().start, 0x3418_0408);
+            assert_eq!(
+                probex_cortex::programmer::flash_transaction_limit(bank),
+                u64::from(size)
+            );
         }
     }
 }

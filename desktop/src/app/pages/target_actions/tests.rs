@@ -118,3 +118,25 @@ fn readback_streams_images_larger_than_one_mib() {
         ((length / READ_BATCH) - 1) as u8
     );
 }
+
+#[test]
+fn swd_only_stm32_targets_reject_jtag_and_reset_transport() {
+    let catalog = Arc::new(Catalog::bundled());
+    let index = catalog
+        .devices
+        .iter()
+        .position(|device| device.name == "STM32WL43CCVx")
+        .expect("STM32WL43CCVx in bundled catalog");
+    let mut form = CortexForm {
+        catalog: Some(catalog),
+        jtag: true,
+        ..Default::default()
+    };
+    form.select(index, None).unwrap();
+    assert!(!form.jtag);
+    assert!(!form.supports_jtag());
+
+    form.jtag = true;
+    let err = form.settings("probe".into()).err().unwrap();
+    assert!(err.contains("SWD"));
+}

@@ -120,6 +120,37 @@ fn readback_streams_images_larger_than_one_mib() {
 }
 
 #[test]
+fn pending_loader_rejects_readback_and_erase_actions() {
+    use crate::app::async_ops::Operation;
+
+    let ctx = egui::Context::default();
+    let mut app = crate::app::e2e_tests::mock_app(&ctx);
+    let folder = tempfile::tempdir().unwrap();
+    let output = folder.path().join("readback.bin");
+    app.loader_pending = true;
+    app.run_target_action(TargetAction::Readback(
+        Range::new(0, 4).unwrap(),
+        output.clone(),
+    ));
+    assert!(app
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("Flashloader")));
+    assert!(!app.async_ops.in_flight(Operation::TargetAction));
+    assert!(app.transfer.is_none());
+    assert!(!output.exists());
+
+    app.error = None;
+    app.run_target_action(TargetAction::Erase(None));
+    assert!(app
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("Flashloader")));
+    assert!(!app.async_ops.in_flight(Operation::TargetAction));
+    assert!(app.transfer.is_none());
+}
+
+#[test]
 fn swd_only_stm32_targets_reject_jtag_and_reset_transport() {
     let catalog = Arc::new(Catalog::bundled());
     let index = catalog

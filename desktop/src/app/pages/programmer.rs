@@ -450,7 +450,7 @@ impl App {
                                 egui::Label::new(l.t("Debug interface", "调试接口")).wrap(),
                             );
                             self.cortex
-                                .transport_control(ui, self.hardware.as_ref().map(|h| &h.support));
+                                .transport_control(ui, l, self.hardware.as_ref().map(|h| &h.support));
                             ui.end_row();
 
                             ui.add_sized(

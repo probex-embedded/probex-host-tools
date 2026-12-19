@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
+mod readback;
 mod riscv;
 
 use super::super::*;
@@ -9,6 +10,7 @@ use crate::{
 };
 use probex_proto::{ResetDelay, ResetKind, ResetRequest};
 use probex_runtime::{RuntimeClient, TargetLink};
+use readback::cortex_readback;
 use riscv::riscv_operation;
 
 const READ_BATCH: u32 = 4096;
@@ -157,7 +159,10 @@ impl App {
         bank_span: Option<(u32, u32)>,
     ) {
         let l = self.prefs.language;
-        let idle = !self.transfer_busy() && !self.pending && self.hardware.is_some();
+        let idle = !self.transfer_busy()
+            && !self.pending
+            && !self.loader_pending
+            && self.hardware.is_some();
         let has_erase = self.program_mode == ProgrammerMode::Hpm
             || self.cortex.loader.is_some()
             || self.cortex.sequence_flash().is_some()
@@ -391,6 +396,19 @@ impl App {
     }
 
     fn run_target_action(&mut self, action: TargetAction) {
+        if self.loader_pending
+            && matches!(&action, TargetAction::Readback(..) | TargetAction::Erase(_))
+        {
+            let l = self.prefs.language;
+            self.error = Some(
+                l.t(
+                    "Wait for the Flashloader to finish loading",
+                    "等待 Flashloader 加载完成",
+                )
+                .to_owned(),
+            );
+            return;
+        }
         if self.async_ops.in_flight(Operation::TargetAction) {
             return;
         }
@@ -486,9 +504,52 @@ fn cortex_operation(
     work: &Work<'_>,
 ) -> Result<String, String> {
     let l = work.language;
+    form.check_jtag_supported()?;
     if let TargetAction::Erase(range) = action {
         return cortex_erase(runtime, probe, form, range, work)
             .map(|()| l.t("Erase complete.", "擦除完成。").into());
+    }
+    if let TargetAction::Readback(range, path) = action {
+        let external = form
+            .loader
+            .as_ref()
+            .is_some_and(|loader| loader.external_flash);
+        let custom_bus = !form.swd_targets.trim().is_empty() || !form.jtag_ir.trim().is_empty();
+        if external || custom_bus || form.target_script()?.is_some() {
+            return cortex_readback(runtime, probe, form, range, &path, work);
+        }
+        let link = if form.jtag {
+            Link::ArmJtag
+        } else {
+            Link::ArmSwd
+        };
+        let session = runtime
+            .open_target(
+                probe,
+                link.target_link(form.ap, form.bypass_ir_bits, 0),
+                clock,
+            )
+            .map_err(format_error)?;
+        let known = form
+            .sequence_flash()
+            .map(|region| region.region)
+            .or_else(|| form.loader.as_ref().map(|loader| loader.flash));
+        if !range.start.is_multiple_of(4)
+            || !range.size.is_multiple_of(4)
+            || !known.is_some_and(|flash| flash.contains(range))
+        {
+            let _ = session.finish();
+            return Err(
+                "Readback must be word-aligned and within the selected flash region".into(),
+            );
+        }
+        let message = readback_to_file(&path, range.size, work, |offset, size| {
+            session
+                .read_memory(range.start + offset, size)
+                .map_err(format_error)
+        })?;
+        session.finish().map_err(format_error)?;
+        return Ok(message);
     }
     if matches!(action, TargetAction::Identify) {
         let mut client = runtime.clone();
@@ -528,25 +589,6 @@ fn cortex_operation(
                 .map_err(format_error)?;
             l.t("Target reset requested.", "已发出目标复位请求。")
                 .to_owned()
-        }
-        TargetAction::Readback(range, path) => {
-            let known = form
-                .sequence_flash()
-                .map(|region| region.region)
-                .or_else(|| form.loader.as_ref().map(|loader| loader.flash));
-            if !range.start.is_multiple_of(4)
-                || range.size % 4 != 0
-                || !known.is_some_and(|flash| flash.contains(range))
-            {
-                return Err(
-                    "Readback must be word-aligned and within the selected flash region".into(),
-                );
-            }
-            readback_to_file(&path, range.size, work, |offset, size| {
-                session
-                    .read_memory(range.start + offset, size)
-                    .map_err(format_error)
-            })?
         }
         _ => unreachable!(),
     };

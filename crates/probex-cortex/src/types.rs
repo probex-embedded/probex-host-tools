@@ -141,6 +141,10 @@ impl Bank {
         }
     }
 
+    pub(crate) fn is_stm32n6_xspi(&self) -> bool {
+        matches!(self.origin, Origin::Stm32N6(_))
+    }
+
     #[cfg(feature = "bundled-catalog")]
     pub(crate) fn is_pyocd(&self) -> bool {
         matches!(self.origin, Origin::Pyocd(_))

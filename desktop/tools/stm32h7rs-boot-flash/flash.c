@@ -134,10 +134,16 @@ uint32_t EraseSector(uint32_t address)
         return result;
     }
     const uint32_t sector = (address - BASE) / SECTOR;
+    const uint32_t cache = suspend_dcache();
     const uint32_t erase = (control & ~(LOCK | ALL_BANKS | SECTOR_SELECT)) | SER | (sector << 6);
     F(CR) = erase;
     F(CR) = erase | START;
-    return finish(control, command_result());
+    const uint32_t status = finish(control, command_result());
+    if (cache & DC) {
+        REG32(SCB_CCR) = cache;
+        sync();
+    }
+    return status;
 }
 
 uint32_t ProgramPage(uint32_t address, uint32_t size, const uint16_t *data)

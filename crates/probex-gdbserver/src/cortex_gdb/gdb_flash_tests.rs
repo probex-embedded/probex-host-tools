@@ -1440,3 +1440,181 @@ fn ambiguous_dwt_hits_consume_all_matches_without_guessing() {
     );
     assert_eq!(matched, [0xe000_1038, 0xe000_1058]);
 }
+
+#[test]
+fn stm32h7rs_xspi_read_attached_flm_initializes_and_restores_work_ram() {
+    struct XspiReadTarget {
+        bytes: BTreeMap<u32, u8>,
+        regs: [u32; 21],
+        loader: probex_cortex::flm::Loader,
+        mapped: bool,
+        events: Vec<(u32, u32)>,
+    }
+    struct SharedXspi(Arc<Mutex<XspiReadTarget>>);
+    impl TunnelTransport for SharedXspi {
+        fn exchange(&mut self, tunnel: u8, req: &[u8]) -> Result<Vec<u8>, TransportError> {
+            let mut target = self.0.lock().unwrap();
+            let mut response = vec![req[0], 0];
+            match (tunnel, req[0]) {
+                (0, 1) => response.extend([2, 0, 0, 0xf4, 0x1f, 1, 0, 0, 0]),
+                (0, 0x23) => {}
+                (3, 1) => {
+                    response.extend([1, 0, 0, 0]);
+                    response.extend(0x2ba0_1477u32.to_le_bytes());
+                }
+                (3, 2) => {
+                    response.extend([1, 0, 0, 0]);
+                    if req[5] & 2 != 0 {
+                        response.extend(0xf000_0000u32.to_le_bytes());
+                    }
+                }
+                (3, 3) => {
+                    let addr = u32::from_le_bytes(req[5..9].try_into().unwrap());
+                    let len = u32::from(u16::from_le_bytes(req[9..11].try_into().unwrap())) * 4;
+                    match addr {
+                        CPUID => response.extend(0x411f_c271u32.to_le_bytes()),
+                        DHCSR => response.extend((1u32 << 17).to_le_bytes()),
+                        a if a >= target.loader.flash.start && !target.mapped => {
+                            response.extend(std::iter::repeat_n(0xee, len as usize));
+                        }
+                        _ => {
+                            for a in addr..addr + len {
+                                response.push(*target.bytes.get(&a).unwrap_or(&0));
+                            }
+                        }
+                    }
+                }
+                (3, 4) => {
+                    let addr = u32::from_le_bytes(req[5..9].try_into().unwrap());
+                    if addr == DHCSR {
+                        if req[13] & 3 == 1 {
+                            let base = target.regs[14] & !1;
+                            let entry = (target.regs[15] & !1) - base - 4;
+                            if entry == target.loader.init {
+                                assert_eq!(target.regs[2], 3);
+                                target.mapped = true;
+                                target.events.push((entry, 3));
+                            } else if Some(entry) == target.loader.uninit {
+                                assert_eq!(target.regs[0], 3);
+                                target.mapped = false;
+                                target.events.push((entry, 3));
+                            } else {
+                                panic!("unexpected FLM entry {entry:#x}");
+                            }
+                            target.regs[0] = 0;
+                            target.regs[15] = base;
+                            target.bytes.extend((DFSR..).zip(2u32.to_le_bytes()));
+                        }
+                    } else {
+                        target.bytes.extend((addr..).zip(req[13..].iter().copied()));
+                    }
+                }
+                (3, 9) => {
+                    response.push(req[6]);
+                    for record in req[7..].chunks_exact(6) {
+                        let slot = &mut target.regs[usize::from(record[1])];
+                        if record[0] == 1 {
+                            *slot = u32::from_le_bytes(record[2..6].try_into().unwrap());
+                        }
+                        response.push(0);
+                        response.extend(slot.to_le_bytes());
+                    }
+                }
+                (3, 0x0e) => response[1] = FirmwareStatus::UnsupportedOpcode as u8,
+                other => panic!("unexpected tunnel command {other:?}"),
+            }
+            Ok(response)
+        }
+        fn exchange_stream(
+            &mut self,
+            tunnel: u8,
+            data: &[u8],
+        ) -> Result<Vec<Vec<u8>>, TransportError> {
+            Ok(vec![self.exchange(tunnel, data)?])
+        }
+        fn max_payload(&self) -> usize {
+            8180
+        }
+        fn set_max_payload(&mut self, _: usize) {}
+        fn set_session_nonce(&mut self, _: u32) {}
+        fn exchange_deferred_response_with_status(
+            &mut self,
+            _: u8,
+            _: &[Vec<u8>],
+        ) -> Result<(Vec<u8>, u8), TransportError> {
+            panic!("unexpected debug stream")
+        }
+    }
+
+    let catalog = Catalog::bundled();
+    let device = catalog
+        .devices
+        .iter()
+        .find(|device| device.name == "STM32H7S7L8HxH")
+        .unwrap();
+    let bank = device
+        .banks
+        .iter()
+        .find(|bank| bank.is_external_flash())
+        .unwrap();
+    let loader = catalog.loader(bank).unwrap();
+    let ram = bank.ram.unwrap();
+    let mut config = settings(&device.core, Some(ram), "");
+    config.ap = device.ap;
+    config.script = None;
+    config.stack_bytes = probex_cortex::programmer::default_stack(&loader, config.ram);
+
+    let mut bytes = BTreeMap::new();
+    let payload: Vec<u8> = (0..16u8).collect();
+    bytes.extend((loader.flash.start..).zip(payload.iter().copied()));
+    bytes.extend((ram.start..ram.start + ram.size).map(|a| (a, 0x5a)));
+    let target = Arc::new(Mutex::new(XspiReadTarget {
+        bytes,
+        regs: [0; 21],
+        loader: loader.clone(),
+        mapped: false,
+        events: Vec::new(),
+    }));
+    let mut session = Session::new(Box::new(SharedXspi(target.clone())));
+    session.init().unwrap();
+    let mut arm = probex_cortex::programmer::Arm::from_wire(
+        Box::new(session),
+        config.clock_hz,
+        config.link,
+        config.ap,
+        None,
+    );
+    let mut globals = None;
+    let mut report = |_| {};
+    let mut read_back = Vec::new();
+    let dpidr = arm.attach(None, &mut globals, &mut report).unwrap();
+    let res = arm.read_attached_flm(
+        &loader,
+        bank,
+        &config,
+        dpidr,
+        probex_cortex::programmer::FlashHooks {
+            script: None,
+            globals: &mut globals,
+            report: &mut report,
+        },
+        |read| {
+            read_back = read(loader.flash.start, payload.len())?;
+            Ok(())
+        },
+    );
+    arm.disconnect(None, &mut globals, &mut report, res)
+        .unwrap();
+
+    assert_eq!(read_back, payload);
+    let target = target.lock().unwrap();
+    assert!(!target.mapped);
+    assert_eq!(
+        target.events,
+        [(loader.init, 3), (loader.uninit.unwrap(), 3)]
+    );
+    let restored: Vec<u8> = (ram.start..ram.start + ram.size)
+        .map(|a| target.bytes[&a])
+        .collect();
+    assert_eq!(restored, vec![0x5a; ram.size as usize]);
+}

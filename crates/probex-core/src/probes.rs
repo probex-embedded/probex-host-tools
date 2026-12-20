@@ -11,9 +11,59 @@
 //! **The search is expensive**, and not because of anything here: see
 //! [`UsbTransport::open_resolved`] for the measurement and the reason.
 
+use std::path::PathBuf;
+
 use nusb::MaybeFuture;
 
 use crate::usb::{ProbeInfo, TransportError, LEGACY_PID, PID, VID};
+
+/// External byte-stream proxy carrying raw ProbeX V2.0 wire frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProxyEndpoint {
+    Tcp(String),
+    Unix(PathBuf),
+}
+
+impl ProxyEndpoint {
+    pub(crate) fn parse(selector: &str) -> Option<Self> {
+        let trimmed = selector.trim();
+        if let Some(addr) = trimmed.strip_prefix("tcp://") {
+            let addr = addr.trim();
+            if !addr.is_empty() && !addr.chars().any(char::is_whitespace) && addr.contains(':') {
+                return Some(Self::Tcp(addr.to_owned()));
+            }
+            return None;
+        }
+        if let Some(path) = trimmed.strip_prefix("unix://") {
+            let path = path.trim();
+            if !path.is_empty() {
+                return Some(Self::Unix(PathBuf::from(path)));
+            }
+            return None;
+        }
+        None
+    }
+
+    pub(crate) fn uri(&self) -> String {
+        match self {
+            Self::Tcp(addr) => format!("tcp://{addr}"),
+            Self::Unix(path) => format!("unix://{}", path.display()),
+        }
+    }
+
+    pub(crate) fn bus_label(&self) -> &'static str {
+        match self {
+            Self::Tcp(_) => "tcp",
+            Self::Unix(_) => "unix",
+        }
+    }
+}
+
+/// Resolve a stream-proxy URI (`tcp://host:port` or `unix:///path`) without USB scanning.
+#[must_use]
+pub fn resolve_proxy_probe(selector: &str) -> Option<ResolvedProbe> {
+    ProxyEndpoint::parse(selector).map(|ep| ResolvedProbe(ResolvedTarget::Proxy(ep)))
+}
 
 fn is_probe_usb_id(vid: u16, pid: u16) -> bool {
     vid == VID && (pid == PID || pid == LEGACY_PID)
@@ -25,7 +75,7 @@ pub fn list_probes() -> Result<Vec<ProbeInfo>, TransportError> {
         .map_err(|error| TransportError::Enumeration(error.to_string()))?;
     Ok(devices
         .filter(|device| is_probe_usb_id(device.vendor_id(), device.product_id()))
-        .map(|device| ResolvedProbe(device).description())
+        .map(|device| ResolvedProbe(ResolvedTarget::Usb(device)).description())
         .collect())
 }
 
@@ -75,60 +125,98 @@ pub fn firmware_present() -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone)]
+pub(crate) enum ResolvedTarget {
+    Usb(nusb::DeviceInfo),
+    Proxy(ProxyEndpoint),
+}
+
 /// A probe that has been found, so that opening it does not search again.
 ///
-/// **Opaque on purpose.** What is inside is `nusb`'s snapshot of the device, and
-/// nothing outside this module has any business reading it - what a caller does
-/// with a `ResolvedProbe` is hand it back to [`UsbTransport::open_resolved`].
+/// **Opaque on purpose.** What is inside is either `nusb`'s snapshot of a USB
+/// device or a parsed stream-proxy endpoint (`tcp://` / `unix://`), and nothing
+/// outside this module has any business reading it - what a caller does with a
+/// `ResolvedProbe` is hand it back to [`UsbTransport::open_resolved`].
 #[derive(Clone)]
-pub struct ResolvedProbe(nusb::DeviceInfo);
+pub struct ResolvedProbe(ResolvedTarget);
 
 impl ResolvedProbe {
     /// Inventory metadata from the same enumeration, without opening USB or
     /// searching again when the daemon also needs to remember this device.
     #[must_use]
     pub fn description(&self) -> ProbeInfo {
-        let device = &self.0;
-        let bus_id = device.bus_id().to_owned();
-        let address = device.device_address();
-        ProbeInfo {
-            id: format!("{bus_id}:{address}"),
-            label: device.product_string().unwrap_or("HPM Prober").to_owned(),
-            vendor_id: VID,
-            product_id: device.product_id(),
-            bus_id,
-            address,
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-            port_path: device.port_chain().to_vec(),
-            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-            port_path: Vec::new(),
-            speed: device.speed().map(|speed| format!("{speed:?}")),
-            manufacturer: device.manufacturer_string().map(str::to_owned),
-            product: device.product_string().map(str::to_owned),
-            serial_number: device.serial_number().map(str::to_owned),
+        match &self.0 {
+            ResolvedTarget::Usb(device) => {
+                let bus_id = device.bus_id().to_owned();
+                let address = device.device_address();
+                ProbeInfo {
+                    id: format!("{bus_id}:{address}"),
+                    label: device.product_string().unwrap_or("HPM Prober").to_owned(),
+                    vendor_id: VID,
+                    product_id: device.product_id(),
+                    bus_id,
+                    address,
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                    port_path: device.port_chain().to_vec(),
+                    #[cfg(not(any(
+                        target_os = "linux",
+                        target_os = "macos",
+                        target_os = "windows"
+                    )))]
+                    port_path: Vec::new(),
+                    speed: device.speed().map(|speed| format!("{speed:?}")),
+                    manufacturer: device.manufacturer_string().map(str::to_owned),
+                    product: device.product_string().map(str::to_owned),
+                    serial_number: device.serial_number().map(str::to_owned),
+                }
+            }
+            ResolvedTarget::Proxy(endpoint) => {
+                let uri = endpoint.uri();
+                ProbeInfo {
+                    id: uri.clone(),
+                    label: "ProbeX Stream Proxy".to_owned(),
+                    vendor_id: 0,
+                    product_id: 0,
+                    bus_id: endpoint.bus_label().to_owned(),
+                    address: 0,
+                    port_path: Vec::new(),
+                    speed: Some("Proxy".to_owned()),
+                    manufacturer: None,
+                    product: Some("ProbeX Stream Proxy".to_owned()),
+                    serial_number: Some(uri),
+                }
+            }
         }
     }
 
-    /// The device `nusb` found, for the transport that opens it.
-    pub(crate) fn info(&self) -> &nusb::DeviceInfo {
+    /// The resolved target, for the transport that opens it.
+    pub(crate) fn target(&self) -> &ResolvedTarget {
         &self.0
     }
 
-    /// `bus:address`, the same identity `probe_id` takes.
+    /// `bus:address` for USB probes, or normalized proxy URI for stream proxies.
     #[must_use]
     pub fn id(&self) -> String {
-        format!("{}:{}", self.0.bus_id(), self.0.device_address())
+        match &self.0 {
+            ResolvedTarget::Usb(device) => {
+                format!("{}:{}", device.bus_id(), device.device_address())
+            }
+            ResolvedTarget::Proxy(endpoint) => endpoint.uri(),
+        }
     }
 
-    /// Physical USB attachment, stable across address and RAM-firmware changes.
-    /// This identifies the probe port, not the target board or its firmware.
+    /// Physical attachment identity, stable across address and RAM-firmware changes.
+    /// This identifies the probe port or proxy endpoint, not the target board.
     pub fn recovery_identity(&self) -> String {
-        format!(
-            "{:04x}:{}:{:?}",
-            self.0.vendor_id(),
-            self.0.bus_id(),
-            self.0.port_chain()
-        )
+        match &self.0 {
+            ResolvedTarget::Usb(device) => format!(
+                "{:04x}:{}:{:?}",
+                device.vendor_id(),
+                device.bus_id(),
+                device.port_chain()
+            ),
+            ResolvedTarget::Proxy(endpoint) => format!("proxy:{}", endpoint.uri()),
+        }
     }
 }
 
@@ -143,17 +231,18 @@ pub fn resolve_all() -> Result<Vec<ResolvedProbe>, TransportError> {
         .map_err(|error| TransportError::Enumeration(error.to_string()))?;
     Ok(devices
         .filter(|device| is_probe_usb_id(device.vendor_id(), device.product_id()))
-        .map(ResolvedProbe)
+        .map(|device| ResolvedProbe(ResolvedTarget::Usb(device)))
         .collect())
 }
 
 /// Find a probe and remember it, so the search is paid once.
 ///
-/// **This is the expensive half of opening** - see
-/// [`UsbTransport::open_resolved`] for what it costs and why. A caller that
-/// opens the same probe more than once, or that wants the search off a
-/// debugger's critical path, holds one of these between openings.
+/// Supports USB selectors (`any`, `BUS:ADDR`) as well as stream-proxy URIs
+/// (`tcp://host:port`, `unix:///path`), which bypass USB enumeration entirely.
 pub fn resolve_probe(probe_id: &str) -> Result<ResolvedProbe, TransportError> {
+    if let Some(proxy) = resolve_proxy_probe(probe_id) {
+        return Ok(proxy);
+    }
     let info = nusb::list_devices()
         .wait()
         .map_err(|error| TransportError::Enumeration(error.to_string()))?
@@ -163,7 +252,7 @@ pub fn resolve_probe(probe_id: &str) -> Result<ResolvedProbe, TransportError> {
                     || format!("{}:{}", device.bus_id(), device.device_address()) == probe_id)
         })
         .ok_or_else(|| TransportError::NotFound(probe_id.to_owned()))?;
-    Ok(ResolvedProbe(info))
+    Ok(ResolvedProbe(ResolvedTarget::Usb(info)))
 }
 
 pub fn auto_select_probe() -> Result<ProbeInfo, TransportError> {
@@ -183,7 +272,7 @@ pub fn auto_select_probe() -> Result<ProbeInfo, TransportError> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_probe_usb_id;
+    use super::{is_probe_usb_id, resolve_probe, resolve_proxy_probe};
 
     #[test]
     fn accepts_current_and_legacy_probe_ids_only() {
@@ -192,5 +281,26 @@ mod tests {
         assert!(!is_probe_usb_id(0x34b7, 0x8001));
         assert!(!is_probe_usb_id(0x34b7, 0x0009));
         assert!(!is_probe_usb_id(0x1234, 0x8003));
+    }
+
+    #[test]
+    fn resolves_tcp_and_unix_proxy_uris_without_usb() {
+        let tcp = resolve_probe("tcp://127.0.0.1:7799").unwrap();
+        assert_eq!(tcp.id(), "tcp://127.0.0.1:7799");
+        assert_eq!(tcp.recovery_identity(), "proxy:tcp://127.0.0.1:7799");
+        let desc = tcp.description();
+        assert_eq!(desc.bus_id, "tcp");
+        assert_eq!(desc.serial_number.as_deref(), Some("tcp://127.0.0.1:7799"));
+
+        let unix = resolve_proxy_probe("unix:///tmp/probex.sock").unwrap();
+        assert_eq!(unix.id(), "unix:///tmp/probex.sock");
+        assert_eq!(unix.description().bus_id, "unix");
+
+        assert!(resolve_proxy_probe("tcp://").is_none());
+        assert!(resolve_proxy_probe("tcp://no-port").is_none());
+        assert!(resolve_proxy_probe("tcp://127.0.0.1:7799 extra").is_none());
+        assert!(resolve_proxy_probe("unix://").is_none());
+        assert!(resolve_proxy_probe("any").is_none());
+        assert!(resolve_proxy_probe("001:002").is_none());
     }
 }

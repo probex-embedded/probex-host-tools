@@ -30,7 +30,7 @@ pub use periodic_region::{
 pub use errors::{FirmwareStatus, ProberError};
 pub use probes::{
     auto_select_probe, boot_rom_pid, firmware_present, list_probes, resolve_all, resolve_probe,
-    ResolvedProbe, BOOT_ROM_PID_MAX,
+    resolve_proxy_probe, ResolvedProbe, BOOT_ROM_PID_MAX,
 };
 pub use protocol::{
     riscv_misa_extensions, CdcStats, DebugModuleInfo, ElectricalCapabilities,

@@ -41,7 +41,7 @@ use exit::{Exit, Failure};
 )]
 #[command(version = probex_proto::host_version(env!("CARGO_PKG_VERSION")))]
 struct Cli {
-    /// Probe USB serial number, BUS:ADDR handle, or `any` for a single probe.
+    /// Probe USB serial number, BUS:ADDR handle, stream proxy URI (`tcp://HOST:PORT` or `unix://PATH`), or `any` for a single probe.
     #[arg(long, global = true, default_value = "any")]
     probe: String,
 

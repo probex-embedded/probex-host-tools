@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "linux"))]
@@ -11,7 +14,7 @@ use nusb::transfer::{Bulk, In, Out};
 use nusb::MaybeFuture;
 use serde::{Deserialize, Serialize};
 
-use crate::probes::{resolve_probe, ResolvedProbe};
+use crate::probes::{resolve_probe, ProxyEndpoint, ResolvedProbe, ResolvedTarget};
 use thiserror::Error;
 
 pub const VID: u16 = 0x34B7;
@@ -358,12 +361,105 @@ pub struct TransportMetrics {
     pub usb_read_seconds_max: f64,
 }
 
-pub struct UsbTransport {
+enum TransportReader {
     #[cfg(target_os = "linux")]
-    reader: resident::ResidentIn,
+    Usb(resident::ResidentIn),
     #[cfg(not(target_os = "linux"))]
-    reader: EndpointRead<Bulk>,
-    writer: EndpointWrite<Bulk>,
+    Usb(EndpointRead<Bulk>),
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(UnixStream),
+}
+
+impl TransportReader {
+    fn set_read_timeout(&mut self, timeout: Duration) {
+        match self {
+            Self::Usb(reader) => {
+                reader.set_read_timeout(timeout);
+            }
+            Self::Tcp(stream) => {
+                let _ = stream.set_read_timeout(Some(timeout));
+            }
+            #[cfg(unix)]
+            Self::Unix(stream) => {
+                let _ = stream.set_read_timeout(Some(timeout));
+            }
+        }
+    }
+
+    fn set_num_transfers(&mut self, depth: usize) {
+        if let Self::Usb(reader) = self {
+            reader.set_num_transfers(depth);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recycle_consumed(&mut self) {
+        if let Self::Usb(reader) = self {
+            reader.recycle_consumed();
+        }
+    }
+
+    fn is_stream_proxy(&self) -> bool {
+        !matches!(self, Self::Usb(_))
+    }
+}
+
+impl Read for TransportReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Usb(reader) => reader.read(buf),
+            Self::Tcp(stream) => stream.read(buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.read(buf),
+        }
+    }
+}
+
+enum TransportWriter {
+    Usb(EndpointWrite<Bulk>),
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(UnixStream),
+}
+
+impl TransportWriter {
+    fn submit(&mut self) {
+        if let Self::Usb(writer) = self {
+            writer.submit();
+        }
+    }
+
+    fn submit_end(&mut self) {
+        if let Self::Usb(writer) = self {
+            writer.submit_end();
+        }
+    }
+}
+
+impl Write for TransportWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Usb(writer) => writer.write(buf),
+            Self::Tcp(stream) => stream.write(buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Usb(writer) => writer.flush(),
+            Self::Tcp(stream) => stream.flush(),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.flush(),
+        }
+    }
+}
+
+pub struct UsbTransport {
+    reader: TransportReader,
+    writer: TransportWriter,
     read_timeout: Duration,
     max_payload: usize,
     session_nonce: Option<u32>,
@@ -401,51 +497,104 @@ impl UsbTransport {
     /// So a caller that has already resolved a probe passes it here and pays
     /// nothing. See `resolve_probe`.
     pub fn open_resolved(probe: &ResolvedProbe, timeout: Duration) -> Result<Self, TransportError> {
-        let info = probe.info().clone();
+        let (reader, writer) = match probe.target() {
+            ResolvedTarget::Usb(info) => {
+                let device = info
+                    .open()
+                    .wait()
+                    .map_err(|error| TransportError::Open(error.to_string()))?;
 
-        let device = info
-            .open()
-            .wait()
-            .map_err(|error| TransportError::Open(error.to_string()))?;
+                #[cfg(target_os = "macos")]
+                if device.active_configuration().is_err() {
+                    device
+                        .set_configuration(1)
+                        .wait()
+                        .map_err(|error| TransportError::Open(error.to_string()))?;
+                }
 
-        #[cfg(target_os = "macos")]
-        if device.active_configuration().is_err() {
-            device
-                .set_configuration(1)
-                .wait()
-                .map_err(|error| TransportError::Open(error.to_string()))?;
-        }
+                #[cfg(target_os = "linux")]
+                let interface = device
+                    .detach_and_claim_interface(INTERFACE)
+                    .wait()
+                    .map_err(|error| TransportError::Claim(error.to_string()))?;
+                #[cfg(not(target_os = "linux"))]
+                let interface = device
+                    .claim_interface(INTERFACE)
+                    .wait()
+                    .map_err(|error| TransportError::Claim(error.to_string()))?;
 
-        #[cfg(target_os = "linux")]
-        let interface = device
-            .detach_and_claim_interface(INTERFACE)
-            .wait()
-            .map_err(|error| TransportError::Claim(error.to_string()))?;
-        #[cfg(not(target_os = "linux"))]
-        let interface = device
-            .claim_interface(INTERFACE)
-            .wait()
-            .map_err(|error| TransportError::Claim(error.to_string()))?;
-
-        let reader = interface
-            .endpoint::<Bulk, In>(EP_IN)
-            .map_err(|error| TransportError::Open(error.to_string()))?;
-        #[cfg(target_os = "linux")]
-        let reader = resident::ResidentIn::new(reader, timeout);
-        #[cfg(not(target_os = "linux"))]
-        let reader = reader
-            .reader(MAX_FRAME)
-            // Keep several IN requests resident in the host controller so a
-            // response can start in the next 125 us microframe without first
-            // returning to userspace to queue another transfer.
-            .with_num_transfers(USB_PIPELINE_TRANSFERS)
-            .with_read_timeout(timeout);
-        let writer = interface
-            .endpoint::<Bulk, Out>(EP_OUT)
-            .map_err(|error| TransportError::Open(error.to_string()))?
-            .writer(MAX_FRAME)
-            .with_num_transfers(USB_PIPELINE_TRANSFERS)
-            .with_write_timeout(timeout);
+                let reader = interface
+                    .endpoint::<Bulk, In>(EP_IN)
+                    .map_err(|error| TransportError::Open(error.to_string()))?;
+                #[cfg(target_os = "linux")]
+                let reader = resident::ResidentIn::new(reader, timeout);
+                #[cfg(not(target_os = "linux"))]
+                let reader = reader
+                    .reader(MAX_FRAME)
+                    // Keep several IN requests resident in the host controller so a
+                    // response can start in the next 125 us microframe without first
+                    // returning to userspace to queue another transfer.
+                    .with_num_transfers(USB_PIPELINE_TRANSFERS)
+                    .with_read_timeout(timeout);
+                let writer = interface
+                    .endpoint::<Bulk, Out>(EP_OUT)
+                    .map_err(|error| TransportError::Open(error.to_string()))?
+                    .writer(MAX_FRAME)
+                    .with_num_transfers(USB_PIPELINE_TRANSFERS)
+                    .with_write_timeout(timeout);
+                (TransportReader::Usb(reader), TransportWriter::Usb(writer))
+            }
+            ResolvedTarget::Proxy(ProxyEndpoint::Tcp(addr)) => {
+                let sock_addr = addr
+                    .to_socket_addrs()
+                    .map_err(|error| TransportError::Open(format!("tcp://{addr}: {error}")))?
+                    .next()
+                    .ok_or_else(|| {
+                        TransportError::Open(format!("tcp://{addr}: address did not resolve"))
+                    })?;
+                let stream = TcpStream::connect_timeout(&sock_addr, timeout)
+                    .map_err(|error| TransportError::Open(format!("tcp://{addr}: {error}")))?;
+                // Disable Nagle's algorithm so small control/SWD frames never stall behind delayed ACK.
+                stream
+                    .set_nodelay(true)
+                    .map_err(|error| TransportError::Open(format!("tcp://{addr}: {error}")))?;
+                stream
+                    .set_read_timeout(Some(timeout))
+                    .map_err(|error| TransportError::Open(format!("tcp://{addr}: {error}")))?;
+                stream
+                    .set_write_timeout(Some(timeout))
+                    .map_err(|error| TransportError::Open(format!("tcp://{addr}: {error}")))?;
+                let writer = stream
+                    .try_clone()
+                    .map_err(|error| TransportError::Open(format!("tcp://{addr}: {error}")))?;
+                (TransportReader::Tcp(stream), TransportWriter::Tcp(writer))
+            }
+            ResolvedTarget::Proxy(ProxyEndpoint::Unix(path)) => {
+                #[cfg(unix)]
+                {
+                    let stream = UnixStream::connect(path).map_err(|error| {
+                        TransportError::Open(format!("unix://{}: {error}", path.display()))
+                    })?;
+                    stream.set_read_timeout(Some(timeout)).map_err(|error| {
+                        TransportError::Open(format!("unix://{}: {error}", path.display()))
+                    })?;
+                    stream.set_write_timeout(Some(timeout)).map_err(|error| {
+                        TransportError::Open(format!("unix://{}: {error}", path.display()))
+                    })?;
+                    let writer = stream.try_clone().map_err(|error| {
+                        TransportError::Open(format!("unix://{}: {error}", path.display()))
+                    })?;
+                    (TransportReader::Unix(stream), TransportWriter::Unix(writer))
+                }
+                #[cfg(not(unix))]
+                {
+                    return Err(TransportError::Open(format!(
+                        "unix://{} is only supported on Unix hosts",
+                        path.display()
+                    )));
+                }
+            }
+        };
 
         Ok(Self {
             reader,
@@ -1008,31 +1157,41 @@ impl TunnelTransport for UsbTransport {
 
     fn drain_queued(&mut self) -> Result<usize, TransportError> {
         let mut dropped = 0usize;
-        loop {
-            let mut header = [0u8; FRAME_HEADER];
-            match read_frame_part(&mut self.reader, &mut header) {
-                // A read that times out is how this ends: it is what an empty
-                // queue looks like from here, and the reader's own timeout is
-                // the one the transport was opened with.
-                Err(_) => break,
-                Ok(0) => break,
-                Ok(read) if read == header.len() => {}
-                Ok(_) => return Err(TransportError::ShortHeader),
-            }
-            let length = usize::from(u16::from_le_bytes([header[4], header[5]]));
-            if length > WIRE_MAX_PAYLOAD {
-                return Err(TransportError::SessionLost(format!(
-                    "a queued frame claims {length} bytes, more than the {MAX_FRAME} \
-                     this host accepts; the framing cannot be trusted"
-                )));
-            }
-            let mut payload = vec![0u8; length];
-            if read_frame_part(&mut self.reader, &mut payload)? != length {
-                return Err(TransportError::ShortHeader);
-            }
-            dropped += 1;
+        let is_proxy = self.reader.is_stream_proxy();
+        if is_proxy {
+            self.reader.set_read_timeout(Duration::from_millis(5));
         }
-        Ok(dropped)
+        let result = (|| {
+            loop {
+                let mut header = [0u8; FRAME_HEADER];
+                match read_frame_part(&mut self.reader, &mut header) {
+                    // A read that times out is how this ends: it is what an empty
+                    // queue looks like from here, and the reader's own timeout is
+                    // the one the transport was opened with.
+                    Err(_) => break,
+                    Ok(0) => break,
+                    Ok(read) if read == header.len() => {}
+                    Ok(_) => return Err(TransportError::ShortHeader),
+                }
+                let length = usize::from(u16::from_le_bytes([header[4], header[5]]));
+                if length > WIRE_MAX_PAYLOAD {
+                    return Err(TransportError::SessionLost(format!(
+                        "a queued frame claims {length} bytes, more than the {MAX_FRAME} \
+                         this host accepts; the framing cannot be trusted"
+                    )));
+                }
+                let mut payload = vec![0u8; length];
+                if read_frame_part(&mut self.reader, &mut payload)? != length {
+                    return Err(TransportError::ShortHeader);
+                }
+                dropped += 1;
+            }
+            Ok(dropped)
+        })();
+        if is_proxy {
+            self.reader.set_read_timeout(self.read_timeout);
+        }
+        result
     }
 
     fn exchange(&mut self, tunnel: u8, payload: &[u8]) -> Result<Vec<u8>, TransportError> {
@@ -1764,5 +1923,72 @@ mod tests {
                 (vec![0x15, status], flags),
             );
         }
+    }
+
+    #[test]
+    fn tcp_stream_proxy_exchanges_frames_including_fragmented_and_8k_replies() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = sock.set_nodelay(true);
+            for round in 0..2 {
+                let mut hdr = [0u8; 8];
+                sock.read_exact(&mut hdr).unwrap();
+                let tunnel = hdr[0];
+                let tag = u16::from_le_bytes([hdr[2], hdr[3]]);
+                let body_len = u16::from_le_bytes([hdr[4], hdr[5]]) as usize;
+                let op = hdr[6];
+                let mut body = vec![0u8; body_len];
+                if body_len > 0 {
+                    sock.read_exact(&mut body).unwrap();
+                }
+
+                let reply_body = if round == 0 {
+                    vec![0xAA, 0xBB, 0xCC]
+                } else {
+                    (0..8168).map(|i| (i & 0xFF) as u8).collect()
+                };
+                let mut out = Vec::with_capacity(8 + reply_body.len());
+                out.extend_from_slice(&[tunnel, 0x01]);
+                out.extend_from_slice(&tag.to_le_bytes());
+                out.extend_from_slice(&(reply_body.len() as u16).to_le_bytes());
+                out.extend_from_slice(&[op, 0x00]);
+                out.extend_from_slice(&reply_body);
+
+                if round == 0 {
+                    // Deliver header + body fragmented across multiple writes to verify framing.
+                    sock.write_all(&out[..3]).unwrap();
+                    sock.flush().unwrap();
+                    sock.write_all(&out[3..9]).unwrap();
+                    sock.flush().unwrap();
+                    sock.write_all(&out[9..]).unwrap();
+                } else {
+                    sock.write_all(&out).unwrap();
+                }
+                sock.flush().unwrap();
+            }
+        });
+
+        let uri = format!("tcp://{addr}");
+        let mut tr = super::UsbTransport::open(&uri, Duration::from_secs(2)).unwrap();
+        assert_eq!(super::TunnelTransport::drain_queued(&mut tr).unwrap(), 0);
+
+        let r0 = tr.exchange(0, &[0x01, 2, 2, 0]).unwrap();
+        assert_eq!(r0, vec![0x01, 0x00, 0xAA, 0xBB, 0xCC]);
+
+        let r1 = tr.exchange(3, &[0x03, 0, 0, 0, 0]).unwrap();
+        assert_eq!(r1.len(), 2 + 8168);
+        assert_eq!(r1[0], 0x03);
+        assert_eq!(r1[1], 0x00);
+        assert_eq!(r1[2], 0x00);
+        assert_eq!(r1[2 + 8167], (8167 & 0xFF) as u8);
+
+        server.join().unwrap();
     }
 }

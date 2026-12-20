@@ -234,6 +234,11 @@ impl LiveRuntime {
         &self,
         selector: &str,
     ) -> Result<(probex_core::ResolvedProbe, probex_core::UsbTransport), SessionError> {
+        if let Some(proxy) = probex_core::resolve_proxy_probe(selector) {
+            let transport = probex_core::UsbTransport::open_resolved(&proxy, USB_TIMEOUT)
+                .map_err(SessionError::from)?;
+            return Ok((proxy, transport));
+        }
         let found = probex_core::resolve_all()?;
         let keys = probe_keys(
             &found

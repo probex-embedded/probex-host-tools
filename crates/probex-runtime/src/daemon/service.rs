@@ -1565,8 +1565,8 @@ impl RuntimeService {
                     });
                     match self.client.execute_cortex_plan(
                         committed.session,
-                        committed.plan.clone(),
-                        committed.segments.clone(),
+                        committed.plan,
+                        committed.segments,
                         cancel.clone(),
                     ) {
                         Ok(()) => {

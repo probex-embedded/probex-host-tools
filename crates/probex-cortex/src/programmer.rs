@@ -89,9 +89,10 @@ pub fn fpb_encoding(control: u32, address: u32) -> Option<u32> {
 }
 
 pub fn flash_transaction_limit(bank: &Bank) -> u64 {
-    bank.stm32h7rs_xspi_board()
-        .and(bank.size)
-        .map_or(MAX_WORK_BYTES, u64::from)
+    if bank.stm32h7rs_xspi_board().is_some() || bank.is_stm32n6_xspi() {
+        return bank.size.map_or(MAX_WORK_BYTES, u64::from);
+    }
+    MAX_WORK_BYTES
 }
 
 /// Check the built-in PSoC 6 profile without running a loader or halting a core.
@@ -221,6 +222,27 @@ impl Settings {
 pub enum FlashMethod {
     Flm(Loader, Bank),
     Sequence(DfpFlashRegion),
+}
+
+impl FlashMethod {
+    pub fn work_limit(&self) -> u64 {
+        match self {
+            Self::Flm(_, bank) => flash_transaction_limit(bank),
+            Self::Sequence(_) => MAX_WORK_BYTES,
+        }
+    }
+
+    pub fn load_image(
+        &self,
+        path: &std::path::Path,
+        address: Option<u32>,
+    ) -> Result<Vec<Segment>, String> {
+        let base = match self {
+            Self::Flm(_, bank) => bank.start,
+            Self::Sequence(region) => region.region.start,
+        };
+        image::load(path, address.unwrap_or(base), self.work_limit() as usize)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -406,13 +428,7 @@ fn flm_layout(
     if settings.clock_hz == 0 {
         return Err("Choose a nonzero SWD clock".into());
     }
-    let start = bank.start.max(loader.flash.start);
-    let end = (u64::from(bank.start) + u64::from(bank.size.unwrap_or(loader.flash.size)))
-        .min(loader.flash.end());
-    let flash = Range::new(
-        start,
-        u32::try_from(end.saturating_sub(u64::from(start))).map_err(|_| "Flash bank overflow")?,
-    )?;
+    let flash = flm_flash_region(loader, bank)?;
     let layout = Layout::new(
         loader,
         settings.ram.ok_or("Configure the Flashloader work RAM")?,
@@ -444,6 +460,16 @@ fn flm_layout(
         return Err("Flashloader work RAM overlaps the FlashDevice address range".into());
     }
     Ok((flash, layout))
+}
+
+pub fn flm_flash_region(loader: &Loader, bank: &Bank) -> Result<Range, String> {
+    let start = bank.start.max(loader.flash.start);
+    let end = (u64::from(bank.start) + u64::from(bank.size.unwrap_or(loader.flash.size)))
+        .min(loader.flash.end());
+    Range::new(
+        start,
+        u32::try_from(end.saturating_sub(u64::from(start))).map_err(|_| "Flash bank overflow")?,
+    )
 }
 
 pub fn flm_geometry(loader: &Loader, bank: &Bank, settings: &Settings) -> Result<Range, String> {
@@ -835,6 +861,7 @@ impl<'a> Arm<'a> {
                     &plan.sectors,
                     image,
                     settings.cpu_hz,
+                    plan.stm32f1_device_id.is_some(),
                     FlashHooks {
                         script,
                         globals,
@@ -844,6 +871,97 @@ impl<'a> Arm<'a> {
             },
         )
     }
+    pub fn read_bytes(&mut self, address: u32, bytes: usize) -> Result<Vec<u8>, String> {
+        self.read(address, bytes)
+    }
+
+    pub fn read_with_flash_hooks(
+        &mut self,
+        script: Option<&Script>,
+        globals: &mut Option<BTreeMap<String, i64>>,
+        report: &mut dyn FnMut(Progress),
+        read: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let hooks = script.is_some_and(|script| {
+            script.has("HandleBeforeFlashProg") || script.has("HandleAfterFlashProg")
+        });
+        if !hooks {
+            return read(self);
+        }
+        self.halt()?;
+        self.hook(script, "AfterHalt", globals, report)?;
+        self.hook(script, "HandleBeforeFlashProg", globals, report)?;
+        let outcome = read(self);
+        let after = self.hook(script, "HandleAfterFlashProg", globals, report);
+        combine(outcome, after, "HandleAfterFlashProg")
+    }
+
+    pub fn read_attached_flm(
+        &mut self,
+        loader: &Loader,
+        bank: &Bank,
+        settings: &Settings,
+        dpidr: u32,
+        hooks: FlashHooks<'_>,
+        read: impl FnOnce(&mut dyn FnMut(u32, usize) -> Result<Vec<u8>, String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let FlashHooks {
+            script,
+            globals,
+            report,
+        } = hooks;
+        if loader.external_flash {
+            let (_, layout) = flm_layout(loader, bank, settings)?;
+            self.check_identity(loader, dpidr)?;
+            self.check_core(if loader.fixed.is_some() {
+                "Cortex-M0+"
+            } else {
+                &settings.core
+            })?;
+            self.halt()?;
+            self.hook(script, "AfterHalt", globals, report)?;
+            self.hook(script, "HandleBeforeFlashProg", globals, report)?;
+            let outcome = (|| {
+                if script.is_some_and(|script| script.has("PrepareFlashWorkArea")) {
+                    let ram = layout.ram;
+                    let prepared = self.hook_with_args(
+                        script,
+                        "PrepareFlashWorkArea",
+                        globals,
+                        report,
+                        [u64::from(ram.start), u64::from(ram.size), 0, 0],
+                    );
+                    let released = self.hook(script, "FinishFlashWorkArea", globals, report);
+                    combine(
+                        prepared,
+                        released,
+                        "Releasing Flashloader RAM initialization resources",
+                    )?;
+                }
+                self.with_flash_work_area(
+                    loader,
+                    &layout,
+                    core_may_have_fpu(&settings.core),
+                    core_has_cache(&settings.core),
+                    |arm| {
+                        arm.upload_loader(loader, &layout)?;
+                        arm.phase(loader, &layout, settings.cpu_hz, 3, |arm| {
+                            let mut reader = |address: u32, size: usize| arm.read(address, size);
+                            read(&mut reader)
+                        })
+                    },
+                )
+            })();
+            let after = self.hook(script, "HandleAfterFlashProg", globals, report);
+            combine(outcome, after, "HandleAfterFlashProg")
+        } else {
+            self.read_with_flash_hooks(script, globals, report, |arm| {
+                let mut reader = |address: u32, size: usize| arm.read(address, size);
+                read(&mut reader)
+            })
+        }
+    }
+
     pub fn native_points_supported(&mut self) -> Result<bool, String> {
         // The native point command only carries an 8-bit AP selector.
         if self.dfp_ports.apv2.is_some() {
@@ -2048,13 +2166,37 @@ impl<'a> Arm<'a> {
         mode: u32,
         operation: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.checked_call(
+        self.phase_with_diagnostics(loader, layout, cpu, mode, false, operation)
+    }
+
+    fn phase_with_diagnostics(
+        &mut self,
+        loader: &Loader,
+        layout: &Layout,
+        cpu: u32,
+        mode: u32,
+        stm32f1: bool,
+        operation: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let value = self.call(
             loader,
             layout,
             loader.init,
             [loader.flash.start, cpu, mode],
             5_000,
         )?;
+        if value != 0 {
+            let detail = if stm32f1 {
+                self.stm32f1_error_detail(loader.flash.start, None, value)
+            } else {
+                None
+            };
+            let suffix = detail.map_or_else(String::new, |text| format!(" ({text})"));
+            return Err(format!(
+                "Flashloader entry +{:#x} at {:#010x} returned {value:#x}{suffix}",
+                loader.init, loader.flash.start
+            ));
+        }
         let result = operation(self);
         let cleanup = self.halt().and_then(|()| match loader.uninit {
             Some(entry) => self.checked_call(loader, layout, entry, [mode, 0, 0], 5_000),
@@ -2207,6 +2349,53 @@ impl<'a> Arm<'a> {
         Ok(code)
     }
 
+    fn stm32f1_error_detail(
+        &mut self,
+        flash_base: u32,
+        range: Option<(u32, u32)>,
+        code: u32,
+    ) -> Option<String> {
+        match code {
+            1 => {
+                let kib = self.word(0x1fff_f7e0).ok()? as u16;
+                if matches!(kib, 0 | u16::MAX) {
+                    return Some(format!(
+                        "STM32F1 F_SIZE at 0x1ffff7e0 is invalid (raw {kib:#06x}). Flash capacity is unknown"
+                    ));
+                }
+                let capacity = u64::from(kib) * 1024;
+                let base = u64::from(flash_base);
+                if let Some((start, size)) = range {
+                    let end = u64::from(start) + u64::from(size);
+                    let required = end.saturating_sub(base);
+                    if end > base + capacity {
+                        return Some(format!(
+                            "STM32F1 F_SIZE at 0x1ffff7e0 reports {kib} KiB ({capacity} bytes), \
+                             smaller than required {required} bytes from {flash_base:#010x}"
+                        ));
+                    }
+                }
+                Some(format!(
+                    "STM32F1 F_SIZE at 0x1ffff7e0 reports {kib} KiB (raw {kib:#06x})"
+                ))
+            }
+            4 => {
+                // The bundled F1 loader uses the same return code for OBR
+                // errors and a write-protected range. Only read status here.
+                let detail = match self.word(0x4002_201c).map(|obr| obr & 3) {
+                    Ok(1) => "option byte error (FLASH_OBR.OPTERR)",
+                    Ok(2) => "read protection enabled (FLASH_OBR.RDPRT)",
+                    Ok(3) => "option byte error and read protection (FLASH_OBR.OPTERR and RDPRT)",
+                    Ok(0) if range.is_some() => "write-protected Flash range (FLASH_WRPR)",
+                    _ => "check option bytes and Flash protection (FLASH_OBR and FLASH_WRPR)",
+                };
+                Some(format!("STM32F1 {detail}"))
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn run_loader(
         &mut self,
         loader: &Loader,
@@ -2214,6 +2403,7 @@ impl<'a> Arm<'a> {
         sectors: &[Range],
         segments: &[Segment],
         cpu: u32,
+        stm32f1: bool,
         hooks: FlashHooks<'_>,
     ) -> Result<(), String> {
         let FlashHooks {
@@ -2224,16 +2414,29 @@ impl<'a> Arm<'a> {
         self.check_cancel()?;
         self.upload_loader(loader, layout)?;
         if let Some(entry) = loader.check_range {
-            self.phase(loader, layout, cpu, 3, |arm| {
+            self.phase_with_diagnostics(loader, layout, cpu, 3, stm32f1, |arm| {
                 for span in sectors.chunk_by(|a, b| a.end() == u64::from(b.start)) {
                     let start = span[0].start;
                     let size = (span.last().unwrap().end() - u64::from(start)) as u32;
-                    arm.checked_call(loader, layout, entry, [start, size, 0], loader.program_ms)
+                    let value = arm
+                        .call(loader, layout, entry, [start, size, 0], loader.program_ms)
                         .map_err(|reason| {
                             format!(
                                 "Flash range validation at {start:#010x} ({size} bytes): {reason}"
                             )
                         })?;
+                    if value != 0 {
+                        let detail = if stm32f1 {
+                            arm.stm32f1_error_detail(loader.flash.start, Some((start, size)), value)
+                        } else {
+                            None
+                        };
+                        let suffix = detail.map_or_else(String::new, |text| format!(" ({text})"));
+                        return Err(format!(
+                            "Flash range validation at {start:#010x} ({size} bytes): \
+                             Flashloader entry +{entry:#x} at {start:#010x} returned {value:#x}{suffix}"
+                        ));
+                    }
                 }
                 Ok(())
             })?;
@@ -2270,7 +2473,7 @@ impl<'a> Arm<'a> {
                         if loader.external_flash {
                             check(arm)?;
                         } else {
-                            arm.phase(loader, layout, cpu, 3, check)?;
+                            arm.phase_with_diagnostics(loader, layout, cpu, 3, stm32f1, check)?;
                         }
                     }
                 }
@@ -2296,7 +2499,7 @@ impl<'a> Arm<'a> {
             Ok(())
         };
         if loader.external_flash {
-            self.phase(loader, layout, cpu, 3, prepare)?;
+            self.phase_with_diagnostics(loader, layout, cpu, 3, stm32f1, prepare)?;
         } else {
             prepare(self)?;
         }
@@ -2308,7 +2511,7 @@ impl<'a> Arm<'a> {
                 0,
             ]
         };
-        self.phase(loader, layout, cpu, 1, |arm| {
+        self.phase_with_diagnostics(loader, layout, cpu, 1, stm32f1, |arm| {
             for (i, sector) in sectors.iter().enumerate() {
                 arm.check_cancel()?;
                 report(Progress::Stage("Erase", i, sectors.len()));
@@ -2323,7 +2526,7 @@ impl<'a> Arm<'a> {
             Ok(())
         })?;
         self.hook_with_args(script, "DfpFlashEraseDone", globals, report, flash_args(1))?;
-        self.phase(loader, layout, cpu, 2, |arm| {
+        self.phase_with_diagnostics(loader, layout, cpu, 2, stm32f1, |arm| {
             for (i, (sector, data)) in contents.iter().enumerate() {
                 arm.check_cancel()?;
                 report(Progress::Stage("Program", i, contents.len()));
@@ -2391,7 +2594,7 @@ impl<'a> Arm<'a> {
             Ok(())
         };
         if loader.verify.is_some() || loader.external_flash {
-            self.phase(loader, layout, cpu, 3, verify)?;
+            self.phase_with_diagnostics(loader, layout, cpu, 3, stm32f1, verify)?;
         } else {
             verify(self)?;
         }
@@ -2884,6 +3087,8 @@ mod tests {
         extended_dfp: bool,
         typed_registers: bool,
         flash_io: bool,
+        f_size_word: Option<u32>,
+        obr: Option<u32>,
     }
 
     impl TunnelTransport for Dap {
@@ -2923,6 +3128,15 @@ mod tests {
                 (3, 3) if self.flash_io => {
                     assert_eq!(&request[5..13], &[0, 0x10, 0, 0, 1, 0, 0, 0]);
                     response.extend([1, 2, 3, 4]);
+                }
+                (3, 3) if self.f_size_word.is_some() || self.obr.is_some() => {
+                    let addr = u32::from_le_bytes(request[5..9].try_into().unwrap());
+                    let value = match addr {
+                        0x1fff_f7e0 => self.f_size_word.unwrap(),
+                        0x4002_201c => self.obr.unwrap(),
+                        _ => panic!("unexpected register {addr:#010x}"),
+                    };
+                    response.extend(value.to_le_bytes());
                 }
                 (3, 0x06) => {
                     assert_eq!(request, [6, 0x40, 0x42, 0x0f, 0, 4, 1, 0, 0]);
@@ -3228,6 +3442,34 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn read_with_flash_hooks_halts_and_runs_before_and_after_hooks() {
+        let script = Script::parse(
+            "int HandleBeforeFlashProg(void) { return 0; } \
+             int HandleAfterFlashProg(void) { return 0; }",
+        )
+        .unwrap();
+        let mut wire = MockCortexWire::default();
+        let mut messages = Vec::new();
+        {
+            let mut arm = Arm::from_session(&mut wire, 1_000_000, ArmLink::Swd, 0, None);
+            let mut globals = None;
+            arm.read_with_flash_hooks(
+                Some(&script),
+                &mut globals,
+                &mut |event| {
+                    if let Progress::Message(message) = event {
+                        messages.push(message);
+                    }
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(wire.calls, ["arm_core_halt"]);
+        assert_eq!(messages, ["HandleBeforeFlashProg", "HandleAfterFlashProg"]);
+    }
+
     #[cfg(feature = "catalog")]
     #[test]
     fn converted_atomic_port_setup_uses_one_batch_and_checks_firmware_support() {
@@ -3458,6 +3700,280 @@ mod tests {
         for address in [ram.start - 4, ram.start + 4, ram.start + 3072, u32::MAX] {
             pinned.pinned.as_mut().unwrap().buffer = address;
             assert!(Layout::new(&pinned, ram, 1024).is_err());
+        }
+    }
+
+    #[test]
+    fn stm32f1_error_detail_reports_flash_size() {
+        // High 16 bits emulate compatible parts that pack SRAM KiB beside F_SIZE.
+        let mut smaller = test_arm(Dap {
+            f_size_word: Some(0x0040_0100),
+            ..Default::default()
+        });
+        assert_eq!(
+            smaller
+                .stm32f1_error_detail(0x0800_0000, Some((0x0800_0000, 524_288)), 1)
+                .unwrap(),
+            "STM32F1 F_SIZE at 0x1ffff7e0 reports 256 KiB (262144 bytes), smaller than required 524288 bytes from 0x08000000"
+        );
+        assert_eq!(
+            smaller.stm32f1_error_detail(0x0800_0000, None, 1).unwrap(),
+            "STM32F1 F_SIZE at 0x1ffff7e0 reports 256 KiB (raw 0x0100)"
+        );
+        assert!(smaller
+            .stm32f1_error_detail(0x0800_0000, Some((0x0800_0000, 524_288)), 2)
+            .is_none());
+
+        let mut matching = test_arm(Dap {
+            f_size_word: Some(0x0000_0200),
+            ..Default::default()
+        });
+        assert_eq!(
+            matching
+                .stm32f1_error_detail(0x0800_0000, Some((0x0800_0000, 524_288)), 1)
+                .unwrap(),
+            "STM32F1 F_SIZE at 0x1ffff7e0 reports 512 KiB (raw 0x0200)"
+        );
+
+        for raw in [0, 0xffff] {
+            let mut arm = test_arm(Dap {
+                f_size_word: Some(raw),
+                ..Default::default()
+            });
+            let detail = arm.stm32f1_error_detail(0x0800_0000, None, 1).unwrap();
+            assert!(detail.contains(&format!("invalid (raw {raw:#06x})")));
+            assert!(!detail.contains("KiB"));
+        }
+    }
+
+    #[test]
+    fn stm32f1_decodes_option_status_before_reporting_range_protection() {
+        for (obr, expected) in [
+            (0, "write-protected Flash range"),
+            (1, "option byte error"),
+            (2, "read protection enabled"),
+            (3, "option byte error and read protection"),
+        ] {
+            let mut arm = test_arm(Dap {
+                obr: Some(obr | 0x100),
+                ..Default::default()
+            });
+            let detail = arm
+                .stm32f1_error_detail(0x0800_0000, Some((0x0800_0000, 2048)), 4)
+                .unwrap();
+            assert!(detail.contains(expected), "{detail}");
+        }
+    }
+
+    #[test]
+    fn stm32f1_init_failure_attaches_diagnostic_detail() {
+        struct InitFailureDap {
+            init_return: u32,
+            f_size_word: u32,
+            trap_pc: u32,
+        }
+        impl TunnelTransport for InitFailureDap {
+            fn exchange(&mut self, tunnel: u8, request: &[u8]) -> Result<Vec<u8>, TransportError> {
+                let mut response = vec![request[0], 0];
+                match (tunnel, request[0]) {
+                    (0, 1) => response.extend([2, 0, 0, 0xf4, 0x1f, 1, 0, 0, 0]),
+                    (0, 0x23) => {}
+                    (3, 3) => {
+                        let addr = u32::from_le_bytes(request[5..9].try_into().unwrap());
+                        let word = match addr {
+                            DHCSR => 1u32 << 17,
+                            DFSR => 2,
+                            0x1fff_f7e0 => self.f_size_word,
+                            0x4002_201c => 1,
+                            other => panic!("unexpected read at {other:#010x}"),
+                        };
+                        response.extend(word.to_le_bytes());
+                    }
+                    (3, 4) => {}
+                    (3, 9) => {
+                        response.push(request[6]);
+                        for record in request[7..].chunks_exact(6) {
+                            response.push(0);
+                            let value = match (record[0], record[1]) {
+                                (0, 0) => self.init_return,
+                                (0, 15) => self.trap_pc,
+                                _ => 0,
+                            };
+                            response.extend(value.to_le_bytes());
+                        }
+                    }
+                    (3, 0x0a | 0x0e) => {
+                        response[1] = probex_core::FirmwareStatus::UnsupportedOpcode as u8
+                    }
+                    other => panic!("unexpected tunnel command {other:?}"),
+                }
+                Ok(response)
+            }
+            fn exchange_stream(
+                &mut self,
+                tunnel: u8,
+                data: &[u8],
+            ) -> Result<Vec<Vec<u8>>, TransportError> {
+                Ok(vec![self.exchange(tunnel, data)?])
+            }
+            fn max_payload(&self) -> usize {
+                512
+            }
+            fn set_max_payload(&mut self, _: usize) {}
+            fn set_session_nonce(&mut self, _: u32) {}
+            fn exchange_deferred_response_with_status(
+                &mut self,
+                _: u8,
+                _: &[Vec<u8>],
+            ) -> Result<(Vec<u8>, u8), TransportError> {
+                panic!("unexpected debug stream")
+            }
+        }
+
+        let loader = Loader {
+            name: "ProbeX STM32F1".into(),
+            flash: Range::new(0x0800_0000, 0x20000).unwrap(),
+            page: 256,
+            erased: 0xff,
+            program_ms: 1000,
+            erase_ms: 1000,
+            regions: vec![(0, 0x400)],
+            code: vec![0; 68],
+            code_align: 4,
+            static_offset: 0,
+            init: 0x10,
+            uninit: Some(0x20),
+            erase_sector: 0x30,
+            program_page: 0x40,
+            verify: None,
+            blank_check: None,
+            check_range: None,
+            external_flash: false,
+            fixed: None,
+            pinned: None,
+        };
+        let layout = Layout::new(&loader, Range::new(0x2000_0000, 4096).unwrap(), 1024).unwrap();
+
+        let arm_for = |init_return, f_size_word| {
+            let mut session = Session::new(Box::new(InitFailureDap {
+                init_return,
+                f_size_word,
+                trap_pc: layout.code,
+            }));
+            session.init().unwrap();
+            Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None)
+        };
+
+        let mut erased_arm = arm_for(1, 0x0000_ffff);
+        let err = erased_arm
+            .phase_with_diagnostics(&loader, &layout, 0, 3, true, |_| Ok(()))
+            .unwrap_err();
+        assert!(err.contains("raw 0xffff"), "{err}");
+
+        let mut protected_arm = arm_for(4, 0x0000_0080);
+        let err = protected_arm
+            .phase_with_diagnostics(&loader, &layout, 0, 3, true, |_| Ok(()))
+            .unwrap_err();
+        assert!(err.contains("FLASH_OBR.OPTERR"), "{err}");
+    }
+
+    #[test]
+    fn internal_read_attached_flm_does_not_require_work_ram() {
+        let loader = Loader {
+            name: "Internal".into(),
+            flash: Range::new(0x0800_0000, 0x20000).unwrap(),
+            page: 256,
+            erased: 0xff,
+            program_ms: 1000,
+            erase_ms: 1000,
+            regions: vec![(0, 0x400)],
+            code: vec![0; 64],
+            code_align: 4,
+            static_offset: 0,
+            init: 0,
+            uninit: None,
+            erase_sector: 0,
+            program_page: 0,
+            verify: None,
+            blank_check: None,
+            check_range: None,
+            external_flash: false,
+            fixed: None,
+            pinned: None,
+        };
+        let bank = Bank {
+            ownership: FlashOwnership::Unknown,
+            name: "Main Flash".into(),
+            start: 0x0800_0000,
+            size: Some(0x10000),
+            ram: None,
+            default: true,
+            setup: None,
+            board_profile: None,
+            internal_board_flash: false,
+            loader: "internal.flm".into(),
+            origin: crate::types::Origin::External(0),
+        };
+        assert_eq!(
+            flm_flash_region(&loader, &bank).unwrap(),
+            Range::new(0x0800_0000, 0x10000).unwrap()
+        );
+        let settings = Settings {
+            security_state: None,
+            debugger: "probe".into(),
+            core: "Cortex-M3".into(),
+            clock_hz: 1_000_000,
+            link: ArmLink::Swd,
+            cpu_hz: 0,
+            ap: 0,
+            ram: None,
+            stack_bytes: 1024,
+            script: None,
+            dfp_inputs: Default::default(),
+        };
+        let mut wire = MockCortexWire::default();
+        let mut arm = Arm::from_session(&mut wire, 1_000_000, ArmLink::Swd, 0, None);
+        let mut globals = None;
+        let mut report = |_| {};
+        let mut got = Vec::new();
+        arm.read_attached_flm(
+            &loader,
+            &bank,
+            &settings,
+            0,
+            FlashHooks {
+                script: None,
+                globals: &mut globals,
+                report: &mut report,
+            },
+            |read| {
+                got = read(0x0800_0000, 4)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(got.len(), 4);
+    }
+
+    #[cfg(feature = "bundled-catalog")]
+    #[test]
+    fn stm32n6_flash_transaction_limit_matches_full_xspi_bank() {
+        let catalog = crate::catalog::Catalog::bundled();
+        let device = catalog
+            .devices
+            .iter()
+            .find(|device| device.name == "STM32N657X0HxQ" && device.ap == 1)
+            .unwrap();
+        for (board, size) in [
+            ("NUCLEO-N657X0-Q", 64u64 << 20),
+            ("STM32N6570-DK", 128u64 << 20),
+        ] {
+            let bank = device
+                .banks
+                .iter()
+                .find(|bank| bank.name.starts_with(board))
+                .unwrap();
+            assert_eq!(flash_transaction_limit(bank), size);
         }
     }
 }

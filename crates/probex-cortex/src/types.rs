@@ -273,6 +273,13 @@ impl Bank {
         matches!(self.origin, Origin::Psoc6)
     }
 
+    pub fn board_name(&self) -> Option<&str> {
+        self.board_profile
+            .as_deref()?
+            .split_once(" · ")
+            .map(|(board, _)| board)
+    }
+
     pub fn is_external_flash(&self) -> bool {
         self.board_profile.is_some() && !self.internal_board_flash
     }
@@ -283,6 +290,10 @@ impl Bank {
             Origin::Stm32H7RsXspi(1) => Some("STM32H7S78-DK"),
             _ => None,
         }
+    }
+
+    pub(crate) fn is_stm32n6_xspi(&self) -> bool {
+        matches!(self.origin, Origin::Stm32N6(_))
     }
 
     #[cfg(feature = "bundled-catalog")]

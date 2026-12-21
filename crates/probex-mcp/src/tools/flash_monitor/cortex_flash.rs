@@ -22,7 +22,6 @@ pub(super) fn handle_cortex_flash(
     args: &Value,
 ) -> Result<Value, ToolError> {
     let image_path = parse::req_str(args, "file_path")?;
-    let image_path = paths::validate_artifact(ctx, image_path, 64 * 1024 * 1024, "Cortex-M image")?;
     let pack_path = parse::opt_str(args, "dfp")
         .map(|path| paths::validate_artifact(ctx, path, 512 * 1024 * 1024, "DFP pack"))
         .transpose()?;
@@ -33,7 +32,8 @@ pub(super) fn handle_cortex_flash(
         parse::opt_str(args, "processor"),
         pack_path.as_deref(),
     )
-    .map_err(|error| ToolError::invalid_params(format!("Cortex-M profile: {error}")))?;
+    .map_err(|error| ToolError::invalid_params(format!("Cortex-M profile: {error}")))?
+    .with_flash_board(parse::opt_str(args, "board").unwrap_or_default());
     let link = match arch {
         TargetArch::ArmJtag => probex_cortex::programmer::ArmLink::Jtag {
             bypass_ir_bits: parse::opt_u8(args, "bypass_ir_bits")?
@@ -56,6 +56,20 @@ pub(super) fn handle_cortex_flash(
     }
     let address = parse::opt_u32(args, "address")?;
     let bank = parse::opt_u32(args, "flash_base")?;
+    let limit = if bank.is_some() || parse::opt_str(args, "board").is_some_and(|s| !s.is_empty()) {
+        profile
+            .flash_method(&mut settings, bank)
+            .map_err(ToolError::invalid_params)?
+            .work_limit()
+    } else {
+        probex_cortex::programmer::MAX_WORK_BYTES
+    };
+    let image_path = paths::validate_artifact(
+        ctx,
+        image_path,
+        limit.max(probex_cortex::programmer::MAX_WORK_BYTES),
+        "Cortex-M image",
+    )?;
     let (plan, payloads) = build_cortex_plan(&profile, &image_path, settings, address, bank)?;
     if ctx.client.is_daemon() {
         return daemon_cortex_flash(ctx, sid, plan, payloads, &image_path, part, args);

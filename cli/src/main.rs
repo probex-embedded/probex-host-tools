@@ -380,7 +380,7 @@ enum Command {
         /// Program without reading back (single contiguous image only).
         #[arg(long)]
         no_verify: bool,
-        /// Target board profile for SDK XPI settings when --device is omitted.
+        /// RISC-V SDK XPI profile, or board-specific Cortex-M Flashloader for --device.
         #[arg(long, default_value = "")]
         board: String,
         #[cfg(feature = "cortex-m")]

@@ -16,12 +16,17 @@ enum {
     DATA = XSPI_CCR_DMODE_0,
     READ_ID = 0x9f,
     READ_STATUS = 0x05,
+    READ_SECURITY = 0x2b,
+    WRITE_DISABLE = 0x04,
     WRITE_ENABLE = 0x06,
     READ_4B = 0x13,
     PROGRAM_4B = 0x12,
     ERASE_64K_4B = 0xdc,
     STATUS_WIP = 1,
     STATUS_WEL = 2,
+    STATUS_BLOCK_PROTECTED = 0x3c,
+    SECURITY_PROGRAM_FAILED = 0x20,
+    SECURITY_ERASE_FAILED = 0x40,
 };
 
 static void set_bits(volatile uint32_t *reg, uint32_t mask, uint32_t value)
@@ -89,13 +94,17 @@ static bool read_register(uint8_t opcode, uint8_t *bytes, unsigned count)
 static bool write_enable(void)
 {
     uint8_t status;
+    if (!read_register(READ_STATUS, &status, 1) ||
+        (status & (STATUS_WIP | STATUS_BLOCK_PROTECTED))) {
+        return false;
+    }
     return command_start(WRITE_ENABLE, false, 0, 0, false) &&
            wait_transfer(XSPI_SR_TCF) &&
            read_register(READ_STATUS, &status, 1) &&
-           (status & (STATUS_WIP | STATUS_WEL)) == STATUS_WEL;
+           (status & (STATUS_WIP | STATUS_WEL | STATUS_BLOCK_PROTECTED)) == STATUS_WEL;
 }
 
-static bool wait_flash_ready(void)
+static bool wait_flash_ready(uint8_t failure)
 {
     for (unsigned n = 0; n < 4000000; ++n) {
         uint8_t status;
@@ -103,7 +112,10 @@ static bool wait_flash_ready(void)
             return false;
         }
         if (!(status & STATUS_WIP)) {
-            return !(status & STATUS_WEL);
+            uint8_t security;
+            return !(status & STATUS_WEL) &&
+                   read_register(READ_SECURITY, &security, 1) &&
+                   !(security & failure);
         }
     }
     return false;
@@ -172,13 +184,23 @@ uint32_t Init(uint32_t address, uint32_t clock, uint32_t operation)
 
 uint32_t UnInit(uint32_t operation)
 {
-    (void)operation;
+    uint32_t result = 0;
     XSPI2_S->CR |= XSPI_CR_ABORT;
     if (!wait_idle()) {
         return 1;
     }
+    if (operation != 3) {
+        uint8_t status;
+        if (!read_register(READ_STATUS, &status, 1)) {
+            result = 1;
+        } else if ((status & STATUS_WEL) &&
+                   !(command_start(WRITE_DISABLE, false, 0, 0, false) &&
+                     wait_transfer(XSPI_SR_TCF) && wait_idle())) {
+            result = 1;
+        }
+    }
     XSPI2_S->CR = 0;
-    return 0;
+    return result;
 }
 
 uint32_t EraseSector(uint32_t address)
@@ -188,13 +210,13 @@ uint32_t EraseSector(uint32_t address)
         return 1;
     }
     return !(write_enable() && command_start(ERASE_64K_4B, true, offset, 0, false) &&
-             wait_transfer(XSPI_SR_TCF) && wait_flash_ready());
+             wait_transfer(XSPI_SR_TCF) && wait_flash_ready(SECURITY_ERASE_FAILED));
 }
 
 uint32_t ProgramPage(uint32_t address, uint32_t size, const uint8_t *bytes)
 {
     uint32_t offset = address - FLASH_BASE;
-    if (offset >= FLASH_SIZE || size == 0 || size > PAGE_SIZE - offset % PAGE_SIZE) {
+    if (!bytes || offset >= FLASH_SIZE || size == 0 || size > PAGE_SIZE - offset % PAGE_SIZE) {
         return 1;
     }
     if (!write_enable() || !command_start(PROGRAM_4B, true, offset, size, false)) {
@@ -207,7 +229,7 @@ uint32_t ProgramPage(uint32_t address, uint32_t size, const uint8_t *bytes)
         }
         *fifo = bytes[i];
     }
-    return !(wait_transfer(XSPI_SR_TCF) && wait_flash_ready());
+    return !(wait_transfer(XSPI_SR_TCF) && wait_flash_ready(SECURITY_PROGRAM_FAILED));
 }
 
 __attribute__((section(".flash_device"))) const struct {

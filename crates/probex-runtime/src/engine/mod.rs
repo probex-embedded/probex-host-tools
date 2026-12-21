@@ -1527,7 +1527,7 @@ impl SessionEngine {
                     let result = flash_tx::execute_cortex_plan(
                         &mut self.core_session,
                         &plan,
-                        &segments,
+                        segments,
                         &cancel,
                         |_| {},
                     )

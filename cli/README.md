@@ -136,9 +136,14 @@ probex-cli --probe PXLITE-FB71D740 --transport arm-jtag --bypass-ir-bits 18 --cl
 # Validate image and Flash layout without erasing or writing
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.hex --dry-run
 
+# Select the board when XSPI Flash banks share a base address
+probex-cli --transport swd --device STM32N657X0HxQ flash app.bin --board STM32N6570-DK --dry-run
+
 # Program ELF / HEX / BIN and verify automatically
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.elf
 ```
+
+On STM32F1, a failed operation may report the device capacity or option byte status. A raw `F_SIZE` of `0x0000` or `0xFFFF` means the capacity is unknown. The diagnostic reads status without changing protection settings.
 
 - **Supported one-shot debug commands**: `status`, `halt`, `resume`, `step`, `regs`, `regs-write`, `read`, and `write` (memory addresses and lengths must be 4-byte aligned), plus `devices` (optionally scoped by `--dfp`).
 - **Hardware points**: In `shell` or `run`, use `break <addr>`, `breaks`, and `unbreak <addr>` for FPB breakpoints. Use `watch set <addr> --access read --length 4`, `watch list`, `watch clear <addr>`, and `watch caps` for DWT watchpoints. The watched range must have a power-of-two length and start at an address aligned to that length. Use `resume` and `wait-stop --timeout-ms 1000` to wait for a hit. The session clears its points on `disconnect`, `quit`, EOF, or a script error.

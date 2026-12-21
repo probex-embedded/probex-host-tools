@@ -166,9 +166,15 @@ uint32_t EraseSector(uint32_t address)
         return status;
     }
     const uint32_t sector = address_in_bank(address, bank) / SECTOR;
+    const uint32_t cache = suspend_dcache();
     /* x8 parallelism is valid across the supply range on RM0433/RM0468 parts. */
     F(bank + CR) = (saved & ~(LOCK | PSIZE | SNB_MASK)) | SER | (sector << SNB_SHIFT) | START;
-    return finish(bank, saved, command_result(bank));
+    const uint32_t result = finish(bank, saved, command_result(bank));
+    if (cache & DC) {
+        REG32(SCB_CCR) = cache;
+        sync();
+    }
+    return result;
 }
 
 uint32_t ProgramPage(uint32_t address, uint32_t size, const uint32_t *data)

@@ -43,14 +43,11 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
                 "Cortex-M programming always verifies the written bytes",
             ));
         }
-        if !board.is_empty() {
-            return Err(Failure::usage("select the Cortex-M part with --device"));
-        }
         let part = cli
             .device
             .as_deref()
             .ok_or_else(|| Failure::usage("Cortex-M flashing requires --device"))?;
-        let profile = load_profile(cli, part)?;
+        let profile = load_profile(cli, part)?.with_flash_board(board);
         let link = profile.resolve_link(link, cli.bypass_ir_bits);
         let settings = profile
             .settings(

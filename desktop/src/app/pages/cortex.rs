@@ -218,21 +218,29 @@ impl CortexForm {
         Ok((method, settings, image))
     }
 
+    pub(super) fn binary_limit(&self) -> usize {
+        if self.dfp_sequence.is_some() {
+            return programmer::MAX_WORK_BYTES as usize;
+        }
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| catalog.devices.get(self.device))
+            .and_then(|device| device.banks.get(self.bank))
+            .map_or(
+                programmer::MAX_WORK_BYTES,
+                programmer::flash_transaction_limit,
+            ) as usize
+    }
+
     fn load_image(&self) -> Result<Vec<image::Segment>, String> {
         let path = Path::new(self.firmware.trim());
         let binary = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("bin"));
-        let binary_limit = self
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.devices.get(self.device))
-            .and_then(|device| device.banks.get(self.bank))
-            .map_or(0, |bank| programmer::flash_transaction_limit(bank) as usize);
         image::load(
             path,
             if binary { number(&self.address)? } else { 0 },
-            binary_limit,
+            self.binary_limit(),
         )
     }
     fn load_code_flash_image(

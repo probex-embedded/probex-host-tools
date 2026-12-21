@@ -386,18 +386,33 @@ impl Remote<'_> {
         Ok(())
     }
 
+    fn step_target(&mut self) -> Result<u32, String> {
+        if let Some(pc) = self.hit.take() {
+            if self
+                .target
+                .software
+                .as_ref()
+                .is_some_and(points::Options::is_stm32f103)
+            {
+                return self.arm.step_restored_f103(pc);
+            }
+        }
+        self.arm.step_with_dfsr()
+    }
+
     fn continue_target(&mut self) -> Result<Option<String>, String> {
         if let Some(options) = &self.target.software {
-            if let Some(pc) = self.hit.take() {
+            if let Some(pc) = self.hit {
                 if self.software.points.contains(&pc)
                     && self.arm.regs(&[Reg::Read(15)])?[0] & !1 == pc
                 {
-                    let cause = self.arm.step_with_dfsr()?;
+                    let cause = self.step_target()?;
                     if cause & !1 != 0 {
                         return Ok(Some(self.stop_reply(cause)));
                     }
                 }
             }
+            self.hit = None;
             self.software.update(options, self.arm, false)?;
         }
         if let Err(error) = self.arm.resume() {
@@ -508,8 +523,7 @@ impl Remote<'_> {
                 return self.continue_target();
             }
             "vCont;s" | "vCont;s:1" => {
-                self.hit = None;
-                let dfsr = self.arm.step_with_dfsr()?;
+                let dfsr = self.step_target()?;
                 self.stop_reply(dfsr)
             }
             _ if command.starts_with('c') || command.starts_with('s') => {
@@ -520,8 +534,7 @@ impl Remote<'_> {
                 if command.starts_with('c') {
                     return self.continue_target();
                 }
-                self.hit = None;
-                let dfsr = self.arm.step_with_dfsr()?;
+                let dfsr = self.step_target()?;
                 self.stop_reply(dfsr)
             }
             _ if command.starts_with('G') => {

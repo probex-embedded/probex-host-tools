@@ -53,6 +53,23 @@ pub fn completed_step_control(status: u32) -> Option<u32> {
     (status & 0x027f_0005 == 0x0003_0005).then_some(0xa05f_0003 | (status & 8))
 }
 
+fn stale_f103_break(observed: u32, cause: u32) -> bool {
+    // Only HALTED | BKPT and a normal step halt. Even one sample with
+    // S_RETIRE_ST, reset, exception or lockup rules out a second step.
+    cause == 3 && observed == 0x0003_0007
+}
+
+#[test]
+fn f103_step_never_replays_a_retired_instruction_or_another_stop() {
+    assert!(stale_f103_break(0x30007, 3));
+    for bit in [19, 24, 25] {
+        assert!(!stale_f103_break(0x30007 | (1 << bit), 3));
+    }
+    for reason in [0, 1, 2, 4, 7, 8, 16] {
+        assert!(!stale_f103_break(0x30007, reason));
+    }
+}
+
 pub const FP_CTRL: u32 = 0xe000_2000;
 const FP_COMP0: u32 = FP_CTRL + 8;
 const PSOC6_CM0_BOOT_VECTOR: u32 = 0x4020_1120;
@@ -2627,6 +2644,59 @@ impl<'a> Arm<'a> {
         Ok(())
     }
 
+    /// Step from a verified, restored STM32F103 Flash point. On r1p1
+    /// the first stop can still report BKPT without retiring an instruction.
+    /// Read DHCSR ourselves: S_RETIRE_ST clears on read, including probe polls.
+    pub fn step_restored_f103(&mut self, pc: u32) -> Result<u32, String> {
+        if self.word(0xe000_ed00)? != 0x411f_c231
+            || self.word(FP_CTRL)? & 1 != 0
+            || self.word(DFSR)? != 0
+        {
+            return self.step_with_dfsr();
+        }
+        let regs = [Reg::Read(15), Reg::Read(16)];
+        let before = self.regs(&regs)?;
+        if before[0] & !1 != pc {
+            return self.step_with_dfsr();
+        }
+        let instruction = self.word(pc & !3)?;
+        if (instruction >> ((pc & 2) * 8)) & 0xff00 == 0xbe00 {
+            return Err("Flash breakpoint still present after restore".into());
+        }
+        let initial = self.word(DHCSR)?;
+        if initial & !(1 << 24) != 0x0003_0003 {
+            return self.step_with_dfsr();
+        }
+        self.write_word(DHCSR, 0xa05f_0005)?;
+        let deadline = Instant::now() + std::time::Duration::from_millis(200);
+        let mut observed = 0;
+        let status = loop {
+            let value = self.word(DHCSR)?;
+            observed |= value;
+            if value & 0x30000 == 0x30000 {
+                break value;
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out stepping restored Flash instruction".into());
+            }
+        };
+        let cause = self.word(DFSR)?;
+        self.finish_step(status)?;
+        if !stale_f103_break(observed, cause)
+            || self.regs(&regs)? != before
+            || self.word(FP_CTRL)? & 1 != 0
+            || self.word(pc & !3)? != instruction
+            || self.word(DFSR)? != cause
+            || self.word(DHCSR)? != 0x30003
+        {
+            return Ok(cause);
+        }
+        // Consume only this proven non-retiring halt. Never loop on a
+        // self-branch, a watchpoint, or an additional hardware breakpoint.
+        self.write_word(DFSR, cause)?;
+        self.step_with_dfsr()
+    }
+
     pub fn step(&mut self) -> Result<(), String> {
         self.step_with_dfsr().map(|_| ())
     }
@@ -2648,13 +2718,18 @@ impl<'a> Arm<'a> {
                 .map_err(error)?;
             (receipt.dhcsr, receipt.dfsr)
         };
+        self.finish_step(status)?;
+        Ok(cause)
+    }
+
+    fn finish_step(&mut self, status: u32) -> Result<(), String> {
         if let Some(value) = completed_step_control(status) {
             self.write_word(DHCSR, value)?;
             if self.word(DHCSR)? & 0x0203_000f != 0x0003_0000 | (value & 15) {
                 return Err("Cortex-M step halt readback failed".into());
             }
         }
-        Ok(cause)
+        Ok(())
     }
 
     pub fn resume(&mut self) -> Result<(), String> {

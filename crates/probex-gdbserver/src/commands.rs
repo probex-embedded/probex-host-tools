@@ -876,7 +876,7 @@ fn breakpoint(session: &mut Session, verb: &str, rest: &str) -> Option<String> {
     }
     let kind = crate::points::PointKind::from_digit(chars.next()? as u8)?;
 
-    let (addr, _length) = rest.split_once(',')?;
+    let (addr, length) = rest.split_once(',')?;
     let addr = u32::from_str_radix(addr, 16).ok()?;
 
     // **A re-send is not a second breakpoint.** GDB asks again for a point it
@@ -894,6 +894,14 @@ fn breakpoint(session: &mut Session, verb: &str, rest: &str) -> Option<String> {
         return Some("E01".to_string());
     }
 
+    if action == 'Z' && kind == crate::points::PointKind::Software {
+        if let Err(error) = session.prepare_software_point(addr, length) {
+            session
+                .last_error
+                .record_text(crate::errors::RspClass::General, error);
+            return Some("E01".into());
+        }
+    }
     let kind_for_daemon = kind.daemon_kind();
 
     let request = if action == 'Z' {
@@ -1513,6 +1521,40 @@ mod tests {
         fn one_client() -> std::sync::MutexGuard<'static, ()> {
             static ORDER: Mutex<()> = Mutex::new(());
             ORDER.lock().unwrap_or_else(|poison| poison.into_inner())
+        }
+
+        #[test]
+        fn first_xpi_point_selects_the_loader_without_a_download() {
+            let _one = one_client();
+            let mut session = opened();
+            let mut stop = None;
+            seen().lock().unwrap().clear();
+            session.flash_enabled = false;
+            assert_eq!(
+                text_of(handle(b"Z0,80040004,4", &mut session, &mut stop)),
+                "E01"
+            );
+            session.flash_enabled = true;
+            for packet in [
+                "Z0,fffffff0,4",
+                "Z0,80040001,2",
+                "Z0,80040004,0",
+                "Z0,80040004,garbage",
+            ] {
+                assert_eq!(
+                    text_of(handle(packet.as_bytes(), &mut session, &mut stop)),
+                    "E01"
+                );
+            }
+            assert!(seen().lock().unwrap().is_empty());
+            for _ in 0..2 {
+                assert_eq!(
+                    text_of(handle(b"Z0,80040004,4", &mut session, &mut stop)),
+                    "OK"
+                );
+            }
+            let calls = seen().lock().unwrap().clone();
+            assert_eq!(calls, ["configure_flash", "set_breakpoint"]);
         }
 
         #[test]

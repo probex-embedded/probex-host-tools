@@ -770,13 +770,9 @@ impl Session {
             }
         }
     }
-    fn program_xpi(
-        &mut self,
-        images: &[(u32, Vec<u8>)],
-    ) -> Result<String, crate::flash::CommitError> {
+    fn xpi_banks(&self) -> Result<Vec<probex_targets::xpi::FlashBank>, String> {
         use probex_targets::xpi;
-        let fail = |message| crate::flash::CommitError::Daemon("E03".into(), message);
-        let mut banks = xpi::banks(&self.board).map_err(fail)?;
+        let mut banks = xpi::banks(&self.board)?;
         let regions = self.script_banks();
         for (&base, manifest) in &self.script_flash_profiles {
             if !banks.iter().any(|bank| bank.config.flash_base == base) {
@@ -784,11 +780,9 @@ impl Session {
                     .iter()
                     .find(|(start, _, _)| *start == base)
                     .ok_or_else(|| {
-                        fail(format!(
-                            "No declared window for script Flash at {base:#010x}"
-                        ))
+                        format!("No declared window for script Flash at {base:#010x}")
                     })?;
-                banks.push(xpi::script_bank(base, length, manifest).map_err(fail)?);
+                banks.push(xpi::script_bank(base, length, manifest)?);
             }
         }
         for bank in &mut banks {
@@ -806,6 +800,56 @@ impl Session {
                     .any(|&(start, _, _)| start == bank.config.flash_base)
             });
         }
+        Ok(banks)
+    }
+
+    /// Z0 can precede the first load. Select only the bank that owns the
+    /// instruction. The core rejects a bank switch with live NOR patches.
+    pub(super) fn prepare_software_point(&mut self, addr: u32, length: &str) -> Result<(), String> {
+        if self.boards.riscv_code_flash(&self.board).is_some() || addr < 0x8000_0000 {
+            return Ok(());
+        }
+        if !self.flash_enabled {
+            return Err("Flash breakpoints disabled by --no-flash".into());
+        }
+        if addr & 1 != 0 {
+            return Err("Unaligned RISC-V breakpoint".into());
+        }
+        let width = match u32::from_str_radix(length, 16) {
+            Ok(n @ (2 | 4)) => n,
+            _ => return Err("Invalid RISC-V Flash breakpoint size".into()),
+        };
+        let banks = self.xpi_banks()?;
+        let mut matching = banks.iter().filter(|b| {
+            addr.checked_sub(b.config.flash_base)
+                .is_some_and(|off| u64::from(off) + u64::from(width) <= u64::from(b.length))
+        });
+        let bank = matching
+            .next()
+            .ok_or("Breakpoint outside declared XPI banks")?;
+        if matching.next().is_some() {
+            return Err("Ambiguous XPI breakpoint bank".into());
+        }
+        let manifest = match self.script_flash_profiles.get(&bank.config.flash_base) {
+            Some(profile) => bank.bounded_manifest(profile)?,
+            None => bank.bounded_manifest(&bank.config.manifest(&self.board)?)?,
+        };
+        match self.ask(&IpcRequest::ConfigureFlash {
+            session: self.id,
+            manifest,
+        }) {
+            Ok(IpcResponse::Ok) => Ok(()),
+            other => Err(format!("Select XPI breakpoint bank: {other:?}")),
+        }
+    }
+
+    fn program_xpi(
+        &mut self,
+        images: &[(u32, Vec<u8>)],
+    ) -> Result<String, crate::flash::CommitError> {
+        use probex_targets::xpi;
+        let fail = |message| crate::flash::CommitError::Daemon("E03".into(), message);
+        let banks = self.xpi_banks().map_err(fail)?;
         let runs = xpi::plan(&banks, images).map_err(fail)?;
         let manifests = self.script_flash_profiles.clone();
         let board = self.board.clone();

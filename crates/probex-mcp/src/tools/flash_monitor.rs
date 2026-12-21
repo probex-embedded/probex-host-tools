@@ -31,7 +31,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "session_id": { "type": "integer" },
                     "address": { "type": ["integer", "string"], "default": "0x80000000" },
                     "length": { "type": ["integer", "string"] },
-                    "board": { "type": "string", "description": "Board/WCH profile (e.g. ch32v407vet6)" },
+                    "board": { "type": "string", "description": "RISC-V board/WCH profile or Cortex-M board for a board-specific Flashloader (e.g. STM32N6570-DK)" },
                     "manifest": { "type": "string" },
                     "verify": { "type": "boolean", "default": true },
                     "erase": { "type": "boolean", "default": true },

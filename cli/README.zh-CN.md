@@ -136,9 +136,14 @@ probex-cli --probe PXLITE-FB71D740 --transport arm-jtag --bypass-ir-bits 18 --cl
 # 检查固件镜像与 Flash 分区几何（不实际擦写）
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.hex --dry-run
 
+# 多个 XSPI Flash 分区共用基址时，通过开发板名称选择烧录器
+probex-cli --transport swd --device STM32N657X0HxQ flash app.bin --board STM32N6570-DK --dry-run
+
 # 烧录 ELF / HEX / BIN 并自动回读校验
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.elf
 ```
+
+STM32F1 烧录失败时，诊断信息可能包含芯片容量或选项字节状态。若 `F_SIZE` 原始值为 `0x0000` 或 `0xFFFF`，则无法确定容量。诊断过程只读取状态，不会修改保护设置。
 
 - **支持的单次调试命令**：`status`、`halt`、`resume`、`step`、`regs`、`regs-write`、`read` 和 `write`（内存读写地址与字节长度需按 4 字节对齐），以及 `devices`（配合可选 `--dfp` 列出目录器件）。
 - **硬件断点和观察点**：在 `shell` 或 `run` 中使用 `break <地址>`、`breaks` 和 `unbreak <地址>` 管理 FPB 硬件断点。用 `watch set <地址> --access read --length 4`、`watch list`、`watch clear <地址>` 和 `watch caps` 管理 DWT 观察点。观察范围的长度须为 2 的幂，起始地址按长度对齐。执行 `resume` 后可用 `wait-stop --timeout-ms 1000` 等待命中。`disconnect`、`quit`、输入结束或脚本报错时会清理本会话设置的点。

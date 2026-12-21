@@ -58,14 +58,22 @@ pub(super) fn riscv_operation(
         RiscvFlash::Code(profile) => probex_proto::WchTarget::from_board(profile.name()),
         _ => None,
     };
-    let session = runtime
-        .open_target_checked(
-            probe,
-            TargetLink::Riscv { transport, hart },
-            clock,
-            wch_target,
-        )
-        .map_err(format_error)?;
+    let open = || {
+        runtime
+            .open_target_checked(
+                probe,
+                TargetLink::Riscv { transport, hart },
+                clock,
+                wch_target,
+            )
+            .map_err(format_error)
+    };
+    if let TargetAction::Readback(range, path) = action {
+        let (base, _) = flash.loader(range.start, range.size)?;
+        let mapped = Range::new(base, range.size)?;
+        return session_readback(open()?, mapped, &path, work);
+    }
+    let session = open()?;
     let message = match action {
         TargetAction::Identify => {
             if let Some(link) = session.wch_link() {
@@ -91,15 +99,7 @@ pub(super) fn riscv_operation(
             l.t("Target reset and running.", "目标已复位并运行。")
                 .to_owned()
         }
-        TargetAction::Readback(range, path) => {
-            let (base, _) = flash.loader(range.start, range.size)?;
-            readback_to_file(&path, range.size, work, |offset, size| {
-                session
-                    .read_memory(base + offset, size)
-                    .map_err(format_error)
-            })?
-        }
-        TargetAction::Erase(_) => unreachable!(),
+        TargetAction::Readback(..) | TargetAction::Erase(_) => unreachable!(),
     };
     session.finish().map_err(format_error)?;
     Ok(message)

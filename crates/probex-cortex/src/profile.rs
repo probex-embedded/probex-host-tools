@@ -133,6 +133,7 @@ pub fn list_devices(pack: Option<&Path>, mut out: impl std::io::Write) -> Result
 pub struct Profile {
     catalog: std::sync::Arc<Catalog>,
     index: usize,
+    flash_board: Option<String>,
 }
 
 impl Profile {
@@ -178,6 +179,7 @@ impl Profile {
         Ok(Self {
             catalog: catalog.into(),
             index,
+            flash_board: None,
         })
     }
 
@@ -205,7 +207,18 @@ impl Profile {
         if matches.next().is_some() {
             return Err("Ambiguous built-in Cortex-M debug target".into());
         }
-        Ok(Self { catalog, index })
+        Ok(Self {
+            catalog,
+            index,
+            flash_board: None,
+        })
+    }
+
+    /// Restrict board-specific Flashloaders to the named board, even if several
+    /// boards use the same part and memory window.
+    pub fn with_flash_board(mut self, board: &str) -> Self {
+        self.flash_board = (!board.is_empty()).then(|| board.to_owned());
+        self
     }
 
     /// Resolve the exact processor selected from the built-in Flash catalog.
@@ -233,7 +246,11 @@ impl Profile {
         if matches.next().is_some() {
             return Err("Ambiguous built-in Cortex-M Flash target".into());
         }
-        Ok(Self { catalog, index })
+        Ok(Self {
+            catalog,
+            index,
+            flash_board: None,
+        })
     }
 
     pub fn resolve_link(&self, link: ArmLink, bypass_override: Option<u8>) -> ArmLink {
@@ -267,6 +284,10 @@ impl Profile {
                 ArmLink::Jtag { bypass_ir_bits } => bank.supports_jtag_flash(bypass_ir_bits),
             }) && address.is_none_or(|base| base == bank.start)
                 && name.is_none_or(|wanted| wanted == bank.name)
+                && self.flash_board.as_ref().is_none_or(|name| {
+                    bank.board_name()
+                        .is_some_and(|board| board.eq_ignore_ascii_case(name))
+                })
         };
         let matching: Vec<&Bank> = self.device().banks.iter().filter(suitable).collect();
         let Some(first) = matching.first() else {
@@ -291,7 +312,20 @@ impl Profile {
                 return Ok(bank);
             }
         }
-        Err("Multiple Flash banks match. Select a bank with --flash-base.".into())
+        let boards: Vec<_> = self
+            .device()
+            .banks
+            .iter()
+            .filter(suitable)
+            .filter_map(Bank::board_name)
+            .collect();
+        if boards.len() > 1 {
+            return Err(format!(
+                "Multiple Flash banks match. Select a board from {}",
+                boards.join(", ")
+            ));
+        }
+        Err("Multiple Flash banks match. Specify the Flash bank start address.".into())
     }
 
     pub fn settings(
@@ -346,6 +380,11 @@ impl Profile {
     ) -> Result<FlashMethod, String> {
         let device = self.device();
         if settings.uses_dfp_flash() {
+            if self.flash_board.is_some() {
+                return Err(
+                    "A board Flashloader cannot be selected for DFP sequence programming".into(),
+                );
+            }
             let matching: Vec<_> = device
                 .dfp_flash
                 .iter()
@@ -447,6 +486,10 @@ impl Profile {
                 .extend(device.flash_aliases.iter().map(|&(view, _)| view));
             Ok(binding)
         };
+        if self.flash_board.is_some() && name.is_none() {
+            let method = self.flash_method(settings, base)?;
+            return Ok(vec![bind(method, settings)?]);
+        }
         if let Some(base) = base {
             let method = if sequence || name.is_none() {
                 self.flash_method(settings, Some(base))?
@@ -533,6 +576,15 @@ impl Profile {
         address: Option<u32>,
         bank: Option<u32>,
     ) -> Result<(Vec<Binding>, Vec<image::Segment>), String> {
+        if bank.is_some() || self.flash_board.is_some() {
+            let bindings = self.bindings(settings, bank, None, None)?;
+            let image = bindings[0].method.load_image(path, address)?;
+            if image.is_empty() {
+                return Err("Cortex-M image cannot be empty".into());
+            }
+            settings.dfp_inputs.image = Some(path.to_owned());
+            return Ok((bindings, image));
+        }
         let base = match address.or(bank) {
             Some(base) => base,
             None if path
@@ -766,6 +818,7 @@ mod tests {
         for (index, d) in catalog.devices.iter().enumerate() {
             assert!(expected.remove(&(&d.vendor, &d.name, &d.core, &d.processor, d.ap)));
             let profile = Profile {
+                flash_board: None,
                 catalog: catalog.clone(),
                 index,
             };
@@ -841,6 +894,7 @@ mod tests {
         for (index, d) in catalog.devices.iter().enumerate() {
             assert!(expected.remove(&(&d.vendor, &d.name, &d.core, &d.processor, d.ap)));
             let profile = Profile {
+                flash_board: None,
                 catalog: catalog.clone(),
                 index,
             };
@@ -1097,5 +1151,79 @@ fn jtag_profile_defaults_and_explicit_overrides() {
             profile.resolve_link(ArmLink::Swd, None),
             ArmLink::Swd
         ));
+    }
+}
+
+#[cfg(all(test, feature = "bundled-catalog"))]
+mod board_tests {
+    use super::*;
+
+    #[test]
+    fn shared_xspi_base_requires_a_matching_board_and_preserves_attach_settings() {
+        let profile = Profile::load("STM32N657X0HxQ", None, None, None).unwrap();
+        let base = Some(0x7000_0000);
+        assert!(profile
+            .default_bank(base, ArmLink::Swd)
+            .unwrap_err()
+            .contains("STM32N6570-DK"));
+        let profile = profile.with_flash_board("unknown");
+        assert!(profile.default_bank(base, ArmLink::Swd).is_err());
+        let profile = profile.with_flash_board("STM32N6570-DK");
+        let mut settings = profile
+            .settings("test".into(), 1_000_000, ArmLink::Swd, None, None)
+            .unwrap();
+        let method = profile.flash_method(&mut settings, base).unwrap();
+        assert_eq!(method.work_limit(), 128 << 20);
+        let file = tempfile::Builder::new().suffix(".bin").tempfile().unwrap();
+        std::fs::write(file.path(), [1, 2, 3, 4]).unwrap();
+        let source = settings.script.as_ref().unwrap().source.clone();
+        let (plan, data) = profile
+            .daemon_plan(settings, file.path(), None, base)
+            .unwrap();
+        let wire = serde_json::to_value(plan).unwrap();
+        let probex_proto::FlashPlan::CortexRegions {
+            core,
+            device,
+            script_source,
+            segments,
+            bindings,
+            ..
+        } = serde_json::from_value::<probex_proto::FlashPlan>(wire).unwrap()
+        else {
+            panic!("expected a Cortex-M region plan");
+        };
+        let bindings: Vec<Binding> = serde_json::from_value(bindings).unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].method.work_limit(), 128 << 20);
+        assert_eq!(device, "STM32N657X0HxQ");
+        assert_eq!(core, "Cortex-M55");
+        assert_eq!(script_source, Some(source));
+        assert_eq!(segments[0].address, 0x7000_0000);
+        assert_eq!(data, [vec![1, 2, 3, 4]]);
+    }
+
+    #[test]
+    fn large_bin_dry_run_uses_the_selected_xspi_bank_limit() {
+        let profile = Profile::load("STM32H7S7L8HxH", None, None, None).unwrap();
+        let file = tempfile::Builder::new().suffix(".bin").tempfile().unwrap();
+        file.as_file()
+            .set_len(programmer::MAX_WORK_BYTES + 1)
+            .unwrap();
+        let dry_run = |base| {
+            let settings = profile
+                .settings("test".into(), 1_000_000, ArmLink::Swd, None, None)
+                .unwrap();
+            profile.flash(
+                settings,
+                None,
+                file.path().to_owned(),
+                None,
+                Some(base),
+                true,
+                |_| {},
+            )
+        };
+        dry_run(0x7000_0000).unwrap();
+        assert!(dry_run(0x0800_0000).unwrap_err().contains("File exceeds"));
     }
 }

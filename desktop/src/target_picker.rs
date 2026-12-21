@@ -348,11 +348,7 @@ impl Picker {
             }
             let mut named_boards = BTreeSet::new();
             for (bank, bank_info) in device.banks.iter().enumerate() {
-                let Some((board, _)) = bank_info
-                    .board_profile
-                    .as_deref()
-                    .and_then(|name| name.split_once(" · "))
-                else {
+                let Some(board) = bank_info.board_name() else {
                     continue;
                 };
                 if named_boards.insert(board) {

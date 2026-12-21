@@ -40,23 +40,56 @@ struct Staging {
 
 pub struct FlashTransactionManager {
     next_tx_id: u64,
-    max_image_bytes: u64,
+    max_image_bytes: Option<u64>,
     uploads: HashMap<u64, Staging>,
 }
 
 impl Default for FlashTransactionManager {
     fn default() -> Self {
-        Self::new(DEFAULT_MAX_FLASH_IMAGE_BYTES)
+        Self {
+            next_tx_id: 1,
+            max_image_bytes: None,
+            uploads: HashMap::new(),
+        }
     }
 }
 
 impl FlashTransactionManager {
     pub fn new(max_image_bytes: u64) -> Self {
         Self {
-            next_tx_id: 1,
-            max_image_bytes,
-            uploads: HashMap::new(),
+            max_image_bytes: Some(max_image_bytes),
+            ..Self::default()
         }
+    }
+
+    fn image_limit(&self, _plan: &FlashPlan) -> u64 {
+        if let Some(limit) = self.max_image_bytes {
+            return limit;
+        }
+        #[cfg(feature = "cortex-flash")]
+        {
+            let bank = match _plan {
+                FlashPlan::CortexLoader { bank, .. } | FlashPlan::CortexFlm { bank, .. } => {
+                    Some(bank)
+                }
+                // Only a single XSPI binding can exceed the multi-region limit.
+                FlashPlan::CortexRegions { bindings, .. } => {
+                    match bindings.as_array().map(Vec::as_slice) {
+                        Some([one]) => one.pointer("/method/Flm/1"),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            // Bank metadata comes from the client. Bound even a malformed capacity
+            // by the largest supported XSPI device before allocating staging RAM.
+            use serde::Deserialize;
+            if let Some(bank) = bank.and_then(|b| probex_cortex::types::Bank::deserialize(b).ok()) {
+                return probex_cortex::programmer::flash_transaction_limit(&bank)
+                    .clamp(DEFAULT_MAX_FLASH_IMAGE_BYTES, 128 << 20);
+            }
+        }
+        DEFAULT_MAX_FLASH_IMAGE_BYTES
     }
 
     pub fn begin(
@@ -71,10 +104,10 @@ impl FlashTransactionManager {
         if total_bytes == 0 {
             return Err(invalid("flash upload is empty"));
         }
-        if total_bytes > self.max_image_bytes {
+        let max_image_bytes = self.image_limit(&plan);
+        if total_bytes > max_image_bytes {
             return Err(invalid(format!(
-                "flash image is {total_bytes} bytes, limit is {} bytes",
-                self.max_image_bytes
+                "flash image is {total_bytes} bytes, limit is {max_image_bytes} bytes"
             )));
         }
         let plan_bytes = plan
@@ -126,7 +159,7 @@ impl FlashTransactionManager {
         Ok(FlashUploadReceipt {
             tx_id,
             max_chunk_bytes: MAX_FLASH_CHUNK_BYTES as u32,
-            max_image_bytes: self.max_image_bytes,
+            max_image_bytes,
         })
     }
 
@@ -279,7 +312,7 @@ fn invalid(reason: impl Into<String>) -> DaemonError {
 pub fn execute_cortex_plan(
     session: &mut probex_core::Session,
     plan: &FlashPlan,
-    segments: &[Vec<u8>],
+    segments: Vec<Vec<u8>>,
     cancel: &std::sync::atomic::AtomicBool,
     mut report: impl FnMut(probex_cortex::Progress),
 ) -> Result<(), String> {
@@ -299,12 +332,14 @@ pub fn execute_cortex_plan(
         | FlashPlan::CortexSequence { settings, .. } => settings,
         _ => return Err("not a Cortex-M FlashPlan".into()),
     };
-    if plan.segments().len() != segments.len()
-        || plan
-            .segments()
-            .iter()
-            .zip(segments)
-            .any(|(meta, bytes)| meta.length != bytes.len() as u64)
+    if plan.segments().len() != segments.len() {
+        return Err("Cortex-M payload count does not match the Flash plan".into());
+    }
+    if plan
+        .segments()
+        .iter()
+        .zip(&segments)
+        .any(|(meta, bytes)| meta.length != bytes.len() as u64)
     {
         return Err("Cortex-M payload lengths do not match the Flash plan".into());
     }
@@ -326,7 +361,7 @@ pub fn execute_cortex_plan(
                 .map_err(|_| "Cortex-M segment size exceeds u32".to_string())?;
             Ok(Segment {
                 region: Range::new(start, size)?,
-                bytes: bytes.clone(),
+                bytes,
             })
         })
         .collect::<Result<_, String>>()?;
@@ -503,6 +538,47 @@ mod tests {
 
     fn sha(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    #[test]
+    fn xspi_staging_is_bounded_and_respects_explicit_limits() {
+        let xspi = |size| FlashPlan::CortexLoader {
+            loader: serde_json::Value::Null,
+            bank: serde_json::json!({
+                "name": "XSPI", "start": 0x70000000, "size": size, "default": false,
+                "loader": "test.FLM", "origin": {"Stm32N6": 1}
+            }),
+            settings: Default::default(),
+            segments: vec![],
+        };
+        let manager = FlashTransactionManager::default();
+        assert_eq!(manager.image_limit(&plan(1)), DEFAULT_MAX_FLASH_IMAGE_BYTES);
+        assert_eq!(manager.image_limit(&xspi(128 << 20)), 128 << 20);
+        let FlashPlan::CortexLoader { bank, .. } = xspi(128 << 20) else {
+            unreachable!()
+        };
+        let mut regions = FlashPlan::CortexRegions {
+            bindings: serde_json::json!([{"method":{"Flm":[null,bank]}}]),
+            core: String::new(),
+            device: String::new(),
+            security_state: None,
+            script_source: None,
+            algorithms: serde_json::Value::Null,
+            settings: Default::default(),
+            segments: vec![],
+        };
+        assert_eq!(manager.image_limit(&regions), 128 << 20);
+        if let FlashPlan::CortexRegions { bindings, .. } = &mut regions {
+            let list = bindings.as_array_mut().unwrap();
+            list.push(list[0].clone());
+        }
+        assert_eq!(manager.image_limit(&regions), DEFAULT_MAX_FLASH_IMAGE_BYTES);
+        assert_eq!(manager.image_limit(&xspi(u32::MAX)), 128 << 20);
+        assert_eq!(
+            FlashTransactionManager::new(8).image_limit(&xspi(128 << 20)),
+            8
+        );
     }
 
     #[test]

@@ -2518,3 +2518,41 @@ fn arm_fault_capture_guards_both_sides_of_scb_read() {
         }
     }
 }
+
+#[cfg(feature = "cortex-flash")]
+#[test]
+fn cortex_plan_rejects_mismatched_payloads_and_observes_cancellation_during_validation() {
+    use probex_proto::{FlashPlan, FlashSegment};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (transport, sent) = Scripted::recording(vec![]);
+    let mut session = Session::new(Box::new(transport));
+    let plan = FlashPlan::CortexSequence {
+        script_source: "int InitTarget(void) { return 0; }".into(),
+        dfp_flash: serde_json::json!({
+            "name": "flash", "region": {"start": 0, "size": 256}, "page_size": 4,
+            "blank_value": 255, "filler": 255, "program_timeout_ms": 100,
+            "erase_timeout_ms": 100, "blocks": []
+        }),
+        algorithms: Default::default(),
+        settings: Default::default(),
+        segments: vec![FlashSegment {
+            address: 0,
+            length: 4,
+            erase: true,
+        }],
+    };
+    for (payloads, expected) in [
+        (vec![], "payload count"),
+        (vec![vec![1; 5]], "payload length"),
+        (vec![vec![1; 4]], "cancelled"),
+    ] {
+        let cancel = AtomicBool::new(false);
+        let error =
+            super::flash_tx::execute_cortex_plan(&mut session, &plan, payloads, &cancel, |_| {
+                cancel.store(true, Ordering::Release)
+            })
+            .unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert_eq!(sent.try_iter().count(), 0);
+}

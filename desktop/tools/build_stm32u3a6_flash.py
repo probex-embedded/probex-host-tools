@@ -13,7 +13,13 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--compiler", default="arm-none-eabi-gcc")
     args = parser.parse_args()
-    loader = build_native_loader(args.compiler, "cortex-m33", "stm32u3a6-flash", {})
+    loader = build_native_loader(
+        args.compiler,
+        "cortex-m33",
+        "stm32u3a6-flash",
+        {},
+        compiler_flags=("-ffixed-r9",),
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(loader)
 

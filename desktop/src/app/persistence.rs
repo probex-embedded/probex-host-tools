@@ -226,7 +226,7 @@ impl App {
             self.cortex.clock_hz = clock;
         }
         if let Some(link) = workspace.link {
-            self.cortex.jtag = link == Link::ArmJtag;
+            self.cortex.jtag = link == Link::ArmJtag && self.cortex.supports_jtag();
         }
         self.cortex.script_path = workspace.target_script;
         if let Some(clock) = workspace.code_flash_clock {

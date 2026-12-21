@@ -350,23 +350,23 @@ mod cancellation_tests {
             let cancelled = Arc::new(Mutex::new(HashSet::new()));
             let signal = cancelled.clone();
             let expected = request_id.clone();
-            let worker = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                signal.lock().unwrap().insert(expected);
-            });
-            let started = std::time::Instant::now();
+            let mut reads = 0;
             let error = wait_for_pattern(
                 std::time::Duration::from_secs(5),
                 "never-present",
                 false,
                 cancelled,
                 request_id,
-                || Ok(b"still-running".to_vec()),
+                || {
+                    reads += 1;
+                    assert_eq!(reads, 1, "cancellation must prevent another read");
+                    signal.lock().unwrap().insert(expected.clone());
+                    Ok(b"still-running".to_vec())
+                },
             )
             .expect_err("cancellation must stop the wait");
-            worker.join().unwrap();
             assert_eq!(error.code, "cancelled");
-            assert!(started.elapsed() < std::time::Duration::from_millis(200));
+            assert_eq!(reads, 1);
         }
     }
 }

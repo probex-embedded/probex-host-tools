@@ -161,7 +161,7 @@ static uint32_t padded_word(const uint8_t *data, uint32_t size)
 
 uint32_t ProgramPage(uint32_t address, uint32_t size, const uint8_t *data)
 {
-    if ((address & 7u) || size > CHUNK) {
+    if (!data || (address & 7u) || size > CHUNK - (address & (CHUNK - 1u))) {
         return INVALID;
     }
     const uint32_t legal = check_write(address, size);

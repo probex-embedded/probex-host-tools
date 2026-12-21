@@ -73,11 +73,12 @@ Cortex-M 服务在继续运行后立即检查一次停核状态，若仍在运�
 | `--harts <列表>` | 板卡声明的全部 hart | RISC-V 以逗号分隔的多核 Hart 列表（例如 `0,1`；多核同时受控时会自动禁用共享内存软件断点，请改用硬件断点） |
 | `--script <路径>` | 内置脚本 | 指定自定义 `.hpscript` 板级初始化脚本（与 `--no-script` 互斥） |
 | `--no-script` | 关闭 | 禁用该开发板自带的内置初始化脚本 |
-| `--bypass-ir-bits <N>` | STM32F1 `5`，其他 `0` | 仅用于 Arm JTAG，指定额外 BYPASS TAP 的 IR 长度（0–28 位）。PSoC 6 的 DAP + IOSS 双 TAP 链填 18。 |
+| `--bypass-ir-bits <N>` | 按器件目录（STM32F1 为 `5`），未指定时为 `0` | 仅用于 Arm JTAG，指定额外 BYPASS TAP 的 IR 长度（0–28 位）。PSoC 6 的 DAP + IOSS 双 TAP 链填 18。 |
 | `--ap <编号>` | 按器件档案 | Cortex-M 目标的 MEM-AP 编号（多核芯片用于选择内核，不可与 `--harts` 混用） |
 | `--processor <名称>` | 无 | 多核 Cortex-M 芯片中指定目标内核名称（不可与 `--harts` 混用） |
 | `--vendor <名称>` | 无 | 当内置 Cortex-M 目录中出现重名型号时用于限定厂商 |
 | `--dfp <路径>` | 无 | 为 Cortex-M 芯片指定本地 CMSIS 设备支持包（`.pack` / `.pdsc`） |
+| `--flash-breakpoints <文件.json>` | 关闭 | 为内置 Cortex-M 器件启用 Flash 软断点。与 `--dfp` 和 `--no-flash` 互斥 |
 | `--flash-base <地址>` | 按器件默认 | 按十六进制起始地址（带 `0x`）选择 Cortex-M Flash Bank（与 `--no-flash` 互斥） |
 | `--no-flash` | 默认不启用此选项 | 禁用 RISC-V 或 Cortex-M 的内置 Flash 编程 |
 
@@ -113,7 +114,11 @@ riscv64-unknown-elf-gdb build/demo.elf
 
 ## Arm Cortex-M 模式
 
-探针同时宣告原生安装和移除能力时，`Z0`、`Z1` 使用 FPB，`Z2`、`Z3`、`Z4` 分别请求 DWT 写、读和访问观察点。范围按字节计，长度须为目标支持的二次幂且地址自然对齐。清除或断连时按令牌移除点位。旧探针保留 FPB 直写路径，观察点返回不支持。监控复位成功后旧句柄失效。目标不支持该点位类型时返回空 RSP 包，清理失败仍会报错。
+**Flash 软断点会消耗擦写寿命。** 对受支持的内置器件，可传入 `--flash-breakpoints ./board.json`，或在 Desktop 的 GDB 页面填写备份路径。请为每块板在私有可写目录中指定独立的新文件。多 Bank 器件可用 `--flash-base` 指定目标。GDB 若自动改用硬件断点，可用 `set breakpoint auto-hw off` 请求软件断点。
+
+所选代码区的 `Z0` 和 `z0` 会更新待安装列表。继续运行前，服务端合并同一扇区的修改，核对目标并保存原始内容，随后写入 Thumb BKPT。停机或断连时会尝试恢复并校验原始内容。若异常中断后仍有 `.json` 或 `.pending`，请保留文件，检查目标和固件状态后再继续。服务端不会自动回放遗留备份。`Z1` 始终使用硬件断点。
+
+默认情况下，探针同时宣告原生安装和移除能力时，`Z0`、`Z1` 使用 FPB，`Z2`、`Z3`、`Z4` 分别请求 DWT 写、读和访问观察点。范围按字节计，长度须为目标支持的二次幂且地址自然对齐。清除或断连时按令牌移除点位。旧探针保留 FPB 直写路径，观察点返回不支持。监控复位成功后旧句柄失效。目标不支持该点位类型时返回空 RSP 包，清理失败仍会报错。
 
 继续运行或单步后，若能唯一确认命中了当前会话的 DWT 比较器，服务器返回 `T05watch`、`T05rwatch` 或 `T05awatch` 和观察范围的起始地址。证据缺失或有歧义时返回 `S05`。服务器在 `vFlashDone` 开始编程前释放自有点位，加载后需重新安装。
 

@@ -58,7 +58,7 @@ Global options can appear either before or after the subcommand:
 | `--clock-hz <HZ>` | From configuration | Decimal Hz, `auto` or `0`. Nonzero WCH values must match an advertised rate. |
 | `--hart <N>` | `0` | Zero-based hart index on multi-hart RISC-V targets |
 | `--ap <N>` | Profile or `0` | Cortex-M MEM-AP index |
-| `--bypass-ir-bits <N>` | STM32F1 `5`, otherwise `0` | With `--transport arm-jtag`, total instruction-register bits of the downstream TAPs placed in BYPASS |
+| `--bypass-ir-bits <N>` | Catalog default (STM32F1 `5`), fallback `0` | With `--transport arm-jtag`, total instruction-register bits of the downstream TAPs placed in BYPASS |
 | `--processor <NAME>` | None | Processor name in a multi-core Cortex-M profile, or a core hint for `core-info` without `--device` (e.g. `Cortex-M42`) |
 | `--vendor <NAME>` | None | Vendor filter when the bundled Cortex-M catalog has duplicate part names |
 | `--dfp <PATH>` | None | Local CMSIS device pack (`.pack` / `.pdsc`) for Cortex-M discovery or flashing |

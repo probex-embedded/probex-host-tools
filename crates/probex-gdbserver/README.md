@@ -72,11 +72,12 @@ For the CY8C624ABZI-S2D44 DAP + IOSS chain, replace `--transport swd` with `--tr
 | `--harts <LIST>` | All board harts | Comma-separated RISC-V hart indexes (e.g. `0,1`). Multi-hart targets disable software breakpoints automatically because memory is shared across harts |
 | `--script <PATH>` | Built-in script | Custom `.hpscript` target initialization file (conflicts with `--no-script`) |
 | `--no-script` | Off | Disable the board's built-in initialization script |
-| `--bypass-ir-bits <N>` | STM32F1 `5`, otherwise `0` | Arm JTAG only. IR length of the extra TAP in BYPASS (0–28). Use 18 for the PSoC 6 DAP + IOSS chain. |
+| `--bypass-ir-bits <N>` | Catalog default (STM32F1 `5`), fallback `0` | Arm JTAG only. IR length of the extra TAP in BYPASS (0–28). Use 18 for the PSoC 6 DAP + IOSS chain. |
 | `--ap <N>` | Catalog profile | Cortex-M MEM-AP index (cannot be combined with `--harts`) |
 | `--processor <NAME>` | None | Processor name for multi-core Cortex-M targets (cannot be combined with `--harts`) |
 | `--vendor <NAME>` | None | Vendor filter when the bundled Cortex-M catalog has duplicate part names |
 | `--dfp <PATH>` | None | Local CMSIS device pack (`.pack` / `.pdsc`) for a Cortex-M part |
+| `--flash-breakpoints <file.json>` | Off | Enable Flash software breakpoints for bundled Cortex-M devices. Conflicts with `--dfp` and `--no-flash`. |
 | `--flash-base <HEX>` | Profile default | Select a Cortex-M Flash bank by hex start address with `0x` (conflicts with `--no-flash`) |
 | `--no-flash` | Off | Disable built-in Flash programming for RISC-V or Cortex-M |
 
@@ -112,7 +113,11 @@ An extension-aware RV32 client in all-stop mode can select hart 1 with `Hg2` and
 
 ## Arm Cortex-M Mode
 
-On probes advertising both native point actions, `Z0` and `Z1` use FPB. `Z2`, `Z3` and `Z4` request DWT write, read and access watchpoints respectively. Use an aligned power-of-two byte range supported by the target. The server removes points by token on clear or disconnect. Older probes retain direct FPB programming and report watchpoints as unsupported. A successful monitor reset invalidates cached handles. An unavailable point type returns an empty RSP reply. Cleanup errors still propagate.
+**Flash software breakpoints consume erase cycles.** For supported bundled devices, pass `--flash-breakpoints ./board.json` or enter the backup path on the Desktop GDB page. Use a new file per board in a private writable directory. Select the bank with `--flash-base` if needed. If GDB automatically chooses hardware breakpoints, use `set breakpoint auto-hw off` to request software breakpoints.
+
+In the selected code region, `Z0` and `z0` update the requested points. On continue, the server groups edits by sector, checks the target, saves the originals and installs Thumb BKPT instructions. On halt or disconnect it attempts to restore and verify the original bytes. If a crash leaves a `.json` or `.pending` file, retain it and inspect the target and firmware before continuing. The server does not automatically replay stale backups. `Z1` always uses hardware.
+
+By default, on probes advertising both native point actions, `Z0` and `Z1` use FPB. `Z2`, `Z3` and `Z4` request DWT write, read and access watchpoints respectively. Use an aligned power-of-two byte range supported by the target. The server removes points by token on clear or disconnect. Older probes retain direct FPB programming and report watchpoints as unsupported. A successful monitor reset invalidates cached handles. An unavailable point type returns an empty RSP reply. Cleanup errors still propagate.
 
 For a unique owned DWT match, continue and single-step report `T05watch`, `T05rwatch` or `T05awatch` with the watched base address. Ambiguous or missing evidence falls back to `S05`. The server releases its points before `vFlashDone` starts programming. Reinstall them after loading.
 

@@ -168,6 +168,21 @@ pub(crate) fn handle(
     let text = String::from_utf8_lossy(payload);
     let (verb, rest) = split_packet(&text);
 
+    // Consecutive XPI Z0/z0 packets share one verified sector transaction.
+    // Detach discards uncommitted additions and clears all installed points.
+    // Reading the diagnostic must not retry a failed Flash transaction.
+    let diagnostic = verb == "qRcmd"
+        && monitor::decode_hex(rest)
+            .is_ok_and(|text| matches!(monitor::parse(&text), Ok(MonitorCommand::LastError)));
+    if !diagnostic && !matches!(verb, "Z0" | "z0" | "D" | "k") {
+        if let Err(error) = session.flush_xpi_points() {
+            session
+                .last_error
+                .record_text(crate::errors::RspClass::General, error);
+            return Handled::Reply("E01".into());
+        }
+    }
+
     match verb {
         "?" => Handled::Reply(current_stop(session, last_stop)),
         "qSupported" => Handled::Reply(capabilities(session)),
@@ -879,6 +894,27 @@ fn breakpoint(session: &mut Session, verb: &str, rest: &str) -> Option<String> {
     let (addr, length) = rest.split_once(',')?;
     let addr = u32::from_str_radix(addr, 16).ok()?;
 
+    if action == 'Z' && kind == crate::points::PointKind::Software && session.harts().len() > 1 {
+        // An empty reply is the one GDB reads as "software breakpoints are
+        // unsupported, so I will patch the instruction myself". That patch is
+        // the thing this refusal exists to prevent, so the answer is an error.
+        return Some("E01".to_string());
+    }
+
+    if kind == crate::points::PointKind::Software && session.is_xpi_point(addr) {
+        return Some(
+            match session.request_xpi_point(addr, length, action == 'Z') {
+                Ok(()) => "OK".into(),
+                Err(error) => {
+                    session
+                        .last_error
+                        .record_text(crate::errors::RspClass::General, error);
+                    "E01".into()
+                }
+            },
+        );
+    }
+
     // **A re-send is not a second breakpoint.** GDB asks again for a point it
     // has already installed, and the daemon holds one breakpoint per address -
     // so forwarding the repeat would turn it into a refusal. The server already
@@ -893,21 +929,6 @@ fn breakpoint(session: &mut Session, verb: &str, rest: &str) -> Option<String> {
         return Some("OK".to_string());
     }
 
-    if action == 'Z' && kind == crate::points::PointKind::Software && session.harts().len() > 1 {
-        // An empty reply is the one GDB reads as "software breakpoints are
-        // unsupported, so I will patch the instruction myself". That patch is
-        // the thing this refusal exists to prevent, so the answer is an error.
-        return Some("E01".to_string());
-    }
-
-    if action == 'Z' && kind == crate::points::PointKind::Software {
-        if let Err(error) = session.prepare_software_point(addr, length) {
-            session
-                .last_error
-                .record_text(crate::errors::RspClass::General, error);
-            return Some("E01".into());
-        }
-    }
     let kind_for_daemon = kind.daemon_kind();
 
     let request = if action == 'Z' {
@@ -1560,7 +1581,96 @@ mod tests {
                 );
             }
             let calls = seen().lock().unwrap().clone();
-            assert_eq!(calls, ["configure_flash", "set_breakpoint"]);
+            assert_eq!(calls, ["configure_flash"]);
+            assert_eq!(
+                text_of(handle(b"Z0,80040008,4", &mut session, &mut stop)),
+                "OK"
+            );
+            assert_eq!(text_of(handle(b"c", &mut session, &mut stop)), "suspend");
+            assert_eq!(
+                *seen().lock().unwrap(),
+                ["configure_flash", "edit_flash_breakpoints"]
+            );
+            assert_eq!(session.points.entries().len(), 2);
+            for packet in ["z0,80040004,4", "z0,80040008,4"] {
+                assert_eq!(
+                    text_of(handle(packet.as_bytes(), &mut session, &mut stop)),
+                    "OK"
+                );
+            }
+            session.release_debugger().unwrap();
+            assert!(session.points.entries().is_empty());
+            assert_eq!(
+                *seen().lock().unwrap(),
+                [
+                    "configure_flash",
+                    "edit_flash_breakpoints",
+                    "edit_flash_breakpoints"
+                ]
+            );
+        }
+
+        #[test]
+        fn xpi_cancellation_and_disconnect_do_not_install_pending_points() {
+            let _one = one_client();
+            let mut session = opened();
+            seen().lock().unwrap().clear();
+            for cmd in ["Z0,80040004,4", "z0,80040004,4", "Z0,80040008,4"] {
+                assert_eq!(
+                    text_of(handle(cmd.as_bytes(), &mut session, &mut None)),
+                    "OK"
+                );
+            }
+            session.release_debugger().unwrap();
+            assert_eq!(
+                *seen().lock().unwrap(),
+                ["configure_flash", "configure_flash"]
+            );
+        }
+
+        #[test]
+        fn xpi_failed_batch_blocks_execution_and_preserves_verified_points() {
+            let _one = one_client();
+            let mut session = opened();
+            let mut stop = None;
+            assert_eq!(
+                text_of(handle(b"Z0,80040004,4", &mut session, &mut stop)),
+                "OK"
+            );
+            assert_eq!(text_of(handle(b"s", &mut session, &mut stop)), "suspend");
+            *server().lock().unwrap() = Box::new(|request| {
+                if let IpcRequest::EditFlashBreakpoints { add, remove, .. } = request {
+                    assert_eq!(add, &[0x80040008]);
+                    assert_eq!(remove, &[0x80040004]);
+                    return IpcResponse::Value { value: 0 };
+                }
+                reply(request)
+            });
+            for cmd in ["Z0,80040008,4", "z0,80040004,4"] {
+                assert_eq!(
+                    text_of(handle(cmd.as_bytes(), &mut session, &mut stop)),
+                    "OK"
+                );
+            }
+            for cmd in ["c", "vCont;s"] {
+                assert_eq!(
+                    text_of(handle(cmd.as_bytes(), &mut session, &mut stop)),
+                    "E01"
+                );
+            }
+            assert!(text_of(handle(
+                b"qRcmd,6c6173742d6572726f72",
+                &mut session,
+                &mut stop
+            ))
+            .contains("OK"));
+            assert_eq!(
+                session.points.entries(),
+                [(0x80040004, crate::points::PointKind::Software)]
+            );
+            *server().lock().unwrap() = Box::new(reply);
+            session.release_debugger().unwrap();
+            assert!(session.points.entries().is_empty());
         }
 
         #[test]

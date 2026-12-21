@@ -73,7 +73,7 @@ Cortex-M 服务在继续运行后立即检查一次停核状态，若仍在运�
 | `--harts <列表>` | 板卡声明的全部 hart | RISC-V 以逗号分隔的多核 Hart 列表（例如 `0,1`；多核同时受控时会自动禁用共享内存软件断点，请改用硬件断点） |
 | `--script <路径>` | 内置脚本 | 指定自定义 `.hpscript` 板级初始化脚本（与 `--no-script` 互斥） |
 | `--no-script` | 关闭 | 禁用该开发板自带的内置初始化脚本 |
-| `--bypass-ir-bits <N>` | 0 | 仅用于 Arm JTAG，指定额外 BYPASS TAP 的 IR 长度（0–28 位）。PSoC 6 的 DAP + IOSS 双 TAP 链填 18。 |
+| `--bypass-ir-bits <N>` | STM32F1 `5`，其他 `0` | 仅用于 Arm JTAG，指定额外 BYPASS TAP 的 IR 长度（0–28 位）。PSoC 6 的 DAP + IOSS 双 TAP 链填 18。 |
 | `--ap <编号>` | 按器件档案 | Cortex-M 目标的 MEM-AP 编号（多核芯片用于选择内核，不可与 `--harts` 混用） |
 | `--processor <名称>` | 无 | 多核 Cortex-M 芯片中指定目标内核名称（不可与 `--harts` 混用） |
 | `--vendor <名称>` | 无 | 当内置 Cortex-M 目录中出现重名型号时用于限定厂商 |

@@ -269,6 +269,12 @@ impl App {
                 self.program_mode = ProgrammerMode::Cortex;
                 self.cortex.jtag = false;
                 self.select_cortex_device(device, bank)?;
+                self.cortex.bypass_ir_bits = self
+                    .cortex
+                    .catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.devices.get(device))
+                    .map_or(0, |d| d.default_bypass_ir_bits());
                 if bank.is_none() && self.program_target.development_board().is_some() {
                     self.cortex.loader = None;
                     self.cortex.dfp_sequence = None;
@@ -287,9 +293,12 @@ impl App {
     }
 
     pub(super) fn apply_gdb_target(&mut self) {
-        let ap = self.gdb_device().map_or(0, |(_, device, _)| device.ap);
+        let (ap, bypass_ir_bits) = self.gdb_device().map_or((0, 0), |(_, device, _)| {
+            (device.ap, device.default_bypass_ir_bits())
+        });
         self.gdb_arm = CortexForm {
             ap,
+            bypass_ir_bits,
             ..Default::default()
         };
         self.gdb_flash_choice = None;
@@ -357,6 +366,7 @@ impl App {
             {
                 let device = &catalog.devices[*device];
                 crate::rtt_ui::TargetProfile {
+                    bypass_ir_bits: device.default_bypass_ir_bits(),
                     wch_target: None,
                     core: device
                         .processor
@@ -386,6 +396,7 @@ impl App {
                     })
                     .and_then(|region| Range::new(region.start, region.length).ok());
                 crate::rtt_ui::TargetProfile {
+                    bypass_ir_bits: 0,
                     wch_target: board
                         .as_deref()
                         .and_then(probex_proto::WchTarget::from_board),

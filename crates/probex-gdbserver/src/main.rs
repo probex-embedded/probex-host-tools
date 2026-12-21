@@ -155,6 +155,7 @@ struct Args {
 
     #[cfg(feature = "cortex-m")]
     /// IR bits of the additional TAP in BYPASS for Arm JTAG (0 for a single TAP).
+    /// Defaults to 5 for STM32F1 profiles and 0 otherwise.
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=28))]
     bypass_ir_bits: Option<u8>,
 
@@ -587,6 +588,7 @@ fn run_cortex(args: Args, link: probex_cortex::programmer::ArmLink) -> Result<()
     let custom = args.script.as_deref().map(Script::load).transpose()?;
     let flash_base = args.flash_base.as_deref().map(number).transpose()?;
     let device = profile.device();
+    let link = profile.resolve_link(link, args.bypass_ir_bits);
     let hz = args.clock_hz.unwrap_or(1_000_000);
     let mut settings = profile.settings(args.probe.clone(), hz, link, args.ap, custom)?;
     if args.no_script {

@@ -33,10 +33,11 @@ use std::sync::{Arc, Mutex};
 use crate::boards::Boards;
 use crate::errors::LastError;
 use crate::flash::Staging;
-use crate::points::Points;
+use crate::points::{PointKind, Points};
 use crate::registers::Registers;
 use crate::script_host::ScriptSessionExt;
 use probex_runtime::RuntimeClient;
+use std::collections::BTreeSet;
 
 /// What went wrong opening or using a session.
 #[derive(Debug)]
@@ -94,6 +95,10 @@ pub struct Session {
     id: SessionId,
     registers: Registers,
     pub points: Points,
+    // Only verified patches belong in points and in stop attribution.
+    xpi_requested: BTreeSet<u32>,
+    xpi_installed: BTreeSet<u32>,
+    xpi_bank: Option<u32>,
     pub last_error: LastError,
 
     /// What GDB has sent of a `vFlash*` transaction. See `flash`.
@@ -318,6 +323,9 @@ impl Session {
             id,
             registers,
             points: Points::new(),
+            xpi_requested: BTreeSet::new(),
+            xpi_installed: BTreeSet::new(),
+            xpi_bank: None,
             last_error: LastError::default(),
             flash: Staging::new(),
             flash_enabled: true,
@@ -401,6 +409,9 @@ impl Session {
         Ok(())
     }
     pub(crate) fn release_debugger(&mut self) -> Result<(), String> {
+        self.xpi_requested.clear();
+        self.flush_xpi_points()?;
+        self.xpi_bank = None;
         for (address, kind) in self.points.entries() {
             match self.ask(&IpcRequest::ClearBreakpoint {
                 session: self.id,
@@ -803,17 +814,43 @@ impl Session {
         Ok(banks)
     }
 
-    /// Z0 can precede the first load. Select only the bank that owns the
-    /// instruction. The core rejects a bank switch with live NOR patches.
-    pub(super) fn prepare_software_point(&mut self, addr: u32, length: &str) -> Result<(), String> {
-        if self.boards.riscv_code_flash(&self.board).is_some() || addr < 0x8000_0000 {
+    pub(super) fn is_xpi_point(&self, addr: u32) -> bool {
+        addr >= 0x8000_0000 && self.boards.riscv_code_flash(&self.board).is_none()
+    }
+
+    pub(super) fn request_xpi_point(
+        &mut self,
+        addr: u32,
+        length: &str,
+        add: bool,
+    ) -> Result<(), String> {
+        if !add {
+            if self.xpi_requested.remove(&addr) && self.xpi_requested.is_empty() {
+                // The last removal closes the batch even if GDB now stays idle.
+                if let Err(error) = self.flush_xpi_points() {
+                    self.xpi_requested.insert(addr);
+                    return Err(error);
+                }
+                self.xpi_bank = None;
+            }
             return Ok(());
+        }
+        if self
+            .points
+            .kind_at(addr)
+            .is_some_and(|kind| kind != PointKind::Software)
+        {
+            return Err("Address already has a hardware point".into());
         }
         if !self.flash_enabled {
             return Err("Flash breakpoints disabled by --no-flash".into());
         }
         if addr & 1 != 0 {
             return Err("Unaligned RISC-V breakpoint".into());
+        }
+        // Bound the batch and ensure detach can clear it in a single IPC.
+        if self.xpi_requested.len() >= 4096 && !self.xpi_requested.contains(&addr) {
+            return Err("XPI breakpoint limit reached".into());
         }
         let width = match u32::from_str_radix(length, 16) {
             Ok(n @ (2 | 4)) => n,
@@ -830,17 +867,61 @@ impl Session {
         if matching.next().is_some() {
             return Err("Ambiguous XPI breakpoint bank".into());
         }
-        let manifest = match self.script_flash_profiles.get(&bank.config.flash_base) {
-            Some(profile) => bank.bounded_manifest(profile)?,
-            None => bank.bounded_manifest(&bank.config.manifest(&self.board)?)?,
-        };
-        match self.ask(&IpcRequest::ConfigureFlash {
-            session: self.id,
-            manifest,
-        }) {
-            Ok(IpcResponse::Ok) => Ok(()),
-            other => Err(format!("Select XPI breakpoint bank: {other:?}")),
+        let base = bank.config.flash_base;
+        if let Some(selected) = self.xpi_bank {
+            if selected != base {
+                return Err("Flash breakpoints must share one XPI bank".into());
+            }
+        } else {
+            let manifest = match self.script_flash_profiles.get(&bank.config.flash_base) {
+                Some(profile) => bank.bounded_manifest(profile)?,
+                None => bank.bounded_manifest(&bank.config.manifest(&self.board)?)?,
+            };
+            match self.ask(&IpcRequest::ConfigureFlash {
+                session: self.id,
+                manifest,
+            }) {
+                Ok(IpcResponse::Ok) => self.xpi_bank = Some(base),
+                other => return Err(format!("Select XPI breakpoint bank: {other:?}")),
+            }
         }
+        self.xpi_requested.insert(addr);
+        Ok(())
+    }
+
+    pub(super) fn flush_xpi_points(&mut self) -> Result<(), String> {
+        if self.xpi_requested == self.xpi_installed {
+            return Ok(());
+        }
+        let request = IpcRequest::EditFlashBreakpoints {
+            session: self.id,
+            add: self
+                .xpi_requested
+                .difference(&self.xpi_installed)
+                .copied()
+                .collect(),
+            remove: self
+                .xpi_installed
+                .difference(&self.xpi_requested)
+                .copied()
+                .collect(),
+            enable: Vec::new(),
+        };
+        match self.ask(&request) {
+            Ok(IpcResponse::Ok) => {}
+            other => return Err(format!("Apply XPI breakpoints: {other:?}")),
+        }
+        for &addr in self.xpi_installed.difference(&self.xpi_requested) {
+            self.points.remove(addr, PointKind::Software);
+        }
+        for &addr in self.xpi_requested.difference(&self.xpi_installed) {
+            self.points.insert(addr, PointKind::Software);
+        }
+        self.xpi_installed.clone_from(&self.xpi_requested);
+        if self.xpi_installed.is_empty() {
+            self.xpi_bank = None;
+        }
+        Ok(())
     }
 
     fn program_xpi(

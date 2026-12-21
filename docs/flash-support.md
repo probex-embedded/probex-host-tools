@@ -73,6 +73,8 @@ The [XPI1 configuration](../crates/probex-targets/xpi-secondary.json) covers `hp
 
 A single-hart GDB session can set software breakpoints in existing XPI code before `load`. The server selects a unique bank from the board profile and breakpoint address. **Installing and clearing points rewrites NOR Flash.** Start the server with `--no-flash` to disable XPI patching. Clear Flash software breakpoints before switching controllers.
 
+Consecutive XPI software breakpoint requests (`Z0`, `z0`) are grouped by erase sector. An `OK` acknowledges the request. The server commits changes before processing the next command of another type, including a hardware breakpoint, continue or step. Removing the last requested point commits removals immediately. A failed commit returns `E01` and blocks execution. Use `monitor last-error` to inspect the failure. Detach discards pending additions and restores installed points in one batch.
+
 [HPM5100EVK and STM32F103ZET6 hardware regression report (Chinese)](hil-hpm5100-stm32f103-20261221.md)
 
 ## Inventory sources

@@ -52,6 +52,9 @@ impl XpiConfig {
             serde_json::from_str(UNIFIED_MANIFEST).map_err(|e| e.to_string())?;
         manifest["target"] = target.into();
         manifest["board"] = target.into();
+        if has_secondary(target) {
+            manifest["loader_hart_only"] = true.into();
+        }
         for (key, word) in [
             ("flash_base", self.flash_base),
             ("controller_base", self.controller_base),
@@ -85,6 +88,27 @@ pub struct FlashBank {
     pub name: String,
     pub length: u32,
     pub config: XpiConfig,
+}
+
+/// Custom script windows must participate in the same controller identity
+/// checks as built-in windows, even if they are absent from the SDK.
+pub fn script_bank(base: u32, length: u32, manifest: &str) -> Result<FlashBank, String> {
+    let loader =
+        probex_core::FlashloaderManifest::from_json(manifest).map_err(|e| e.to_string())?;
+    if loader.flash_base != base || length == 0 {
+        return Err(format!("Invalid script Flash window at {base:#010x}"));
+    }
+    Ok(FlashBank {
+        name: format!("script Flash at {base:#010x}"),
+        length,
+        config: XpiConfig {
+            flash_base: base,
+            controller_base: loader.xpi_base,
+            configuration_header: loader.config_header,
+            option0: loader.option0,
+            option1: loader.option1,
+        },
+    })
 }
 
 /// Decode an SDK/OpenOCD `hpm_xpi` declaration. An explicitly supplied second
@@ -151,7 +175,7 @@ pub fn banks(board: &str) -> Result<Vec<FlashBank>, String> {
     let entry = catalog()
         .get(board)
         .ok_or_else(|| format!("No XPI configuration for {board}"))?;
-    let banks = entry
+    let mut banks = entry
         .flash_banks
         .iter()
         .map(|words| parse_bank_declaration(&words.join(" ")))
@@ -169,7 +193,214 @@ pub fn banks(board: &str) -> Result<Vec<FlashBank>, String> {
     if banks.iter().any(|b| b.length == 0) {
         return Err(format!("{board}: XPI bank has no declared address window"));
     }
+    // The SDK describes the populated NOR. An optional second controller
+    // is usable only when its NOR responds to the loader's geometry probe.
+    // SDK controller windows may be larger than the populated onboard NOR.
+    static BOARDS: OnceLock<crate::Boards> = OnceLock::new();
+    let regions = match BOARDS.get_or_init(crate::Boards::bundled).regions(board) {
+        Ok(regions) => regions,
+        Err(crate::BoardError::UnknownBoard { .. }) => Vec::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    for bank in &mut banks {
+        if let Some(flash) = regions
+            .iter()
+            .find(|r| r.kind == crate::RegionKind::Flash && r.start == bank.config.flash_base)
+        {
+            bank.length = bank.length.min(flash.length);
+        } else if has_secondary(board) {
+            return Err("Missing onboard Flash size".into());
+        }
+    }
+    if has_secondary(board) {
+        if banks.is_empty() {
+            return Err("Missing primary XPI".into());
+        }
+        let bank = &secondary().bank;
+        banks.push(FlashBank {
+            name: bank.name.clone(),
+            length: bank.length,
+            config: XpiConfig {
+                flash_base: bank.flash_base,
+                controller_base: bank.controller_base,
+                configuration_header: bank.header,
+                option0: bank.opt0,
+                option1: bank.opt1,
+            },
+        });
+    }
     Ok(banks)
+}
+
+#[derive(Deserialize)]
+struct Secondary {
+    boards: Vec<String>,
+    bank: SecondaryBank,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SecondaryBank {
+    name: String,
+    length: u32,
+    flash_base: u32,
+    controller_base: u32,
+    header: u32,
+    opt0: u32,
+    opt1: u32,
+}
+fn secondary() -> &'static Secondary {
+    static EXTRA: OnceLock<Secondary> = OnceLock::new();
+    EXTRA.get_or_init(|| {
+        serde_json::from_str(include_str!("../xpi-secondary.json"))
+            .expect("optional XPI controller profiles")
+    })
+}
+
+pub fn has_secondary(board: &str) -> bool {
+    secondary().boards.iter().any(|id| id == board)
+}
+
+/// Hybrid windows share a controller but still need multi-window routing.
+pub fn has_multiple_windows(board: &str) -> bool {
+    has_secondary(board)
+        || catalog()
+            .get(board)
+            .is_some_and(|entry| entry.flash_banks.len() > 1)
+}
+
+pub struct Run<'a> {
+    pub bank: &'a FlashBank,
+    pub address: u32,
+    pub bytes: &'a [u8],
+}
+
+/// Keep sparse ELF, HEX, and GDB writes sparse, including across controllers.
+pub fn plan<'a>(
+    banks: &'a [FlashBank],
+    runs: &'a [(u32, Vec<u8>)],
+) -> Result<Vec<Run<'a>>, String> {
+    let windows = banks
+        .iter()
+        .map(|bank| {
+            let physical = banks
+                .iter()
+                .find(|b| b.config.controller_base == bank.config.controller_base)
+                .unwrap();
+            [
+                bank.config.flash_base,
+                bank.length,
+                physical.config.flash_base,
+            ]
+        })
+        .collect::<Vec<_>>();
+    let spans = runs
+        .iter()
+        .map(|(addr, data)| {
+            Ok([
+                *addr,
+                u32::try_from(data.len()).map_err(|_| "Image too large")?,
+            ])
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let pieces = probex_core::flash_map::plan(&windows, &spans)?;
+    // A controller window can exceed the per-request IPC payload limit.
+    let mut result = Vec::new();
+    for piece in pieces {
+        let (addr, bytes) = &runs[piece.input];
+        let mut address = addr + piece.offset;
+        let data = &bytes[piece.offset as usize..(piece.offset + piece.length) as usize];
+        for bytes in data.chunks(probex_proto::MAX_BULK) {
+            result.push(Run {
+                bank: &banks[piece.bank],
+                address,
+                bytes,
+            });
+            address = address.wrapping_add(bytes.len() as u32);
+        }
+    }
+    Ok(result)
+}
+
+/// Keep each group paired with the exact manifest checked before execution.
+/// No group is returned if a later controller fails preflight.
+pub struct PreparedBank<'a, 'b> {
+    pub manifest: String,
+    pub runs: &'b [Run<'a>],
+}
+
+/// Check the loader against the selected controller, even for one run.
+/// For split images, probe every controller before the first erase.
+pub fn preflight<'a, 'b>(
+    runs: &'b [Run<'a>],
+    session: probex_proto::SessionId,
+    mut manifest: impl FnMut(&FlashBank) -> Result<String, String>,
+    mut ask: impl FnMut(&probex_proto::IpcRequest) -> Result<probex_proto::IpcResponse, String>,
+) -> Result<Vec<PreparedBank<'a, 'b>>, String> {
+    use probex_proto::{IpcRequest, IpcResponse};
+    let mut profiles = Vec::new();
+    for group in runs.chunk_by(|a, b| a.bank == b.bank) {
+        let bank = group[0].bank;
+        let manifest = manifest(bank)?;
+        let loader =
+            probex_core::FlashloaderManifest::from_json(&manifest).map_err(|e| e.to_string())?;
+        if loader.flash_base != bank.config.flash_base
+            || loader.xpi_base != bank.config.controller_base
+        {
+            return Err(format!(
+                "{}: loader does not match the selected controller",
+                bank.name
+            ));
+        }
+        // Carry the exact selection into the loader, which obtains geometry
+        // again after each ConfigureFlash (including single-run programs).
+        let mut profile: serde_json::Value =
+            serde_json::from_str(&manifest).map_err(|e| e.to_string())?;
+        profile["xpi_nor"]["window_size"] = bank.length.into();
+        if runs.len() == 1 {
+            profiles.push(PreparedBank {
+                manifest: profile.to_string(),
+                runs: group,
+            });
+            continue;
+        }
+        match ask(&IpcRequest::ConfigureFlash { session, manifest })? {
+            IpcResponse::Ok => (),
+            other => return Err(format!("{} configuration failed: {other:?}", bank.name)),
+        }
+        let geometry = match ask(&IpcRequest::FlashGeometry { session })? {
+            IpcResponse::Geometry { geometry } => geometry,
+            other => return Err(format!("{} geometry probe failed: {other:?}", bank.name)),
+        };
+        let sector = u64::from(geometry.sector_size);
+        let end = group.last().unwrap();
+        let size = u64::from(end.address - bank.config.flash_base) + end.bytes.len() as u64;
+        probex_core::flash_map::check_nor_geometry(
+            geometry.total_size,
+            geometry.page_size,
+            geometry.sector_size,
+            loader.workspace_size,
+        )
+        .map_err(|reason| format!("{}: {reason}", bank.name))?;
+        if geometry.total_size > (1u64 << 32) - u64::from(loader.flash_base)
+            || geometry.sector_size > loader.workspace_size
+            || size.div_ceil(sector) * sector > geometry.total_size.min(bank.length.into())
+        {
+            return Err(format!(
+                "{}: invalid geometry or image exceeds detected NOR",
+                bank.name
+            ));
+        }
+        profile["xpi_nor"]["expected_geometry"] = serde_json::json!([
+            geometry.total_size,
+            geometry.page_size,
+            geometry.sector_size
+        ]);
+        profiles.push(PreparedBank {
+            manifest: profile.to_string(),
+            runs: group,
+        });
+    }
+    Ok(profiles)
 }
 
 /// Includes SDK validation boards with explicitly empty bank declarations.
@@ -219,6 +450,52 @@ pub fn default_bank(board: &str) -> Result<FlashBank, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dual_controllers_are_explicit_and_do_not_change_other_boards() {
+        for board in ["hpm6300evk", "hpm6750evk", "hpm6750evk2", "hpm6750evkmini"] {
+            let banks = banks(board).unwrap();
+            assert_eq!(banks.len(), 2);
+            assert_eq!(
+                banks[1].config.script_arguments(),
+                [0x9000_0000, 0xf304_4000, 0xfcf9_0001, 7, 0]
+            );
+            for bank in &banks {
+                let json = bank.config.manifest(board).unwrap();
+                let loader = probex_core::FlashloaderManifest::from_json(&json).unwrap();
+                assert!(loader.loader_hart_only);
+                assert_eq!(loader.flash_base, bank.config.flash_base);
+            }
+            let sparse = [(0x8000_0000, vec![1]), (0x9000_0000, vec![2])];
+            let runs = plan(&banks, &sparse).unwrap();
+            assert_eq!(runs[0].bytes, [1]);
+            assert_eq!(runs[1].bytes, [2]);
+            assert!(plan(&banks, &[(0x8000_0000, vec![1]), (0x8800_0000, vec![2])]).is_err());
+        }
+        // The same XPI0 controller address also occurs on the HPM6200.
+        let primary = default_bank("hpm6200evk").unwrap();
+        let json = primary.config.manifest("hpm6200evk").unwrap();
+        assert!(
+            !probex_core::FlashloaderManifest::from_json(&json)
+                .unwrap()
+                .loader_hart_only
+        );
+        assert!(bank_for_range("hpm6200evk", 0x9000_0000, 1).is_err());
+        let hybrid = banks("hpm5e00evk").unwrap();
+        assert!(plan(&hybrid, &[(0x8000_0000, vec![1]), (0xb000_0000, vec![2])]).is_err());
+    }
+
+    #[test]
+    fn board_capacity_limits_are_independent_of_controller_count() {
+        for board in ["hpm5100evk", "hpm5e00evk"] {
+            let banks = banks(board).unwrap();
+            assert_eq!(banks[0].length, 1 << 20);
+            assert!(plan(&banks, &[(0x800f_ffff, vec![1])]).is_ok());
+            assert!(plan(&banks, &[(0x800f_ffff, vec![1, 2])]).is_err());
+        }
+        assert!(has_multiple_windows("hpm5e00evk"));
+        assert!(!has_secondary("hpm5e00evk"));
+    }
+
     #[test]
     fn every_sdk_bank_has_matching_generated_arguments() {
         for board in known_boards() {

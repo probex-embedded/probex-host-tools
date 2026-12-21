@@ -11,6 +11,7 @@
 //! The daemon is a thin wrapper around this library.
 
 mod errors;
+pub mod flash_map;
 mod periodic_region;
 mod probes;
 mod protocol;

@@ -83,3 +83,7 @@ GDB 对只读 Flash 可能自动选择硬件断点。即使执行了 `set breakp
 PROBEX_PATCH_AUDIT="$PWD/banks.tsv" cargo test --locked -p probex-cortex --all-features audit_debug_loaders
 cmp banks.tsv docs/cortex-debug-flash.tsv
 ```
+
+## 服务端异常退出
+
+若服务端在 Flash 断点生效时退出，板上可能保留断点指令。请保持目标停核，保留恢复记录和原始固件，核对板卡身份及受影响扇区后按板级流程恢复。HPM XPI 存在未完成的恢复记录时会阻止继续执行。全局复位无法保证所有 hart 均保持停核，因此当前禁用自动恢复。恢复后请先回读校验再运行。详见[双板实测报告](hil-hpm5100-stm32f103-20261221.md)。

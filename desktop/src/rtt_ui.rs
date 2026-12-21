@@ -30,6 +30,7 @@ const RISCV_LINKS: [Link; 2] = [
 const UNSELECTED_HART: u32 = u32::MAX;
 
 pub struct TargetProfile {
+    pub bypass_ir_bits: u8,
     pub wch_target: Option<probex_proto::WchTarget>,
     pub core: Option<String>,
     pub links: Vec<Link>,
@@ -137,7 +138,7 @@ impl State {
 
     pub fn set_target(&mut self, profile: Option<TargetProfile>) {
         self.aux = None;
-        self.bypass_ir_bits = 0;
+        self.bypass_ir_bits = profile.as_ref().map_or(0, |target| target.bypass_ir_bits);
         self.link = profile
             .as_ref()
             .and_then(|target| target.links.first().copied())

@@ -84,6 +84,7 @@ struct Cli {
 
     #[cfg(feature = "cortex-m")]
     /// Instruction-register bits of downstream TAPs put in BYPASS for Arm JTAG.
+    /// Defaults to 5 for STM32F1 profiles and 0 otherwise.
     #[arg(long, global = true)]
     bypass_ir_bits: Option<u8>,
 

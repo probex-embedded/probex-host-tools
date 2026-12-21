@@ -53,6 +53,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             .as_deref()
             .ok_or_else(|| Failure::usage("Cortex-M flashing requires --device"))?;
         let profile = load_profile(cli, part)?;
+        let link = profile.resolve_link(link, cli.bypass_ir_bits);
         let settings = profile
             .settings(
                 cli.probe.clone(),
@@ -140,6 +141,9 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
         .as_deref()
         .map(|part| load_profile(cli, part))
         .transpose()?;
+    let link = profile
+        .as_ref()
+        .map_or(link, |p| p.resolve_link(link, cli.bypass_ir_bits));
     let ap = cli
         .ap
         .or_else(|| profile.as_ref().map(|p| p.device().ap))

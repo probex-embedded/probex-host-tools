@@ -74,6 +74,16 @@ impl Profile {
         Ok(Self { catalog, index })
     }
 
+    pub fn resolve_link(&self, link: ArmLink, bypass_override: Option<u8>) -> ArmLink {
+        match link {
+            ArmLink::Jtag { .. } => ArmLink::Jtag {
+                bypass_ir_bits: bypass_override
+                    .unwrap_or_else(|| self.device().default_bypass_ir_bits()),
+            },
+            ArmLink::Swd => ArmLink::Swd,
+        }
+    }
+
     pub fn device(&self) -> &Device {
         &self.catalog.devices[self.index]
     }
@@ -222,5 +232,24 @@ impl Profile {
                 report,
             ),
         }
+    }
+}
+
+#[cfg(all(test, feature = "bundled-catalog"))]
+#[test]
+fn jtag_profile_defaults_and_explicit_overrides() {
+    let jtag = ArmLink::Jtag { bypass_ir_bits: 0 };
+    for (part, default) in [("STM32F103ZE", 5), ("STM32F103C8", 5), ("STM32F030C6", 0)] {
+        let profile = Profile::load(part, None, None, None).unwrap();
+        for (value, expected) in [(None, default), (Some(0), 0), (Some(18), 18)] {
+            let ArmLink::Jtag { bypass_ir_bits } = profile.resolve_link(jtag, value) else {
+                panic!()
+            };
+            assert_eq!(bypass_ir_bits, expected, "{part}");
+        }
+        assert!(matches!(
+            profile.resolve_link(ArmLink::Swd, None),
+            ArmLink::Swd
+        ));
     }
 }

@@ -72,7 +72,7 @@ For the CY8C624ABZI-S2D44 DAP + IOSS chain, replace `--transport swd` with `--tr
 | `--harts <LIST>` | All board harts | Comma-separated RISC-V hart indexes (e.g. `0,1`). Multi-hart targets disable software breakpoints automatically because memory is shared across harts |
 | `--script <PATH>` | Built-in script | Custom `.hpscript` target initialization file (conflicts with `--no-script`) |
 | `--no-script` | Off | Disable the board's built-in initialization script |
-| `--bypass-ir-bits <N>` | 0 | Arm JTAG only. IR length of the extra TAP in BYPASS (0–28). Use 18 for the PSoC 6 DAP + IOSS chain. |
+| `--bypass-ir-bits <N>` | STM32F1 `5`, otherwise `0` | Arm JTAG only. IR length of the extra TAP in BYPASS (0–28). Use 18 for the PSoC 6 DAP + IOSS chain. |
 | `--ap <N>` | Catalog profile | Cortex-M MEM-AP index (cannot be combined with `--harts`) |
 | `--processor <NAME>` | None | Processor name for multi-core Cortex-M targets (cannot be combined with `--harts`) |
 | `--vendor <NAME>` | None | Vendor filter when the bundled Cortex-M catalog has duplicate part names |

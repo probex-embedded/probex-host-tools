@@ -1094,6 +1094,19 @@ impl Device {
         }
     }
 
+    /// STM32F1 has a 5-bit boundary-scan TAP beside the Cortex-M3 DAP.
+    pub fn default_bypass_ir_bits(&self) -> u8 {
+        if self
+            .banks
+            .iter()
+            .any(|bank| bank.stm32f1_device_id().is_some())
+        {
+            5
+        } else {
+            0
+        }
+    }
+
     pub fn supports_jtag_debug(&self) -> bool {
         self.jtag_debug.unwrap_or_else(|| {
             // Verified against vendor device documentation for the older bundled records.

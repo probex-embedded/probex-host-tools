@@ -58,7 +58,7 @@ probex-cli --non-interactive --probe PXLITE-FB71D740 --device hpm5100evk \
 | `--clock-hz <Hz>` | 按配置 | 十进制 Hz、`auto` 或 `0`。WCH 非零值须精确匹配支持档位。 |
 | `--hart <编号>` | `0` | RISC-V 多核目标中要调试的 Hart 编号（十进制） |
 | `--ap <编号>` | 按芯片档案或 `0` | Arm Cortex-M 目标的 MEM-AP 编号（多核或特定 AP 场景使用） |
-| `--bypass-ir-bits <位数>` | `0` | 配合 `--transport arm-jtag` 使用，指定置于 BYPASS 的下游 TAP 指令寄存器总位数 |
+| `--bypass-ir-bits <位数>` | STM32F1 `5`，其他 `0` | 配合 `--transport arm-jtag` 使用，指定置于 BYPASS 的下游 TAP 指令寄存器总位数 |
 | `--processor <名称>` | 无 | 多核 Cortex-M 器件中的目标内核名称，或在未指定 `--device` 时作为 `core-info` 的型号提示（如 `Cortex-M42`） |
 | `--vendor <名称>` | 无 | 当内置 Cortex-M 目录出现重名型号时指定厂商消除歧义 |
 | `--dfp <路径>` | 无 | 指定本地 CMSIS 设备支持包（`.pack` / `.pdsc`），用于扩充 Cortex-M 支持或查询 |

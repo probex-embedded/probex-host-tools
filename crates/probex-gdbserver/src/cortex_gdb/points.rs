@@ -327,6 +327,13 @@ impl Options {
         }
         Ok(Self { profile, path })
     }
+    pub fn is_stm32f103(&self) -> bool {
+        self.profile
+            .device
+            .as_deref()
+            .is_some_and(|name| name.starts_with("STM32F103"))
+    }
+
     pub fn bank(&self) -> Result<probex_cortex::Range, String> {
         let id = self.profile.part;
         probex_cortex::Range::new(

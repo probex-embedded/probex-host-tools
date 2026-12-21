@@ -6,7 +6,7 @@ use crate::rsp;
 
 use probex_cortex::{
     image::Segment,
-    programmer::{self, dfp_flash, Arm, FlashHooks, FlashMethod, Settings, MAX_WORK_BYTES},
+    programmer::{self, dfp_flash, Arm, FlashHooks, FlashMethod, Settings},
     Range,
 };
 
@@ -78,13 +78,6 @@ impl Profile {
 
     pub(super) fn overlaps(&self, range: Range) -> bool {
         self.groups.iter().any(|(group, _)| group.overlaps(range))
-    }
-
-    fn work_limit(&self) -> u64 {
-        match &self.method {
-            FlashMethod::Flm(_, bank) => programmer::flash_transaction_limit(bank),
-            FlashMethod::Sequence(_) => MAX_WORK_BYTES,
-        }
     }
 
     fn check_span(&self, range: Range, aligned: bool) -> Result<(), String> {
@@ -216,7 +209,7 @@ impl Transaction {
             return Ok(());
         }
         if self.erase.len() == MAX_FRAGMENTS
-            || self.erase_bytes + u64::from(region.size) > profile.work_limit()
+            || self.erase_bytes + u64::from(region.size) > profile.method.work_limit()
         {
             return Err("GDB erase transaction exceeds the Flash work limit".into());
         }
@@ -234,7 +227,7 @@ impl Transaction {
         let bytes = rsp::unescape(&packet[colon + 1..]).map_err(super::show)?;
         let region = Range::new(address, bytes.len() as u32)?;
         profile.check_span(region, false)?;
-        if self.image_bytes + u64::from(region.size) > profile.work_limit() {
+        if self.image_bytes + u64::from(region.size) > profile.method.work_limit() {
             return Err("GDB write transaction exceeds the Flash work limit".into());
         }
         if let Some(last) = self.image.last_mut() {

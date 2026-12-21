@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
+mod readback;
 mod riscv;
 
 use super::super::*;
@@ -9,6 +10,7 @@ use crate::{
 };
 use probex_proto::{ResetDelay, ResetKind, ResetRequest};
 use probex_runtime::{RuntimeClient, TargetLink};
+use readback::{cortex_readback, validate_readback_range};
 use riscv::riscv_operation;
 
 const READ_BATCH: u32 = 4096;
@@ -157,7 +159,10 @@ impl App {
         bank_span: Option<(u32, u32)>,
     ) {
         let l = self.prefs.language;
-        let idle = !self.transfer_busy() && !self.pending && self.hardware.is_some();
+        let idle = !self.transfer_busy()
+            && !self.pending
+            && !self.loader_pending
+            && self.hardware.is_some();
         let has_erase = self.program_mode == ProgrammerMode::Hpm
             || self.cortex.loader.is_some()
             || self.cortex.sequence_flash().is_some()
@@ -391,6 +396,19 @@ impl App {
     }
 
     fn run_target_action(&mut self, action: TargetAction) {
+        if self.loader_pending
+            && matches!(&action, TargetAction::Readback(..) | TargetAction::Erase(_))
+        {
+            let l = self.prefs.language;
+            self.error = Some(
+                l.t(
+                    "Wait for the Flashloader to finish loading",
+                    "等待 Flashloader 加载完成",
+                )
+                .to_owned(),
+            );
+            return;
+        }
         if self.async_ops.in_flight(Operation::TargetAction) {
             return;
         }
@@ -486,9 +504,39 @@ fn cortex_operation(
     work: &Work<'_>,
 ) -> Result<String, String> {
     let l = work.language;
+    form.check_jtag_supported()?;
     if let TargetAction::Erase(range) = action {
         return cortex_erase(runtime, probe, form, range, work)
             .map(|()| l.t("Erase complete.", "擦除完成。").into());
+    }
+    if let TargetAction::Readback(range, path) = action {
+        let external = form
+            .loader
+            .as_ref()
+            .is_some_and(|loader| loader.external_flash);
+        let custom_bus = !form.swd_targets.trim().is_empty() || !form.jtag_ir.trim().is_empty();
+        if external || custom_bus || form.target_script()?.is_some() {
+            return cortex_readback(runtime, probe, form, range, &path, work);
+        }
+        validate_readback_range(form, range)?;
+        let link = if form.jtag {
+            Link::ArmJtag
+        } else {
+            Link::ArmSwd
+        };
+        let memory_ap = form
+            .loader
+            .as_ref()
+            .and_then(|loader| loader.fixed)
+            .map_or(form.ap, |fixed| fixed.memory_ap);
+        let session = runtime
+            .open_target(
+                probe,
+                link.target_link(memory_ap, form.bypass_ir_bits, 0),
+                clock,
+            )
+            .map_err(format_error)?;
+        return session_readback(session, range, &path, work);
     }
     if matches!(action, TargetAction::Identify) {
         let mut client = runtime.clone();
@@ -529,25 +577,6 @@ fn cortex_operation(
             l.t("Target reset requested.", "已发出目标复位请求。")
                 .to_owned()
         }
-        TargetAction::Readback(range, path) => {
-            let known = form
-                .sequence_flash()
-                .map(|region| region.region)
-                .or_else(|| form.loader.as_ref().map(|loader| loader.flash));
-            if !range.start.is_multiple_of(4)
-                || range.size % 4 != 0
-                || !known.is_some_and(|flash| flash.contains(range))
-            {
-                return Err(
-                    "Readback must be word-aligned and within the selected flash region".into(),
-                );
-            }
-            readback_to_file(&path, range.size, work, |offset, size| {
-                session
-                    .read_memory(range.start + offset, size)
-                    .map_err(format_error)
-            })?
-        }
         _ => unreachable!(),
     };
     session.finish().map_err(format_error)?;
@@ -563,6 +592,37 @@ fn cortex_erase(
 ) -> Result<(), String> {
     work.cancel.check()?;
     let settings = form.settings(probe.to_owned())?;
+    enum ErasePlan<'a> {
+        Sequence(
+            &'a probex_cortex::types::DfpFlashRegion,
+            Vec<programmer::dfp_flash::Sector>,
+        ),
+        Flm(&'a probex_cortex::flm::Loader, programmer::FlashPlan),
+    }
+
+    // Validate before opening the wire so rejected requests cannot run disconnect hooks.
+    let plan = if let Some(flash) = form.sequence_flash() {
+        let sectors =
+            programmer::dfp_flash::plan(flash, &[], &[range.unwrap_or(flash.region)], &settings)?;
+        ErasePlan::Sequence(flash, sectors)
+    } else {
+        let loader = form
+            .loader
+            .as_ref()
+            .ok_or("Select a Flashloader to erase the target")?;
+        let bank = form
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.devices.get(form.device))
+            .and_then(|device| device.banks.get(form.bank))
+            .ok_or("Select a Flash bank")?;
+        let range = range.map_or_else(|| programmer::flm_geometry(loader, bank, &settings), Ok)?;
+        ErasePlan::Flm(
+            loader,
+            programmer::plan(loader, bank, &[], &[range], &settings)?,
+        )
+    };
+    work.cancel.check()?;
     let memory_ap = form
         .loader
         .as_ref()
@@ -582,16 +642,10 @@ fn cortex_erase(
     let script = settings.script.as_ref();
     let mut globals = None;
     let mut report = |event| work.report(event);
-    let result = (|| {
-        if let Some(flash) = form.sequence_flash() {
-            let sectors = programmer::dfp_flash::plan(
-                flash,
-                &[],
-                &[range.unwrap_or(flash.region)],
-                &settings,
-            )?;
-            arm.attach(script, &mut globals, &mut report)?;
-            programmer::dfp_flash::program_attached(
+    let result = arm
+        .attach(script, &mut globals, &mut report)
+        .and_then(|dpidr| match plan {
+            ErasePlan::Sequence(flash, sectors) => programmer::dfp_flash::program_attached(
                 &mut arm,
                 flash,
                 &[],
@@ -599,23 +653,8 @@ fn cortex_erase(
                 &settings,
                 &mut globals,
                 &mut report,
-            )
-        } else {
-            let loader = form
-                .loader
-                .as_ref()
-                .ok_or("Select a Flashloader to erase the target")?;
-            let bank = form
-                .catalog
-                .as_ref()
-                .and_then(|catalog| catalog.devices.get(form.device))
-                .and_then(|device| device.banks.get(form.bank))
-                .ok_or("Select a Flash bank")?;
-            let range =
-                range.map_or_else(|| programmer::flm_geometry(loader, bank, &settings), Ok)?;
-            let plan = programmer::plan(loader, bank, &[], &[range], &settings)?;
-            let dpidr = arm.attach(script, &mut globals, &mut report)?;
-            arm.program_attached_flm(
+            ),
+            ErasePlan::Flm(loader, plan) => arm.program_attached_flm(
                 loader,
                 &plan,
                 &[],
@@ -626,18 +665,32 @@ fn cortex_erase(
                     globals: &mut globals,
                     report: &mut report,
                 },
-            )
-        }
-    })();
+            ),
+        });
     arm.disconnect(script, &mut globals, &mut report, result)
 }
 
-fn readback_to_file(
+fn session_readback(
+    session: probex_runtime::TargetSession,
+    range: Range,
+    path: &Path,
+    work: &Work<'_>,
+) -> Result<String, String> {
+    let file = stage_readback(path, range.size, work, |offset, size| {
+        session
+            .read_memory(range.start + offset, size)
+            .map_err(format_error)
+    })?;
+    session.finish().map_err(format_error)?;
+    save_readback(file, path, work)
+}
+
+fn stage_readback(
     path: &Path,
     length: u32,
     work: &Work<'_>,
     mut read: impl FnMut(u32, u32) -> Result<Vec<u8>, String>,
-) -> Result<String, String> {
+) -> Result<tempfile::NamedTempFile, String> {
     use std::io::{BufWriter, Write as _};
 
     work.cancel.check()?;
@@ -668,9 +721,17 @@ fn readback_to_file(
             length as usize,
         ));
     }
-    let file = writer
+    writer
         .into_inner()
-        .map_err(|err| format_error(err.into_error()))?;
+        .map_err(|err| format_error(err.into_error()))
+}
+
+// Publish only after the loader, hooks and target session have all finished.
+fn save_readback(
+    file: tempfile::NamedTempFile,
+    path: &Path,
+    work: &Work<'_>,
+) -> Result<String, String> {
     work.cancel.check()?;
     file.persist(path).map_err(format_error)?;
     Ok(format!(

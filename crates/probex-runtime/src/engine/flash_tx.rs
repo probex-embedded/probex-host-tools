@@ -40,23 +40,43 @@ struct Staging {
 
 pub struct FlashTransactionManager {
     next_tx_id: u64,
-    max_image_bytes: u64,
+    max_image_bytes: Option<u64>,
     uploads: HashMap<u64, Staging>,
 }
 
 impl Default for FlashTransactionManager {
     fn default() -> Self {
-        Self::new(DEFAULT_MAX_FLASH_IMAGE_BYTES)
+        Self {
+            next_tx_id: 1,
+            max_image_bytes: None,
+            uploads: HashMap::new(),
+        }
     }
 }
 
 impl FlashTransactionManager {
     pub fn new(max_image_bytes: u64) -> Self {
         Self {
-            next_tx_id: 1,
-            max_image_bytes,
-            uploads: HashMap::new(),
+            max_image_bytes: Some(max_image_bytes),
+            ..Self::default()
         }
+    }
+
+    fn image_limit(&self, _plan: &FlashPlan) -> u64 {
+        if let Some(limit) = self.max_image_bytes {
+            return limit;
+        }
+        #[cfg(feature = "cortex-flash")]
+        if let FlashPlan::CortexLoader { bank, .. } | FlashPlan::CortexFlm { bank, .. } = _plan {
+            // Bank metadata comes from the client. Bound even a malformed capacity
+            // by the largest supported XSPI device before allocating staging RAM.
+            use serde::Deserialize;
+            if let Ok(bank) = probex_cortex::types::Bank::deserialize(bank) {
+                return probex_cortex::programmer::flash_transaction_limit(&bank)
+                    .clamp(DEFAULT_MAX_FLASH_IMAGE_BYTES, 128 << 20);
+            }
+        }
+        DEFAULT_MAX_FLASH_IMAGE_BYTES
     }
 
     pub fn begin(
@@ -71,10 +91,10 @@ impl FlashTransactionManager {
         if total_bytes == 0 {
             return Err(invalid("flash upload is empty"));
         }
-        if total_bytes > self.max_image_bytes {
+        let max_image_bytes = self.image_limit(&plan);
+        if total_bytes > max_image_bytes {
             return Err(invalid(format!(
-                "flash image is {total_bytes} bytes, limit is {} bytes",
-                self.max_image_bytes
+                "flash image is {total_bytes} bytes, limit is {max_image_bytes} bytes"
             )));
         }
         let plan_bytes = plan
@@ -126,7 +146,7 @@ impl FlashTransactionManager {
         Ok(FlashUploadReceipt {
             tx_id,
             max_chunk_bytes: MAX_FLASH_CHUNK_BYTES as u32,
-            max_image_bytes: self.max_image_bytes,
+            max_image_bytes,
         })
     }
 
@@ -279,7 +299,7 @@ fn invalid(reason: impl Into<String>) -> DaemonError {
 pub fn execute_cortex_plan(
     session: &mut probex_core::Session,
     plan: &FlashPlan,
-    segments: &[Vec<u8>],
+    segments: Vec<Vec<u8>>,
     cancel: &std::sync::atomic::AtomicBool,
     mut report: impl FnMut(probex_cortex::Progress),
 ) -> Result<(), String> {
@@ -298,18 +318,31 @@ pub fn execute_cortex_plan(
         | FlashPlan::CortexSequence { settings, .. } => settings,
         _ => return Err("not a Cortex-M FlashPlan".into()),
     };
+    let check_cancel = || {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            Err("flash cancelled during Cortex-M execution".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    if plan.segments().len() != segments.len() {
+        return Err("Cortex-M payload count does not match the flash plan".into());
+    }
     let image: Vec<Segment> = plan
         .segments()
         .iter()
         .zip(segments)
         .map(|(segment, bytes)| {
+            if segment.length != bytes.len() as u64 {
+                return Err("Cortex-M payload length does not match the flash plan".into());
+            }
             let start = u32::try_from(segment.address)
                 .map_err(|_| "Cortex-M segment address exceeds u32".to_string())?;
             let size = u32::try_from(bytes.len())
                 .map_err(|_| "Cortex-M segment size exceeds u32".to_string())?;
             Ok(Segment {
                 region: Range::new(start, size)?,
-                bytes: bytes.clone(),
+                bytes,
             })
         })
         .collect::<Result<_, String>>()?;
@@ -344,27 +377,47 @@ pub fn execute_cortex_plan(
             let loader = probex_cortex::flm::Loader::parse(flm_bytes)?;
             let bank: Bank = serde_json::from_value(bank.clone())
                 .map_err(|error| format!("invalid Cortex-M bank metadata: {error}"))?;
-            programmer::program(
+            programmer::program_with_cancel(
                 Box::new(session),
                 &loader,
                 &bank,
                 &image,
                 runtime_settings,
                 report,
+                check_cancel,
             )
         }
-        FlashPlan::CortexLoader { loader, bank, .. } => {
+        FlashPlan::CortexLoader {
+            loader,
+            bank,
+            context,
+            ..
+        } => {
+            let mut runtime_settings = runtime_settings;
+            if let Some(context) = context {
+                runtime_settings.core.clone_from(&context.core);
+                runtime_settings
+                    .dfp_inputs
+                    .device
+                    .clone_from(&context.device);
+                runtime_settings.script = context
+                    .script_source
+                    .as_deref()
+                    .map(probex_cortex::Script::parse)
+                    .transpose()?;
+            }
             let loader: probex_cortex::flm::Loader = serde_json::from_value(loader.clone())
                 .map_err(|error| format!("invalid Cortex-M loader metadata: {error}"))?;
             let bank: Bank = serde_json::from_value(bank.clone())
                 .map_err(|error| format!("invalid Cortex-M bank metadata: {error}"))?;
-            programmer::program(
+            programmer::program_with_cancel(
                 Box::new(session),
                 &loader,
                 &bank,
                 &image,
                 runtime_settings,
                 report,
+                check_cancel,
             )
         }
         FlashPlan::CortexDfpSequence {
@@ -384,12 +437,13 @@ pub fn execute_cortex_plan(
                     probex_cortex::flm::Loader::parse(bytes).map(|loader| (name.clone(), loader))
                 })
                 .collect::<Result<_, _>>()?;
-            programmer::program_sequence(
+            programmer::program_sequence_with_cancel(
                 Box::new(session),
                 &flash,
                 &image,
                 runtime_settings,
                 report,
+                check_cancel,
             )
         }
         FlashPlan::CortexSequence {
@@ -411,12 +465,13 @@ pub fn execute_cortex_plan(
                         .map_err(|error| format!("invalid DFP loader metadata: {error}"))
                 })
                 .collect::<Result<_, _>>()?;
-            programmer::program_sequence(
+            programmer::program_sequence_with_cancel(
                 Box::new(session),
                 &flash,
                 &image,
                 runtime_settings,
                 report,
+                check_cancel,
             )
         }
         _ => unreachable!(),
@@ -441,6 +496,29 @@ mod tests {
 
     fn sha(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    #[test]
+    fn xspi_staging_is_bounded_and_respects_explicit_limits() {
+        let xspi = |size| FlashPlan::CortexLoader {
+            context: None,
+            loader: serde_json::Value::Null,
+            bank: serde_json::json!({
+                "name": "XSPI", "start": 0x70000000, "size": size, "default": false,
+                "loader": "test.FLM", "origin": {"Stm32N6": 1}
+            }),
+            settings: Default::default(),
+            segments: vec![],
+        };
+        let manager = FlashTransactionManager::default();
+        assert_eq!(manager.image_limit(&plan(1)), DEFAULT_MAX_FLASH_IMAGE_BYTES);
+        assert_eq!(manager.image_limit(&xspi(128 << 20)), 128 << 20);
+        assert_eq!(manager.image_limit(&xspi(u32::MAX)), 128 << 20);
+        assert_eq!(
+            FlashTransactionManager::new(8).image_limit(&xspi(128 << 20)),
+            8
+        );
     }
 
     #[test]

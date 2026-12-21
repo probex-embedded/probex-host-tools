@@ -292,15 +292,49 @@ impl CortexForm {
         }
     }
 
+    pub(crate) fn supports_jtag(&self) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| catalog.devices.get(self.device))
+            .is_none_or(|device| device.supports_jtag_debug())
+    }
+
+    pub(crate) fn check_jtag_supported(&self) -> Result<(), String> {
+        if self.jtag && !self.supports_jtag() {
+            let name = self
+                .catalog
+                .as_ref()
+                .and_then(|catalog| catalog.devices.get(self.device))
+                .map_or("Selected target", |device| device.name.as_str());
+            return Err(format!("{name} supports SWD debugging only"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn transport_control(
         &mut self,
         ui: &mut egui::Ui,
+        l: Language,
         support: Option<&JtagFrequencySupport>,
     ) {
         let was_jtag = self.jtag;
+        let supports_jtag = self.supports_jtag();
+        if !supports_jtag {
+            self.jtag = false;
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.jtag, false, "SWD");
-            ui.selectable_value(&mut self.jtag, true, "JTAG");
+            let jtag = ui
+                .add_enabled_ui(supports_jtag, |ui| {
+                    ui.selectable_value(&mut self.jtag, true, "JTAG")
+                })
+                .inner;
+            if !supports_jtag {
+                jtag.on_disabled_hover_text(l.t(
+                    "This target supports SWD debugging only.",
+                    "此目标仅支持 SWD 调试。",
+                ));
+            }
         });
         if let Some(support) = support.filter(|_| was_jtag != self.jtag) {
             self.match_clock(support);
@@ -341,6 +375,9 @@ impl CortexForm {
             .get(device)
             .ok_or("Select a Cortex-M device")?;
         self.script_alternates = d.bundled_script_alternates();
+        if !d.supports_jtag_debug() {
+            self.jtag = false;
+        }
         self.cpu_hz = d.clock_hz.unwrap_or(0).to_string();
         self.ap = self
             .script_alternate
@@ -373,6 +410,7 @@ impl CortexForm {
     }
 
     pub(crate) fn settings(&self, debugger: String) -> Result<programmer::Settings, String> {
+        self.check_jtag_supported()?;
         let catalog = self
             .catalog
             .as_ref()

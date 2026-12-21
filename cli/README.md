@@ -136,6 +136,9 @@ probex-cli --probe PXLITE-FB71D740 --transport arm-jtag --bypass-ir-bits 18 --cl
 # Validate image and Flash layout without erasing or writing
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.hex --dry-run
 
+# Select the board when XSPI Flash banks share a base address
+probex-cli --transport swd --device STM32N657X0HxQ flash app.bin --board STM32N6570-DK --dry-run
+
 # Program ELF / HEX / BIN and verify automatically
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.elf
 ```

@@ -366,6 +366,14 @@ impl FlashSegment {
     }
 }
 
+/// Target identity and setup hooks needed to run a resolved FLM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CortexLoaderContext {
+    pub device: String,
+    pub core: String,
+    pub script_source: Option<String>,
+}
+
 /// A client-resolved flash plan. Vendor parsing and catalog lookup stay in the
 /// frontend; the daemon executes only this bounded metadata contract.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -389,6 +397,8 @@ pub enum FlashPlan {
     /// Frontend-resolved CMSIS loader metadata. Used when the catalog's
     /// loader is embedded or transformed and cannot be re-parsed as raw FLM.
     CortexLoader {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Box<CortexLoaderContext>>,
         loader: serde_json::Value,
         bank: serde_json::Value,
         settings: CortexFlashSettings,

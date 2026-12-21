@@ -136,6 +136,9 @@ probex-cli --probe PXLITE-FB71D740 --transport arm-jtag --bypass-ir-bits 18 --cl
 # 检查固件镜像与 Flash 分区几何（不实际擦写）
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.hex --dry-run
 
+# 多个 XSPI Flash 分区共用基址时，通过开发板名称选择烧录器
+probex-cli --transport swd --device STM32N657X0HxQ flash app.bin --board STM32N6570-DK --dry-run
+
 # 烧录 ELF / HEX / BIN 并自动回读校验
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.elf
 ```

@@ -69,7 +69,7 @@ impl ImageInspection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImageArch {
-    Arm,
+    Arm { binary_limit: usize },
     Riscv,
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn inspect_image_file(
         0
     };
     let loaded = match arch {
-        ImageArch::Arm => image::load(path, base, 64 * 1024 * 1024)?,
+        ImageArch::Arm { binary_limit } => image::load(path, base, binary_limit)?,
         ImageArch::Riscv => image::load_for(path, base, image::EM_RISCV)?,
     };
     let mut overall = crc32fast::Hasher::new();
@@ -205,7 +205,9 @@ impl App {
             (
                 self.cortex.firmware.trim().to_owned(),
                 self.cortex.address.trim().to_owned(),
-                ImageArch::Arm,
+                ImageArch::Arm {
+                    binary_limit: self.cortex.binary_limit(),
+                },
             )
         };
 
@@ -244,13 +246,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inspection_tracks_binary_limit_when_xspi_boards_share_a_base() {
+        let catalog = Arc::new(Catalog::bundled());
+        let device = catalog
+            .devices
+            .iter()
+            .position(|device| device.name == "STM32N657X0HxQ" && device.ap == 1)
+            .unwrap();
+        let mut form = CortexForm {
+            catalog: Some(catalog.clone()),
+            ..Default::default()
+        };
+        let file = tempfile::Builder::new().suffix(".bin").tempfile().unwrap();
+        let length = programmer::MAX_WORK_BYTES + 1;
+        file.as_file().set_len(length).unwrap();
+        for (board, fits) in [("STM32N6570-DK", true), ("NUCLEO-N657X0-Q", false)] {
+            let bank = catalog.devices[device]
+                .banks
+                .iter()
+                .position(|bank| bank.name.starts_with(board))
+                .unwrap();
+            form.select(device, Some(bank)).unwrap();
+            let arch = ImageArch::Arm {
+                binary_limit: form.binary_limit(),
+            };
+            let inspection = inspect_image_file(file.path(), &form.address, arch);
+            if fits {
+                assert_eq!(inspection.unwrap().total_bytes, length);
+            } else {
+                assert!(inspection.unwrap_err().contains("File exceeds"));
+            }
+        }
+    }
+
+    #[test]
     fn inspects_bin_and_hex_segments_with_crc32() {
         let dir = tempfile::tempdir().unwrap();
         let bin_path = dir.path().join("app.bin");
         let payload = b"probex-flash-test";
         std::fs::write(&bin_path, payload).unwrap();
 
-        let info = inspect_image_file(&bin_path, "0x08000000", ImageArch::Arm).unwrap();
+        let arch = ImageArch::Arm {
+            binary_limit: programmer::MAX_WORK_BYTES as usize,
+        };
+        let info = inspect_image_file(&bin_path, "0x08000000", arch).unwrap();
         assert_eq!(info.format, ImageFormat::Bin);
         assert_eq!(info.total_bytes, payload.len() as u64);
         assert_eq!(info.segments.len(), 1);
@@ -262,7 +301,7 @@ mod tests {
         let hex_path = dir.path().join("app.hex");
         let hex = ":020000040800F2\n:040000001122334452\n:04010000AABBCCDDED\n:00000001FF\n";
         std::fs::write(&hex_path, hex).unwrap();
-        let hex_info = inspect_image_file(&hex_path, "", ImageArch::Arm).unwrap();
+        let hex_info = inspect_image_file(&hex_path, "", arch).unwrap();
         assert_eq!(hex_info.format, ImageFormat::Hex);
         assert_eq!(hex_info.segments.len(), 2);
         assert_eq!(hex_info.segments[0].start, 0x0800_0000);

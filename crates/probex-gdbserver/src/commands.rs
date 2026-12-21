@@ -251,7 +251,10 @@ pub(crate) fn handle(
         }
         "vFlashErase" => Handled::Reply(crate::flash::flash_erase(session, rest)),
         "vFlashWrite" => Handled::Reply(crate::flash::flash_write(session, payload)),
-        "vFlashDone" => Handled::Reply(crate::flash::flash_done(session)),
+        "vFlashDone" if payload == b"vFlashDone" => {
+            Handled::Reply(crate::flash::flash_done(session))
+        }
+        _ if payload.starts_with(b"vFlash") => Handled::Reply(session.flash.reject()),
 
         "D" | "k" => Handled::Detach,
 
@@ -1430,6 +1433,19 @@ mod tests {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .push(request.name());
             match request {
+                IpcRequest::FlashGeometry { .. } => IpcResponse::Geometry {
+                    geometry: probex_proto::FlashGeometry {
+                        total_size: 0x1000000,
+                        page_size: 256,
+                        sector_size: 4096,
+                        block_size: 65536,
+                        jedec_id: None,
+                        jedec_continuations: None,
+                        sfdp: None,
+                        legacy_id: None,
+                        uid_read_valid: None,
+                    },
+                },
                 IpcRequest::Attach { config, .. } => {
                     *asked_clock()
                         .lock()
@@ -1467,9 +1483,12 @@ mod tests {
                     state: TargetState::Halted,
                 },
                 IpcRequest::Resume { .. } => IpcResponse::Resumed { at: 1 },
-                IpcRequest::Flash { .. } => IpcResponse::FlashResult {
+                IpcRequest::Flash { image_len, .. } => IpcResponse::FlashResult {
                     timings: None,
-                    verify_report: None,
+                    verify_report: Some(probex_proto::VerifyReport {
+                        total_bytes: *image_len as usize,
+                        mismatches: vec![],
+                    }),
                 },
                 _ => IpcResponse::Ok,
             }
@@ -1601,12 +1620,19 @@ mod tests {
                 )
                 .unwrap(),
             );
-            session
-                .script_flash_profiles
-                .insert(0x80000000, "bank0".into());
-            session
-                .script_flash_profiles
-                .insert(0x90000000, "bank1".into());
+            let primary = probex_targets::xpi::default_bank("hpm5100evk")
+                .unwrap()
+                .config;
+            let secondary = probex_targets::xpi::XpiConfig {
+                flash_base: 0x90000000,
+                controller_base: 0xf00e4000,
+                ..primary
+            };
+            for config in [primary, secondary] {
+                session
+                    .script_flash_profiles
+                    .insert(config.flash_base, config.manifest("hpm5100evk").unwrap());
+            }
             // This script explicitly declares two custom windows.
             session.script_globals = Some(std::collections::BTreeMap::from([
                 ("__probex_bank_2147483648_size".into(), 0x100000),
@@ -1621,7 +1647,8 @@ mod tests {
             assert!(session.commit_flash().is_ok());
             assert_eq!(session.script_globals.as_ref().unwrap()["cleaned"], 1);
             let calls = seen().lock().unwrap().clone();
-            assert_eq!(calls.iter().filter(|n| **n == "configure_flash").count(), 2);
+            assert_eq!(calls.iter().filter(|n| **n == "configure_flash").count(), 4);
+            assert_eq!(calls.iter().filter(|n| **n == "flash_geometry").count(), 2);
             assert_eq!(calls.iter().filter(|n| **n == "flash").count(), 2);
             *server().lock().unwrap() = Box::new(|request| {
                 if matches!(request, IpcRequest::Flash { .. }) {
@@ -1633,6 +1660,26 @@ mod tests {
             session.flash.write(0x80001000, &[5]);
             assert!(session.commit_flash().is_err());
             assert_eq!(session.script_globals.as_ref().unwrap()["cleaned"], 2);
+            // A distinct logical window does not imply a distinct chip.
+            let alias = probex_targets::xpi::XpiConfig {
+                flash_base: secondary.flash_base,
+                ..primary
+            };
+            session
+                .script_flash_profiles
+                .insert(alias.flash_base, alias.manifest("hpm5100evk").unwrap());
+            seen().lock().unwrap().clear();
+            session.flash.write(primary.flash_base, &[1]);
+            session.flash.write(alias.flash_base + 0x1000, &[2]);
+            assert!(matches!(session.commit_flash(),
+                Err(crate::flash::CommitError::Daemon(_, reason)) if reason.contains("aliases")));
+            // The before/after script hooks may query session state.
+            assert!(seen()
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|&name| name == "get_state"));
+            assert_eq!(session.script_globals.as_ref().unwrap()["cleaned"], 3);
             session.close();
         }
 
@@ -1827,7 +1874,11 @@ mod tests {
             assert!(reset.contains("OK"), "{reset}");
 
             assert_eq!(
-                text_of(handle(b"vFlashErase:80000000,4", &mut session, &mut stop)),
+                text_of(handle(
+                    b"vFlashErase:80000000,1000",
+                    &mut session,
+                    &mut stop
+                )),
                 "OK"
             );
             assert_eq!(
@@ -1977,20 +2028,217 @@ mod tests {
         }
 
         #[test]
+        fn malformed_xpi_packet_invalidates_staged_data() {
+            let _one = one_client();
+            *server().lock().unwrap_or_else(|p| p.into_inner()) = Box::new(reply);
+            let mut session =
+                Session::open(mock_client(), "1:17", 0, &[0], "hpm6300evk", 0).unwrap();
+            let mut stop = None;
+            for bad in [
+                &b"vFlashErase:90000000,xyz"[..],
+                b"vFlashWrite:90001000",
+                b"vFlashErase:90000000",
+            ] {
+                seen().lock().unwrap().clear();
+                assert_eq!(
+                    text_of(handle(
+                        b"vFlashErase:80000000,1000",
+                        &mut session,
+                        &mut stop
+                    )),
+                    "OK"
+                );
+                assert_eq!(
+                    text_of(handle(
+                        b"vFlashWrite:80000000:code",
+                        &mut session,
+                        &mut stop
+                    )),
+                    "OK"
+                );
+                assert_ne!(text_of(handle(bad, &mut session, &mut stop)), "OK");
+                assert_ne!(
+                    text_of(handle(b"vFlashDone", &mut session, &mut stop)),
+                    "OK"
+                );
+                assert!(seen().lock().unwrap().is_empty());
+            }
+            session.close();
+        }
+
+        #[test]
+        fn single_xpi_respects_erase_only_and_rejects_writes_outside_erase() {
+            let _one = one_client();
+            let mut session = opened();
+            seen().lock().unwrap().clear();
+            session.flash.erase(0x80000000, 4);
+            assert!(session.commit_flash().is_err());
+            session.flash.erase(0x80000000, 4096);
+            session.flash.write(0x80000fff, b"AB");
+            assert!(session.commit_flash().is_err());
+            assert!(seen().lock().unwrap().is_empty());
+            session.flash.erase(0x80000000, 4096);
+            assert_eq!(session.commit_flash().unwrap(), "4096 bytes programmed");
+            session.close();
+        }
+
+        #[test]
+        fn single_xpi_requires_complete_verification() {
+            let _one = one_client();
+            for length in [None, Some(1)] {
+                let mut session = opened();
+                *server().lock().unwrap_or_else(|p| p.into_inner()) = Box::new(move |request| {
+                    if matches!(request, IpcRequest::Flash { .. }) {
+                        return IpcResponse::FlashResult {
+                            timings: None,
+                            verify_report: length.map(|total_bytes| probex_proto::VerifyReport {
+                                total_bytes,
+                                mismatches: vec![],
+                            }),
+                        };
+                    }
+                    reply(request)
+                });
+                session.flash.write(0x80000000, b"code");
+                assert!(matches!(session.commit_flash(),
+                    Err(crate::flash::CommitError::Daemon(_, message)) if message.contains("verification")));
+                session.close();
+            }
+        }
+
+        #[test]
+        fn hybrid_vflash_rejects_aliases_and_out_of_board_erases_before_loader_calls() {
+            let _one = one_client();
+            *server().lock().unwrap_or_else(|p| p.into_inner()) = Box::new(reply);
+            let mut session =
+                Session::open(mock_client(), "1:17", 0, &[0], "hpm5e00evk", 0).unwrap();
+            let map = session.memory_map();
+            assert!(
+                map.contains("0xb0000000") && map.contains("0x80000000"),
+                "{map}"
+            );
+            seen().lock().unwrap().clear();
+            session.flash.erase(0x80000000, 4096);
+            session.flash.erase(0xb0001000, 4096);
+            assert!(session.commit_flash().is_err());
+            session.flash.erase(0x80100000, 4096);
+            assert!(session.commit_flash().is_err());
+            assert!(seen().lock().unwrap().is_empty());
+            session.flash.write(0xb0001000, b"data");
+            assert_eq!(session.commit_flash().unwrap(), "4 bytes programmed");
+            session.close();
+        }
+
+        #[test]
+        fn dual_xpi_vflash_routes_both_banks_and_rejects_holes_before_writes() {
+            let _one = one_client();
+            *server().lock().unwrap_or_else(|p| p.into_inner()) = Box::new(|request| {
+                let response = reply(request);
+                if let IpcRequest::ConfigureFlash { manifest, .. } = request {
+                    let value: serde_json::Value = serde_json::from_str(manifest).unwrap();
+                    let count = seen()
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|&&n| n == "configure_flash")
+                        .count();
+                    assert_eq!(
+                        value["xpi_nor"]["controller_base"],
+                        if count % 2 == 1 {
+                            "0xf3040000"
+                        } else {
+                            "0xf3044000"
+                        }
+                    );
+                }
+                response
+            });
+            let mut session =
+                Session::open(mock_client(), "1:17", 0, &[0], "hpm6750evk", 0).unwrap();
+            let map = session.memory_map();
+            assert!(
+                map.contains("0x90000000") && map.contains("0x80000000"),
+                "{map}"
+            );
+            seen().lock().unwrap().clear();
+            session.flash.write(0x80001000, b"data");
+            session.flash.write(0x88000000, b"hole");
+            assert!(session.commit_flash().is_err());
+            assert!(seen().lock().unwrap().is_empty());
+            session.flash.write(0x90001000, b"data");
+            session.flash.write(0x80001000, b"code");
+            assert_eq!(session.commit_flash().unwrap(), "8 bytes programmed");
+            assert_eq!(
+                *seen().lock().unwrap(),
+                [
+                    "configure_flash",
+                    "flash_geometry",
+                    "configure_flash",
+                    "flash_geometry",
+                    "configure_flash",
+                    "flash",
+                    "configure_flash",
+                    "flash"
+                ]
+            );
+            // A declared erase on XPI1 must run even if only XPI0 has data.
+            seen().lock().unwrap().clear();
+            session.flash.erase(0x90001000, 4096);
+            session.flash.erase(0x80001000, 4096);
+            session.flash.write(0x80001004, b"code");
+            assert_eq!(session.commit_flash().unwrap(), "8192 bytes programmed");
+            assert_eq!(
+                seen()
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|&&op| op == "flash")
+                    .count(),
+                2
+            );
+            seen().lock().unwrap().clear();
+            for (base, size) in [
+                (0x88000000, 4096),
+                (0x90000001, 4096),
+                (0x90000000, 0),
+                (0x90000000, usize::MAX),
+            ] {
+                session.flash.erase(0x80001000, 4096);
+                session.flash.write(0x80001004, b"code");
+                session.flash.erase(base, size);
+                assert!(session.commit_flash().is_err());
+                assert!(seen().lock().unwrap().is_empty());
+            }
+            session.flash.erase(0x80001000, 4096);
+            session.flash.write(0x90001000, b"undeclared");
+            assert!(session.commit_flash().is_err());
+            assert!(seen().lock().unwrap().is_empty());
+            assert!(session.flash.is_empty());
+            // A script can also override a single bank. Never send the
+            // primary controller's loader for a write addressed to XPI1.
+            let primary = probex_targets::xpi::default_bank("hpm6750evk")
+                .unwrap()
+                .config
+                .manifest("hpm6750evk")
+                .unwrap();
+            session.script_flash_profiles.insert(0x90000000, primary);
+            session.flash.write(0x90001000, b"data");
+            assert!(session.commit_flash().is_err());
+            assert!(seen().lock().unwrap().is_empty());
+            session.close();
+        }
+
+        #[test]
         fn vflash_selects_each_boards_sdk_profile_before_programming() {
             let _one = one_client();
             *server().lock().unwrap_or_else(|poison| poison.into_inner()) = Box::new(|request| {
                 if let IpcRequest::ConfigureFlash { manifest, .. } = request {
                     let value: serde_json::Value = serde_json::from_str(manifest).unwrap();
                     let board = value["target"].as_str().unwrap();
-                    let expected: serde_json::Value = serde_json::from_str(
-                        &probex_targets::xpi::default_bank(board)
-                            .unwrap()
-                            .config
-                            .manifest(board)
-                            .unwrap(),
-                    )
-                    .unwrap();
+                    let bank = probex_targets::xpi::default_bank(board).unwrap();
+                    let mut expected: serde_json::Value =
+                        serde_json::from_str(&bank.config.manifest(board).unwrap()).unwrap();
+                    expected["xpi_nor"]["window_size"] = bank.length.into();
                     assert_eq!(value["xpi_nor"], expected["xpi_nor"]);
                 }
                 reply(request)
@@ -2100,6 +2348,10 @@ mod tests {
                 assert_eq!(text_of(handle(packet, &mut session, &mut stop)), "OK");
             }
             seen().lock().unwrap().clear();
+            session.flash.write(4, b"boot");
+            session.flash.write(0x08001000, b"code");
+            assert!(session.commit_flash().is_err());
+            assert!(!seen().lock().unwrap().contains(&"flash"));
             for packet in [&b"vFlashWrite:4:abcd"[..], &b"vFlashWrite:100000:efgh"[..]] {
                 assert_eq!(text_of(handle(packet, &mut session, &mut stop)), "OK");
             }

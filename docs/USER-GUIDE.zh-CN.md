@@ -411,6 +411,7 @@ allowed_artifact_root = "/home/you/projects"
 
 - **桌面客户端**：[`desktop/README.zh-CN.md`](../desktop/README.zh-CN.md)（[English](../desktop/README.md)）
 - **命令行工具**：[`cli/README.zh-CN.md`](../cli/README.zh-CN.md)（[English](../cli/README.md)）
-- **GDB 调试服务**：[`crates/probex-gdbserver/README.zh-CN.md`](../crates/probex-gdbserver/README.zh-CN.md)（[English](../crates/probex-gdbserver/README.md)） · [`.hpscript` 板级脚本语法](../crates/probex-script/board/scripts/README.zh-CN.md)
+- **GDB 调试服务**：[`crates/probex-gdbserver/README.zh-CN.md`](../crates/probex-gdbserver/README.zh-CN.md)（[English](../crates/probex-gdbserver/README.md)）
+- **`.hpscript` 脚本完整指南**：[`docs/hpscript.zh-CN.md`](hpscript.zh-CN.md)（[English](hpscript.md)） · [HPM 板级脚本目录](../crates/probex-script/board/scripts/README.zh-CN.md)
 - **AI MCP 服务端**：[`crates/probex-mcp/README.zh-CN.md`](../crates/probex-mcp/README.zh-CN.md)（[English](../crates/probex-mcp/README.md)）
 - **HPM XPI NOR Flashloader**：[`flashloader/README.zh-CN.md`](../flashloader/README.zh-CN.md)（[English](../flashloader/README.md)）

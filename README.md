@@ -62,7 +62,7 @@ cargo build --locked -p probex-cli
 | **`probex-spi-programmer`** | Standalone SPI GUI (`desktop/`) | External SPI NOR flash identification without an MCU, SFDP inspection, `.bin` programming/verification, QE toggle, and block protection | [English](desktop/README.md#5-standalone-spi-nor-programmer-probex-spi-programmer) · [简体中文](desktop/README.zh-CN.md#5-独立-spi-nor-烧录器probex-spi-programmer) |
 | **`probex-fpga-programmer`** | Standalone FPGA GUI (`desktop/`) | Multi-vendor JTAG/SPI FPGA board programming (`openFPGALoader` + SPI tunnel) and local Vivado XVC listener | [English](desktop/README.md#6-standalone-fpga-programmer--vivado-xvc-probex-fpga-programmer) · [简体中文](desktop/README.zh-CN.md#6-独立-fpga-烧录与-vivado-xvcprobex-fpga-programmer) |
 | **`probex-cli`** | CLI binary (`cli/`) | Interactive shell, memory/register access, flashing, RAM benchmarks, periodic capture, RTT, standalone GPIO control, and CI/HIL JSON automation | [English](cli/README.md) · [简体中文](cli/README.zh-CN.md) |
-| **`probex-gdbserver`** | GDB RSP server | Connecting `riscv64-unknown-elf-gdb`, `arm-none-eabi-gdb`, VS Code, or CLion for breakpoint debugging and `load` flashing | [English](crates/probex-gdbserver/README.md) · [简体中文](crates/probex-gdbserver/README.zh-CN.md) ([Scripts](crates/probex-script/board/scripts/README.md)) |
+| **`probex-gdbserver`** | GDB RSP server | Connecting `riscv64-unknown-elf-gdb`, `arm-none-eabi-gdb`, VS Code, or CLion for breakpoint debugging and `load` flashing | [English](crates/probex-gdbserver/README.md) · [简体中文](crates/probex-gdbserver/README.zh-CN.md) ([`.hpscript` Guide](docs/hpscript.md)) |
 | **`probex-mcp`** | AI MCP server | Connecting Claude Code, Cursor, Antigravity, or Codex to debug hardware, inspect peripherals, flash firmware, and stream live telemetry | [English](crates/probex-mcp/README.md) · [简体中文](crates/probex-mcp/README.zh-CN.md) |
 | **`probexd`** | Shared local daemon (`probex-runtime`) | Coordinating multi-tool probe access through leases with Desktop as the foreground human approver | [Linux Daemon Guide](docs/Linux-Daemon.md) · [User Guide](docs/USER-GUIDE.md#workflow-e-connect-ai-coding-agents-with-human-oversight-probex-mcp--desktop--probexd) |
 
@@ -133,7 +133,7 @@ Configured in [`Cargo.toml`](Cargo.toml) (`edition = "2021"`, `rust-version = "1
 | `probex-cortex` | Library | Portable Cortex-M image, CMSIS DFP/FLM, and flash programming engine | — |
 | `probex-devices` | Library | Standalone SPI NOR and FPGA programming engines and offline catalogs | — |
 | `probex-symbols` | Library | ELF/DWARF symbol, SEGGER RTT discovery, and CMSIS-SVD peripheral services | — |
-| `probex-script` | Library | Device-independent `.hpscript` target script parser and virtual machine | [Scripts](crates/probex-script/board/scripts/README.md) |
+| `probex-script` | Library | Device-independent `.hpscript` target script parser and virtual machine | [English](docs/hpscript.md) · [简体中文](docs/hpscript.zh-CN.md) ([HPM Scripts](crates/probex-script/board/scripts/README.md)) |
 | `probex-device-picker` | Library | Shared searchable target selection window for CLI and GDB Server | — |
 | `probex-targets` | Library | Shared RISC-V board profiles and connection information | [Catalog](crates/probex-targets/boards.json) |
 | `rsp` | Library | GDB Remote Serial Protocol server/client codec | — |

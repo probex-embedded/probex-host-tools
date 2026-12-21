@@ -62,7 +62,7 @@ cargo build --locked -p probex-cli
 | **`probex-spi-programmer`** | 独立 SPI GUI（`desktop/`） | 无需 MCU 直接识别外部 SPI NOR Flash、读取 SFDP、`.bin` 烧录校验与 QE/区块保护控制 | [简体中文](desktop/README.zh-CN.md#5-独立-spi-nor-烧录器probex-spi-programmer) · [English](desktop/README.md#5-standalone-spi-nor-programmer-probex-spi-programmer) |
 | **`probex-fpga-programmer`** | 独立 FPGA GUI（`desktop/`） | 通过 Raw JTAG / `openFPGALoader` 与 SPI 隧道烧录多厂商 FPGA 开发板，并提供本地 Vivado XVC 服务 | [简体中文](desktop/README.zh-CN.md#6-独立-fpga-烧录与-vivado-xvcprobex-fpga-programmer) · [English](desktop/README.md#6-standalone-fpga-programmer--vivado-xvc-probex-fpga-programmer) |
 | **`probex-cli`** | 命令行工具（`cli/`） | 终端交互调试、内存/寄存器读写、Flash 烧录、RAM 测速、周期采集、RTT、独立 GPIO 与 CI/HIL JSON 自动化 | [简体中文](cli/README.zh-CN.md) · [English](cli/README.md) |
-| **`probex-gdbserver`** | GDB RSP 服务端 | 接入 `riscv64-unknown-elf-gdb`、`arm-none-eabi-gdb`、VS Code 或 CLion 进行断点调试与 `load` 烧录 | [简体中文](crates/probex-gdbserver/README.zh-CN.md) · [English](crates/probex-gdbserver/README.md)（[脚本语法](crates/probex-script/board/scripts/README.zh-CN.md)） |
+| **`probex-gdbserver`** | GDB RSP 服务端 | 接入 `riscv64-unknown-elf-gdb`、`arm-none-eabi-gdb`、VS Code 或 CLion 进行断点调试与 `load` 烧录 | [简体中文](crates/probex-gdbserver/README.zh-CN.md) · [English](crates/probex-gdbserver/README.md)（[`.hpscript` 完整指南](docs/hpscript.zh-CN.md)） |
 | **`probex-mcp`** | AI MCP 服务端 | 让 Claude Code、Cursor、Antigravity、Codex 等 AI 助手安全调试真机、读外设、烧录与采集实时波形 | [简体中文](crates/probex-mcp/README.zh-CN.md) · [English](crates/probex-mcp/README.md) |
 | **`probexd`** | 本地共享守护进程（`probex-runtime`） | 通过租约协调多工具共享同一探针，并由 Desktop 提供前台人工审批 | [Linux 共享调试指南](docs/Linux-Daemon.zh-CN.md) · [完整使用指南](docs/USER-GUIDE.zh-CN.md#场景-e接入-ai-编程助手与人机协同调试probex-mcp--desktop--probexd) |
 
@@ -133,7 +133,7 @@ cargo build --release --locked --bins
 | `probex-cortex` | 库 | 可移植 Cortex-M 镜像解析、CMSIS DFP / FLM 与 Flash 烧录引擎 | — |
 | `probex-devices` | 库 | 独立 SPI NOR 与 FPGA 烧录引擎及离线器件目录 | — |
 | `probex-symbols` | 库 | ELF/DWARF 符号、SEGGER RTT 符号定位与 CMSIS-SVD 外设解析服务 | — |
-| `probex-script` | 库 | 器件无关的 `.hpscript` 目标初始化脚本解析器与虚拟机 | [脚本语法](crates/probex-script/board/scripts/README.zh-CN.md) |
+| `probex-script` | 库 | 器件无关的 `.hpscript` 目标初始化脚本解析器与虚拟机 | [简体中文](docs/hpscript.zh-CN.md) · [English](docs/hpscript.md)（[HPM 板级脚本](crates/probex-script/board/scripts/README.zh-CN.md)） |
 | `probex-device-picker` | 库 | CLI 与 GDB Server 共用的图形化目标搜索选择窗口 | — |
 | `probex-targets` | 库 | CLI / GDB / Desktop 共用的 RISC-V 目标板卡目录与连接配置 | [目录](crates/probex-targets/boards.json) |
 | `rsp` | 库 | GDB Remote Serial Protocol (RSP) 服务端/客户端编解码器 | — |

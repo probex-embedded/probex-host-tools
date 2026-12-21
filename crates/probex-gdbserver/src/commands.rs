@@ -887,6 +887,12 @@ fn breakpoint(session: &mut Session, verb: &str, rest: &str) -> Option<String> {
         return Some("OK".to_string());
     }
 
+    // ClearBreakpoint takes only an address. A retransmitted removal must
+    // neither fail nor clear a different point now occupying that address.
+    if action == 'z' && !session.points.contains(addr, kind) {
+        return Some("OK".to_string());
+    }
+
     if action == 'Z' && kind == crate::points::PointKind::Software && session.harts().len() > 1 {
         // An empty reply is the one GDB reads as "software breakpoints are
         // unsupported, so I will patch the instruction myself". That patch is
@@ -1891,14 +1897,24 @@ mod tests {
                 text_of(handle(b"Z0,80000100,4", &mut session, &mut stop)),
                 "OK"
             );
-            assert_eq!(
-                text_of(handle(b"z0,80000100,4", &mut session, &mut stop)),
-                "OK"
-            );
+            for _ in 0..2 {
+                assert_eq!(
+                    text_of(handle(b"z0,80000100,4", &mut session, &mut stop)),
+                    "OK"
+                );
+            }
             assert_eq!(
                 text_of(handle(b"Z1,80000200,4", &mut session, &mut stop)),
                 "OK"
             );
+
+            assert_eq!(
+                text_of(handle(b"z0,80000200,4", &mut session, &mut stop)),
+                "OK"
+            );
+            assert!(session
+                .points
+                .contains(0x80000200, crate::points::PointKind::Hardware));
 
             let status = text_of(handle(b"qRcmd,737461747573", &mut session, &mut stop));
             assert!(status.contains("OK"), "{status}");

@@ -59,7 +59,9 @@ probex-gdbserver --transport swd --device nRF52840_xxAA --probe any --flash-brea
 
 `any` 适用于只连接一只探针的情况。多探针环境请指定序列号。Desktop 中勾选“允许 GDB load”，选择内置 FLM Bank 并填写“Flash 软断点备份”。留空即关闭。CLI 的交互式 `break` 仍使用 FPB。
 
-GDB 默认可能对只读区域选择硬件断点。若要请求软件断点，在 GDB 中执行 `set breakpoint auto-hw off` 后再设置断点。所选代码区内的 `Z0` 和 `z0` 更新待安装列表，`Z1` 保留硬件路径。继续运行前，服务端检查目标、备份完整扇区、合并同扇区修改并写入 Thumb BKPT。停机或断开连接时尝试恢复并回读校验。执行 `load` 后请重新设置断点。
+GDB 对只读 Flash 可能自动选择硬件断点。即使执行了 `set breakpoint auto-hw off`，客户端也可能拒绝发送 `Z0`。仅在独立测试会话中，完成 `load` 后可执行 `set remote software-breakpoint-packet on`、`delete mem`、`mem START END rw`，再关闭 auto-hw 并设置断点。将 START 和 END 替换为已备份测试区的起始和结束地址（不含结束地址）。此操作替换 GDB 内存映射，期间不要下载或直接写入 Flash。退出前执行 `delete breakpoints` 和 `mem auto`。
+
+所选代码区内的 `Z0` 和 `z0` 更新待安装列表，`Z1` 保留硬件路径。继续运行前，服务端检查目标、备份完整扇区、合并同扇区修改并写入 Thumb BKPT。停机或断开连接时尝试恢复并回读校验。执行 `load` 后请重新设置断点。
 
 **每次安装与恢复都会消耗擦写寿命。** 通用下载算法可能影响时钟或看门狗，也不一定能核对唯一芯片标识。若断电、连接失败或校验失败后留下 `.json` 或 `.pending`，请保留原文件，暂停运行并核对板卡、固件和扇区内容。服务端不会自动回放遗留文件。备份含原始固件字节，请妥善保管。
 

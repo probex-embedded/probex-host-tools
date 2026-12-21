@@ -90,6 +90,35 @@ pub struct FlashBank {
     pub config: XpiConfig,
 }
 
+impl FlashBank {
+    /// Bind an XPI loader to the board's declared controller and address window.
+    pub fn bounded_manifest(&self, manifest: &str) -> Result<String, String> {
+        Ok(self.checked_profile(manifest)?.1.to_string())
+    }
+
+    fn checked_profile(
+        &self,
+        manifest: &str,
+    ) -> Result<(probex_core::FlashloaderManifest, serde_json::Value), String> {
+        let loader =
+            probex_core::FlashloaderManifest::from_json(manifest).map_err(|e| e.to_string())?;
+        if loader.flash_base != self.config.flash_base
+            || loader.xpi_base != self.config.controller_base
+        {
+            return Err(format!(
+                "{}: loader does not match the selected controller",
+                self.name
+            ));
+        }
+        // Carry the exact selection into the loader, which obtains geometry
+        // again after each ConfigureFlash (including single-run programs).
+        let mut profile: serde_json::Value =
+            serde_json::from_str(manifest).map_err(|e| e.to_string())?;
+        profile["xpi_nor"]["window_size"] = self.length.into();
+        Ok((loader, profile))
+    }
+}
+
 /// Custom script windows must participate in the same controller identity
 /// checks as built-in windows, even if they are absent from the SDK.
 pub fn script_bank(base: u32, length: u32, manifest: &str) -> Result<FlashBank, String> {
@@ -341,21 +370,7 @@ pub fn preflight<'a, 'b>(
     for group in runs.chunk_by(|a, b| a.bank == b.bank) {
         let bank = group[0].bank;
         let manifest = manifest(bank)?;
-        let loader =
-            probex_core::FlashloaderManifest::from_json(&manifest).map_err(|e| e.to_string())?;
-        if loader.flash_base != bank.config.flash_base
-            || loader.xpi_base != bank.config.controller_base
-        {
-            return Err(format!(
-                "{}: loader does not match the selected controller",
-                bank.name
-            ));
-        }
-        // Carry the exact selection into the loader, which obtains geometry
-        // again after each ConfigureFlash (including single-run programs).
-        let mut profile: serde_json::Value =
-            serde_json::from_str(&manifest).map_err(|e| e.to_string())?;
-        profile["xpi_nor"]["window_size"] = bank.length.into();
+        let (loader, mut profile) = bank.checked_profile(&manifest)?;
         if runs.len() == 1 {
             profiles.push(PreparedBank {
                 manifest: profile.to_string(),

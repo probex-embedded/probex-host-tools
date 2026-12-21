@@ -67,6 +67,10 @@ GDB may select hardware breakpoints for read-only regions. Run `set breakpoint a
 
 The [XPI1 configuration](../crates/probex-targets/xpi-secondary.json) covers `hpm6300evk`, `hpm6750evk`, `hpm6750evk2`, `hpm6750evkmini`. The 32 MiB window at `0x90000000` describes address space. Confirm the second Flash chip’s wiring and capacity. HPM XPI accepts BIN, ELF/AXF and HEX/IHEX. Sparse images spanning XPI controllers are planned by address. Multiple write ranges require verification.
 
+A single-hart GDB session can set software breakpoints in existing XPI code before `load`. The server selects a unique bank from the board profile and breakpoint address. **Installing and clearing points rewrites NOR Flash.** Start the server with `--no-flash` to disable XPI patching. Clear Flash software breakpoints before switching controllers.
+
+[HPM5100EVK and STM32F103ZET6 hardware regression report (Chinese)](hil-hpm5100-stm32f103-20261221.md)
+
 ## Inventory sources
 
 The breakpoint paths come from ProbeX Insight `a8f4ba1`. Reproduce the bank inventory from the repository root with the commands below. See the [page review](flm-audit/page-debug-review.tsv), [STM32 sector review](stm32-sector-admission.tsv) and [algorithm notices](dfp-flash-NOTICE.txt).

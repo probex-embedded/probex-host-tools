@@ -1,5 +1,7 @@
 # `probex-gdbserver` 使用手册
 
+参见[芯片支持表、Flash Bank 选择及 XPI1 配置](../../docs/flash-support.zh-CN.md).
+
 [English](README.md) | [简体中文](README.zh-CN.md) · [← 返回上位机工具](../../README.zh-CN.md)
 
 `probex-gdbserver` 是 ProbeX 的 **GDB Remote Serial Protocol（RSP）** 调试服务端，用来把 **RISC-V 与 Arm Cortex-M** 目标板接入 `riscv64-unknown-elf-gdb`、`arm-none-eabi-gdb` 或各类支持标准 GDB 协议的 IDE。它直接对接底层硬件探针，内置多款开发板与 Cortex-M 器件的 Flash 烧录算法及 `.hpscript` 板级初始化脚本，插上 USB 就能直接 `load` 下载并单步调试。

@@ -94,6 +94,8 @@ Programmer 支持按**开发板**或 **MCU / SoC 型号**直接烧录，主要�
 
 ## 3. GDB Server
 
+**Cortex-M Flash 软断点**：勾选“允许 GDB load”，选择内置 FLM Bank，在“Flash 软断点备份”中填写新的私有 `.json` 路径。留空时使用硬件断点。继续和停机会触发擦写。请先核对[适用芯片和异常恢复说明](../docs/flash-support.zh-CN.md)。
+
 ![GDB Server 界面](docs/screenshots/gdb-server.png)
 
 如果你习惯使用 GDB 命令行、VS Code 或 CLion 进行断点调试，可以在这里快速拉起本地 GDB 服务：

@@ -250,11 +250,11 @@ probex-cli --non-interactive --probe PXLITE-FB71D740 --device hpm5100evk \
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.elf
 ```
 
-- **Image formats**: RISC-V HPM targets take **raw binaries (`.bin`)** (convert `.elf` files first); Cortex-M targets (`--transport swd` / `arm-jtag`) accept `.elf`, `.hex`, and `.bin` natively.
+- **Image formats** include BIN, ELF and Intel HEX for HPM XPI and Cortex-M. ELF and HEX use embedded addresses. See [multiple banks and XPI1](../docs/flash-support.md).
 - `--base`: Hex start address for raw binaries (defaults to `0x80000000` on RISC-V).
 - `--flash-bank <ADDR>` (Cortex-M): Select a Flash bank by hex start address.
 - `--dry-run` (Cortex-M): Validate the image against target Flash geometry without erasing or writing.
-- `--no-verify` (RISC-V): Skip read-back verification (Cortex-M programming always verifies).
+- `--no-verify` skips RISC-V readback for one contiguous range. Multi-range XPI images and Cortex-M programming require verification.
 - `--board <NAME>` (RISC-V): Supply the target board profile when `--device` is omitted.
 
 ---

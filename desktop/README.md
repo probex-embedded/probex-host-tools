@@ -94,6 +94,8 @@ The target picker keeps the five most recently used targets. Search and use **â†
 
 ## 3. GDB Server
 
+**Cortex-M Flash software breakpoints** require **Allow GDB load**, a bundled FLM bank and a new private `.json` path under **Flash Z0 backup**. Leave it blank for hardware breakpoints. Continue and halt can rewrite Flash. Check [supported devices and recovery](../docs/flash-support.md) first.
+
 ![ProbeX Desktop GDB Server](docs/screenshots/gdb-server.png)
 
 Start a local GDB server in a few clicks for GDB CLI, VS Code, or CLion:

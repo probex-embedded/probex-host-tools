@@ -1,5 +1,7 @@
 # HPM XPI NOR Flashloader
 
+See [device support, Flash bank selection and XPI1](../docs/flash-support.md).
+
 [English](README.md) | [简体中文](README.zh-CN.md) · [← Host Tools](../README.md)
 
 Target-resident XPI NOR flash programming subsystem shared across `probex-core`, `probex-cli`, `probex-gdbserver`, and `probex-mcp`.

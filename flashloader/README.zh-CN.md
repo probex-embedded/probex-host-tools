@@ -1,5 +1,7 @@
 # HPM XPI NOR Flashloader
 
+参见[芯片支持表、Flash Bank 选择及 XPI1 配置](../docs/flash-support.zh-CN.md).
+
 [English](README.md) | [简体中文](README.zh-CN.md) · [← 上位机工作区](../README.zh-CN.md)
 
 面向先楫（HPMicro）XPI NOR Flash 的目标机驻留式高速烧录引擎，由 `probex-core`、`probex-cli`、`probex-gdbserver` 与 `probex-mcp` 统一调用。

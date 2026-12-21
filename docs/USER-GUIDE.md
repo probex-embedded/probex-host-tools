@@ -165,7 +165,7 @@ Open `probex-desktop` and choose the tab for your target:
 #### 2. Command-Line Flashing (`probex-cli`)
 
 ```bash
-# Flash an HPMicro RISC-V board (uses built-in SDK XPI profile, expects raw .bin, verifies by default)
+# Flash an HPMicro RISC-V board (uses built-in SDK XPI profile, BIN example, verifies by default)
 probex-cli --non-interactive --probe any --device hpm5100evk \
   --transport jtag --clock-hz 1000000 \
   flash app.bin --base 0x80000000
@@ -176,11 +176,13 @@ probex-cli --non-interactive --probe any --device STM32F030C6 \
   flash app.bin --base 0x08000000
 ```
 
-> **Note**: RISC-V `probex-cli flash` takes a raw `.bin` file. Convert `.elf` files with `objcopy -O binary app.elf app.bin`, or flash `.elf` directly via `probex-desktop` or GDB `load`.
+> HPM XPI accepts ELF/AXF, Intel HEX and BIN directly. ELF and HEX supply their own addresses. Multiple write ranges require verification.
 
 ---
 
 ### Workflow B: Debug with GDB / VS Code / CLion
+
+Check the AP, bank and algorithm in the [Flash support guide](flash-support.md). Flash software breakpoints rewrite code sectors and are disabled by default. Supply a new journal path only when needed.
 
 #### 1. Start the GDB Server
 

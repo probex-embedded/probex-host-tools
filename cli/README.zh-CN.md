@@ -250,11 +250,11 @@ probex-cli --non-interactive --probe PXLITE-FB71D740 --device hpm5100evk \
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.elf
 ```
 
-- **镜像格式**：RISC-V HPM 目标目前仅接受**原始二进制镜像（`.bin`）**，需先从 `.elf` 转换；Cortex-M 目标（`--transport swd` / `arm-jtag`）原生支持 `.elf`、`.hex` 与 `.bin`（其中 ELF/HEX 自动沿用镜像地址）。
+- **镜像格式**：HPM XPI 和 Cortex-M 支持 BIN、ELF 与 Intel HEX。ELF 和 HEX 使用镜像地址。参见[多 Bank 和 XPI1 说明](../docs/flash-support.zh-CN.md)。
 - `--base`：指定 `.bin` 的十六进制起始地址（RISC-V 默认 `0x80000000`）。
 - `--flash-bank <地址>`（Cortex-M）：指定要写入的 Flash Bank 起始地址。
 - `--dry-run`（Cortex-M）：仅解析并校验镜像与 Flash 几何区间是否匹配，不执行实际擦写。
-- `--no-verify`（RISC-V）：跳过写后回读校验（默认会开启校验；Cortex-M 写后始终自动校验）。
+- `--no-verify` 可跳过单一连续区间的 RISC-V 回读校验。多段 XPI 镜像和 Cortex-M 烧录必须校验。
 - `--board <板卡名>`（RISC-V）：当命令行未传 `--device` 时，单独指定用于读取 Flash 配置的目标板名。
 
 ---

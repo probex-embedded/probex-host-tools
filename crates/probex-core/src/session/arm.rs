@@ -912,7 +912,8 @@ impl Session {
 
     /// Execute ordered batch Cortex-M core/FPU register reads and writes (`ARM_OP_CORE_REGISTER_BATCH 0x09`).
     ///
-    /// Automatically chunks requests longer than 16 operations.
+    /// Use 32-item read packets only when advertised by the active link.
+    /// Mixed and legacy requests retain the 16-item limit.
     pub fn arm_core_registers_batch(
         &mut self,
         clock_hz: u32,
@@ -929,7 +930,27 @@ impl Session {
         let mut all_items = Vec::with_capacity(ops.len());
         let mut final_cleanup = None;
 
-        for chunk in ops.chunks(ARM_CORE_BATCH_MAX) {
+        let mut limit = ARM_CORE_BATCH_MAX;
+        if ops.len() > limit
+            && self.transport.max_payload() >= 7 + 32 * 6
+            && ops.iter().all(|op| matches!(op, ArmCoreRegOp::Read(_)))
+        {
+            use probex_proto::NativeDebugTransport;
+            let link = match self.arm_native.link {
+                Some(NativeDebugTransport::ArmSwd) => Some(ArmDapBatchTransport::Swd),
+                Some(NativeDebugTransport::ArmJtag) => Some(ArmDapBatchTransport::Jtag),
+                _ => None,
+            };
+            if let Some(link) = link {
+                if self
+                    .arm_dfp_capabilities()?
+                    .is_some_and(|caps| caps.supports_core_read32(link))
+                {
+                    limit = 32;
+                }
+            }
+        }
+        for chunk in ops.chunks(limit) {
             let mut payload = Vec::with_capacity(7 + chunk.len() * 6);
             payload.push(ARM_OP_CORE_REGISTER_BATCH);
             payload.extend_from_slice(&clock_hz.to_le_bytes());
@@ -1503,6 +1524,19 @@ mod tests {
                     r.extend_from_slice(&24_000_000u32.to_le_bytes());
                     Ok(r)
                 }
+                (TUNNEL_ARM, 0x0a) => {
+                    // Only SWD advertises 32 reads in this fixture.
+                    Ok(vec![0x0a, 0, 1, 16, 0, 0, 0, 0x40, 0, 0, 1, 0, 0, 0])
+                }
+                (TUNNEL_ARM, ARM_OP_CORE_REGISTER_BATCH) => {
+                    let count = payload[6];
+                    assert_eq!(payload.len(), 7 + 6 * count as usize);
+                    let mut reply = vec![ARM_OP_CORE_REGISTER_BATCH, 0, count];
+                    for _ in 0..count {
+                        reply.extend_from_slice(&[0, count, 0, 0, 0]);
+                    }
+                    Ok(reply)
+                }
                 (0x03, 0x01) => Ok(vec![0x01, 0x08, 0x04]), // SWD FAULT + ACK 0x04 preserved
                 (0x03, 0x03) => {
                     let words = u16::from_le_bytes(payload[9..11].try_into().unwrap());
@@ -1569,6 +1603,34 @@ mod tests {
         }
         fn set_max_payload(&mut self, _: usize) {}
         fn set_session_nonce(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn core_batch_negotiates_read_limit_per_link() {
+        use probex_proto::NativeDebugTransport::{ArmJtag, ArmSwd};
+        let mut s = Session::new(Box::new(ArmMockTransport {
+            queued_calls: 0,
+            stream_frames: vec![],
+        }));
+        s.init().unwrap();
+        let mut ops = [ArmCoreRegOp::Read(0); 33];
+        for (link, count, limit) in [(ArmSwd, 17, 17), (ArmSwd, 33, 32), (ArmJtag, 17, 16)] {
+            s.arm_native.link = Some(link);
+            let r = s
+                .arm_core_registers_batch(1000000, 0, &ops[..count])
+                .unwrap();
+            assert_eq!(r.items.len(), count);
+            assert_eq!(r.items[0].value, limit);
+            assert_eq!(
+                r.items[count - 1].value,
+                if count == 17 && limit == 17 { 17 } else { 1 }
+            );
+        }
+        s.arm_native.link = Some(ArmSwd);
+        ops[16] = ArmCoreRegOp::Write(0, 42);
+        let r = s.arm_core_registers_batch(1000000, 0, &ops).unwrap();
+        assert_eq!(r.items[0].value, 16);
+        assert!(r.items[16].write);
     }
 
     #[test]

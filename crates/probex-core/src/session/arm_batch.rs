@@ -239,6 +239,10 @@ pub struct ArmDfpCapabilities {
 }
 
 impl ArmDfpCapabilities {
+    pub(super) fn supports_core_read32(self, transport: ArmDapBatchTransport) -> bool {
+        self.flags(transport) & (1 << 14) != 0
+    }
+
     pub fn has_jtag_chain(self) -> bool {
         self.jtag_flags & (1 << 10) != 0
     }

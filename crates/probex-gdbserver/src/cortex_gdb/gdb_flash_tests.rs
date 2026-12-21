@@ -233,7 +233,7 @@ impl TunnelTransport for Debugger {
                     }
                 }
             }
-            (3, 0x0e) => response[1] = FirmwareStatus::UnsupportedOpcode as u8,
+            (3, 0x0a | 0x0e) => response[1] = FirmwareStatus::UnsupportedOpcode as u8,
             _ => panic!("unhandled command {tunnel:#x}: {req:?}"),
         }
         Ok(response)

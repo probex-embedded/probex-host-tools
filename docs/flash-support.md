@@ -59,7 +59,9 @@ probex-gdbserver --transport swd --device nRF52840_xxAA --probe any --flash-brea
 
 Use `any` with a single probe. Specify a serial number if several probes are connected. In Desktop, enable **Allow GDB load**, select a bundled FLM bank and enter a **Flash Z0 backup** path. Leave it blank to disable patching. The CLI shell’s `break` still uses FPB.
 
-GDB may select hardware breakpoints for read-only regions. Run `set breakpoint auto-hw off` in GDB before setting a software breakpoint. In the selected code area, `Z0` and `z0` update the requested points. `Z1` retains hardware behavior. Before continuing, the server checks the target, backs up whole sectors, groups edits by sector and writes Thumb BKPT instructions. It attempts to restore and verify the original bytes on halt or disconnect. Reinstall points after `load`.
+GDB may select hardware breakpoints for read-only Flash. Even with `set breakpoint auto-hw off`, the client may refuse to send `Z0`. In an isolated test session after `load`, run `set remote software-breakpoint-packet on`, `delete mem` and `mem START END rw` before disabling auto-hw and setting breakpoints. Substitute the backed-up test range with an exclusive end address. This replaces the GDB memory map. Avoid downloads and direct Flash writes until you run `delete breakpoints` and `mem auto` before detaching.
+
+In the selected code area, `Z0` and `z0` update the requested points. `Z1` retains hardware behavior. Before continuing, the server checks the target, backs up whole sectors, groups edits by sector and writes Thumb BKPT instructions. It attempts to restore and verify the original bytes on halt or disconnect. Reinstall points after `load`.
 
 **Installation and restoration consume erase cycles.** Generic download algorithms may affect clocks or watchdogs and may lack a unique device ID check. If a power loss, disconnect or verification failure leaves a `.json` or `.pending` file, keep it and check the board, firmware and sector contents before resuming. The server does not replay stale journals automatically. Protect backups because they contain original firmware bytes.
 

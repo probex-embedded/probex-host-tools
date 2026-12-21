@@ -116,7 +116,7 @@ riscv64-unknown-elf-gdb build/demo.elf
 
 ## Arm Cortex-M 模式
 
-**Flash 软断点会消耗擦写寿命。** 对受支持的内置器件，可传入 `--flash-breakpoints ./board.json`，或在 Desktop 的 GDB 页面填写备份路径。请为每块板在私有可写目录中指定独立的新文件。多 Bank 器件可用 `--flash-base` 指定目标。GDB 若自动改用硬件断点，可用 `set breakpoint auto-hw off` 请求软件断点。
+**Flash 软断点会消耗擦写寿命。** 对受支持的内置器件，可传入 `--flash-breakpoints ./board.json`，或在 Desktop 的 GDB 页面填写备份路径。请为每块板在私有可写目录中指定独立的新文件。多 Bank 器件可用 `--flash-base` 指定目标。GDB 对只读 Flash 可能自动选择硬件断点。即使执行了 `set breakpoint auto-hw off`，客户端也可能拒绝发送 `Z0`。
 
 所选代码区的 `Z0` 和 `z0` 会更新待安装列表。继续运行前，服务端合并同一扇区的修改，核对目标并保存原始内容，随后写入 Thumb BKPT。停机或断连时会尝试恢复并校验原始内容。若异常中断后仍有 `.json` 或 `.pending`，请保留文件，检查目标和固件状态后再继续。服务端不会自动回放遗留备份。`Z1` 始终使用硬件断点。
 

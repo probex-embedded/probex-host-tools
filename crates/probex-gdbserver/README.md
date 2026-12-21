@@ -115,7 +115,7 @@ An extension-aware RV32 client in all-stop mode can select hart 1 with `Hg2` and
 
 ## Arm Cortex-M Mode
 
-**Flash software breakpoints consume erase cycles.** For supported bundled devices, pass `--flash-breakpoints ./board.json` or enter the backup path on the Desktop GDB page. Use a new file per board in a private writable directory. Select the bank with `--flash-base` if needed. If GDB automatically chooses hardware breakpoints, use `set breakpoint auto-hw off` to request software breakpoints.
+**Flash software breakpoints consume erase cycles.** For supported bundled devices, pass `--flash-breakpoints ./board.json` or enter the backup path on the Desktop GDB page. Use a new file per board in a private writable directory. Select the bank with `--flash-base` if needed. GDB may select hardware breakpoints for read-only Flash. Even with `set breakpoint auto-hw off`, the client may refuse to send `Z0`.
 
 In the selected code region, `Z0` and `z0` update the requested points. On continue, the server groups edits by sector, checks the target, saves the originals and installs Thumb BKPT instructions. On halt or disconnect it attempts to restore and verify the original bytes. If a crash leaves a `.json` or `.pending` file, retain it and inspect the target and firmware before continuing. The server does not automatically replay stale backups. `Z1` always uses hardware.
 

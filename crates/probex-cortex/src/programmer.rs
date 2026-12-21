@@ -1713,12 +1713,17 @@ impl<'a> Arm<'a> {
         match code {
             1 => {
                 let kib = self.word(0x1fff_f7e0).ok()? as u16;
+                if matches!(kib, 0 | u16::MAX) {
+                    return Some(format!(
+                        "STM32F1 F_SIZE at 0x1ffff7e0 is invalid (raw {kib:#06x}). Flash capacity is unknown"
+                    ));
+                }
                 let capacity = u64::from(kib) * 1024;
                 let base = u64::from(flash_base);
                 if let Some((start, size)) = range {
                     let end = u64::from(start) + u64::from(size);
                     let required = end.saturating_sub(base);
-                    if kib != 0 && kib != u16::MAX && end > base + capacity {
+                    if end > base + capacity {
                         return Some(format!(
                             "STM32F1 F_SIZE at 0x1ffff7e0 reports {kib} KiB ({capacity} bytes), \
                              smaller than required {required} bytes from {flash_base:#010x}"
@@ -1729,7 +1734,18 @@ impl<'a> Arm<'a> {
                     "STM32F1 F_SIZE at 0x1ffff7e0 reports {kib} KiB (raw {kib:#06x})"
                 ))
             }
-            4 => Some("STM32F1 Flash read or write protection is enabled (FLASH->OBR/WRPR)".into()),
+            4 => {
+                // The bundled F1 loader uses the same return code for OBR
+                // errors and a write-protected range. Only read status here.
+                let detail = match self.word(0x4002_201c).map(|obr| obr & 3) {
+                    Ok(1) => "option byte error (FLASH_OBR.OPTERR)",
+                    Ok(2) => "read protection enabled (FLASH_OBR.RDPRT)",
+                    Ok(3) => "option byte error and read protection (FLASH_OBR.OPTERR and RDPRT)",
+                    Ok(0) if range.is_some() => "write-protected Flash range (FLASH_WRPR)",
+                    _ => "check option bytes and Flash protection (FLASH_OBR and FLASH_WRPR)",
+                };
+                Some(format!("STM32F1 {detail}"))
+            }
             _ => None,
         }
     }
@@ -2345,6 +2361,7 @@ mod tests {
         typed_registers: bool,
         flash_io: bool,
         f_size_word: Option<u32>,
+        obr: Option<u32>,
     }
 
     impl TunnelTransport for Dap {
@@ -2385,10 +2402,14 @@ mod tests {
                     assert_eq!(&request[5..13], &[0, 0x10, 0, 0, 1, 0, 0, 0]);
                     response.extend([1, 2, 3, 4]);
                 }
-                (3, 3) if self.f_size_word.is_some() => {
+                (3, 3) if self.f_size_word.is_some() || self.obr.is_some() => {
                     let addr = u32::from_le_bytes(request[5..9].try_into().unwrap());
-                    assert_eq!(addr, 0x1fff_f7e0);
-                    response.extend(self.f_size_word.unwrap().to_le_bytes());
+                    let value = match addr {
+                        0x1fff_f7e0 => self.f_size_word.unwrap(),
+                        0x4002_201c => self.obr.unwrap(),
+                        _ => panic!("unexpected register {addr:#010x}"),
+                    };
+                    response.extend(value.to_le_bytes());
                 }
                 (3, 0x06) => {
                     assert_eq!(request, [6, 0x40, 0x42, 0x0f, 0, 4, 1, 0, 0]);
@@ -2887,7 +2908,7 @@ mod tests {
     }
 
     #[test]
-    fn stm32f1_error_detail_reports_flash_size_and_protection() {
+    fn stm32f1_error_detail_reports_flash_size() {
         // High 16 bits emulate compatible parts that pack SRAM KiB beside F_SIZE.
         let mut smaller = test_arm(Dap {
             f_size_word: Some(0x0040_0100),
@@ -2902,16 +2923,6 @@ mod tests {
         assert_eq!(
             smaller.stm32f1_error_detail(0x0800_0000, None, 1).unwrap(),
             "STM32F1 F_SIZE at 0x1ffff7e0 reports 256 KiB (raw 0x0100)"
-        );
-        assert_eq!(
-            smaller
-                .stm32f1_error_detail(0x0800_0000, Some((0x0800_0000, 524_288)), 4)
-                .unwrap(),
-            "STM32F1 Flash read or write protection is enabled (FLASH->OBR/WRPR)"
-        );
-        assert_eq!(
-            smaller.stm32f1_error_detail(0x0800_0000, None, 4).unwrap(),
-            "STM32F1 Flash read or write protection is enabled (FLASH->OBR/WRPR)"
         );
         assert!(smaller
             .stm32f1_error_detail(0x0800_0000, Some((0x0800_0000, 524_288)), 2)
@@ -2928,14 +2939,34 @@ mod tests {
             "STM32F1 F_SIZE at 0x1ffff7e0 reports 512 KiB (raw 0x0200)"
         );
 
-        let mut erased = test_arm(Dap {
-            f_size_word: Some(0x0000_ffff),
-            ..Default::default()
-        });
-        assert_eq!(
-            erased.stm32f1_error_detail(0x0800_0000, None, 1).unwrap(),
-            "STM32F1 F_SIZE at 0x1ffff7e0 reports 65535 KiB (raw 0xffff)"
-        );
+        for raw in [0, 0xffff] {
+            let mut arm = test_arm(Dap {
+                f_size_word: Some(raw),
+                ..Default::default()
+            });
+            let detail = arm.stm32f1_error_detail(0x0800_0000, None, 1).unwrap();
+            assert!(detail.contains(&format!("invalid (raw {raw:#06x})")));
+            assert!(!detail.contains("KiB"));
+        }
+    }
+
+    #[test]
+    fn stm32f1_decodes_option_status_before_reporting_range_protection() {
+        for (obr, expected) in [
+            (0, "write-protected Flash range"),
+            (1, "option byte error"),
+            (2, "read protection enabled"),
+            (3, "option byte error and read protection"),
+        ] {
+            let mut arm = test_arm(Dap {
+                obr: Some(obr | 0x100),
+                ..Default::default()
+            });
+            let detail = arm
+                .stm32f1_error_detail(0x0800_0000, Some((0x0800_0000, 2048)), 4)
+                .unwrap();
+            assert!(detail.contains(expected), "{detail}");
+        }
     }
 
     #[test]
@@ -2957,6 +2988,7 @@ mod tests {
                             DHCSR => 1u32 << 17,
                             DFSR => 2,
                             0x1fff_f7e0 => self.f_size_word,
+                            0x4002_201c => 1,
                             other => panic!("unexpected read at {other:#010x}"),
                         };
                         response.extend(word.to_le_bytes());
@@ -3044,7 +3076,7 @@ mod tests {
         let err = protected_arm
             .phase_with_diagnostics(&loader, &layout, 0, 3, true, |_| Ok(()))
             .unwrap_err();
-        assert!(err.contains("FLASH->OBR/WRPR"), "{err}");
+        assert!(err.contains("FLASH_OBR.OPTERR"), "{err}");
     }
 
     #[test]

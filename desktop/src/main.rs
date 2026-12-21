@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 pub(crate) use probex_desktop_ui::{daemon_control, shared, task_manager, ui_kit};
 
 mod app;

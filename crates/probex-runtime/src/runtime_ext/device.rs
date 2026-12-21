@@ -317,15 +317,12 @@ mod tests {
             SessionMode::RawTap,
         ] {
             let (tx, rx) = mpsc::channel();
-            let id = client
-                .open_custom_session_for_test(
-                    mode,
-                    TransportType::Jtag4Wire,
-                    1_000_000,
-                    initialized(Box::new(Probe(tx))).unwrap(),
-                )
-                .unwrap();
+            let session = initialized(Box::new(Probe(tx))).unwrap();
+            // The session worker can issue commands as soon as it starts.
             drop(rx);
+            let id = client
+                .open_custom_session_for_test(mode, TransportType::Jtag4Wire, 1_000_000, session)
+                .unwrap();
             client.detach(id, false).unwrap();
             assert!(!live.sessions.lock().unwrap().contains_key(&id));
         }

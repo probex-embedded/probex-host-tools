@@ -1,6 +1,6 @@
 # HPM Target Scripts (`.hpscript`)
 
-[English](README.md) | [简体中文](README.zh-CN.md) · [← Host Tools](../../../../README.md)
+[English](README.md) | [简体中文](README.zh-CN.md) · [Full `.hpscript` Guide](../../../../docs/hpscript.md) · [← Host Tools](../../../../README.md)
 
 Safe, bounded, C-like target initialization and lifecycle scripting engine embedded in `probex-gdbserver`. Target scripts configure clocks, resets, XPI NOR flash parameters, exposed CSRs, and custom memory/debug hooks without requiring external OpenOCD Tcl interpreters or native shared libraries.
 

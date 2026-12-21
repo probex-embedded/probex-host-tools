@@ -1,6 +1,6 @@
 # HPM 目标板初始化脚本（`.hpscript`）
 
-[English](README.md) | [简体中文](README.zh-CN.md) · [← 上位机工具工作区](../../../../README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) · [完整 `.hpscript` 使用指南](../../../../docs/hpscript.zh-CN.md) · [← 上位机工具工作区](../../../../README.zh-CN.md)
 
 `probex-gdbserver` 内置的安全、资源受限型类 C 目标初始化与生命周期脚本引擎。通过 `.hpscript`，开发者无需依赖外部 OpenOCD Tcl 解释器或本地动态库，即可完成目标时钟、复位序列、XPI NOR Flash 参数配置、自定义 CSR 暴露与内存调试钩子定制。
 

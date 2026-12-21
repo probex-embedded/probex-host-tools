@@ -410,6 +410,7 @@ For full flag references, protocol details, and advanced options, see the dedica
 
 - **Desktop GUI**: [`desktop/README.md`](../desktop/README.md) ([简体中文](../desktop/README.zh-CN.md))
 - **Command-Line Tool**: [`cli/README.md`](../cli/README.md) ([简体中文](../cli/README.zh-CN.md))
-- **GDB Server**: [`crates/probex-gdbserver/README.md`](../crates/probex-gdbserver/README.md) ([简体中文](../crates/probex-gdbserver/README.zh-CN.md)) · [`.hpscript` syntax](../crates/probex-script/board/scripts/README.md)
+- **GDB Server**: [`crates/probex-gdbserver/README.md`](../crates/probex-gdbserver/README.md) ([简体中文](../crates/probex-gdbserver/README.zh-CN.md))
+- **`.hpscript` Scripting Guide**: [`docs/hpscript.md`](hpscript.md) ([简体中文](hpscript.zh-CN.md)) · [HPM Board Scripts](../crates/probex-script/board/scripts/README.md)
 - **AI MCP Server**: [`crates/probex-mcp/README.md`](../crates/probex-mcp/README.md) ([简体中文](../crates/probex-mcp/README.zh-CN.md))
 - **HPM XPI NOR Flashloader**: [`flashloader/README.md`](../flashloader/README.md) ([简体中文](../flashloader/README.zh-CN.md))

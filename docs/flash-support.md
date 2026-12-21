@@ -63,6 +63,8 @@ GDB may select hardware breakpoints for read-only Flash. Even with `set breakpoi
 
 In the selected code area, `Z0` and `z0` update the requested points. `Z1` retains hardware behavior. Before continuing, the server checks the target, backs up whole sectors, groups edits by sector and writes Thumb BKPT instructions. It attempts to restore and verify the original bytes on halt or disconnect. Reinstall points after `load`.
 
+On Cortex-M, the server temporarily removes its own DWT watchpoints while patching or restoring Flash and reinstalls them afterward. External trace settings can still block Flash operations. If watchpoint removal or reinstallation fails, the server ends the session to avoid resuming without the requested watchpoints.
+
 **Installation and restoration consume erase cycles.** Generic download algorithms may affect clocks or watchdogs and may lack a unique device ID check. If a power loss, disconnect or verification failure leaves a `.json` or `.pending` file, keep it and check the board, firmware and sector contents before resuming. The server does not replay stale journals automatically. Protect backups because they contain original firmware bytes.
 
 ## HPM XPI

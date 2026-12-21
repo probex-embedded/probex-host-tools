@@ -166,6 +166,7 @@ impl Target {
                 staged: flash::Transaction::default(),
                 breakpoints: BTreeMap::new(),
                 fpb_owned: false,
+                watch_error: false,
                 software: Default::default(),
                 hit: None,
             };
@@ -202,6 +203,7 @@ struct Remote<'a> {
     staged: flash::Transaction,
     breakpoints: BTreeMap<(u8, u32, u16), Point>,
     fpb_owned: bool,
+    watch_error: bool,
     software: points::Session,
     hit: Option<u32>,
 }
@@ -314,7 +316,9 @@ impl Remote<'_> {
                             last_stop.to_owned()
                         } else {
                             match self.command(command) {
-                                Err(error) if self.software.active() => return Err(error),
+                                Err(error) if self.software.active() || self.watch_error => {
+                                    return Err(error)
+                                }
                                 Ok(Some(reply)) => {
                                     if command.starts_with("qRcmd,") && reply == "OK" {
                                         last_stop = "S05".into();
@@ -348,6 +352,8 @@ impl Remote<'_> {
                 polled = Some(Instant::now());
                 if let Some(dfsr) = cause {
                     running = false;
+                    // Removing DWT comparators loses MATCHED and can change slots.
+                    last_stop = self.stop_reply(dfsr);
                     if self.software.active() {
                         if dfsr & 2 != 0 {
                             let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
@@ -355,7 +361,6 @@ impl Remote<'_> {
                         }
                         self.restore_flash()?;
                     }
-                    last_stop = self.stop_reply(dfsr);
                     last_reply = rsp::encode(last_stop.as_bytes());
                     stream.write_all(&last_reply).map_err(show)?;
                 }
@@ -374,16 +379,61 @@ impl Remote<'_> {
             if !self.arm.halted()? {
                 self.arm.halt()?;
             }
-            self.software.update(
-                self.target
-                    .software
-                    .as_ref()
-                    .ok_or("Missing Flash options")?,
-                self.arm,
-                true,
-            )?;
+            self.update_flash(true)?;
         }
         Ok(())
+    }
+
+    fn update_flash(&mut self, restore: bool) -> Result<(), String> {
+        let options = self
+            .target
+            .software
+            .as_ref()
+            .ok_or("Missing Flash options")?;
+        if self.software.points.is_empty() || self.breakpoints.is_empty() {
+            return self.software.update(options, self.arm, restore);
+        }
+        // Let the probe release its own TRCENA lease. Never disable externally
+        // owned trace or bypass the debug FLM context checks.
+        let mut watches = Vec::new();
+        for (&(kind, address, size), point) in &self.breakpoints {
+            if kind == ArmPointKind::Execute as u8 {
+                continue;
+            }
+            if !matches!(
+                point,
+                Point::Native {
+                    installed: true,
+                    ..
+                }
+            ) {
+                return Err("Watchpoint needs cleanup before Flash update".into());
+            }
+            let kind = match kind {
+                k if k == ArmPointKind::Write as u8 => ArmPointKind::Write,
+                k if k == ArmPointKind::Read as u8 => ArmPointKind::Read,
+                k if k == ArmPointKind::Access as u8 => ArmPointKind::Access,
+                _ => return Err("Unknown watchpoint kind".into()),
+            };
+            watches.push((kind, address, size));
+        }
+        // A failed native operation must end the session before another resume.
+        // Session cleanup still owns all outstanding tokens and Flash backups.
+        self.watch_error = true;
+        for &(kind, address, size) in &watches {
+            self.breakpoint(kind, address, size, false)?;
+        }
+        let result = self.software.update(options, self.arm, restore);
+        if self.software.uncertain {
+            return result;
+        }
+        for (kind, address, size) in watches {
+            if !self.breakpoint(kind, address, size, true)? {
+                return Err("Failed to reinstall DWT watchpoint after Flash update".into());
+            }
+        }
+        self.watch_error = false;
+        result
     }
 
     fn step_target(&mut self) -> Result<u32, String> {
@@ -401,7 +451,7 @@ impl Remote<'_> {
     }
 
     fn continue_target(&mut self) -> Result<Option<String>, String> {
-        if let Some(options) = &self.target.software {
+        if self.target.software.is_some() {
             if let Some(pc) = self.hit {
                 if self.software.points.contains(&pc)
                     && self.arm.regs(&[Reg::Read(15)])?[0] & !1 == pc
@@ -413,7 +463,7 @@ impl Remote<'_> {
                 }
             }
             self.hit = None;
-            self.software.update(options, self.arm, false)?;
+            self.update_flash(false)?;
         }
         if let Err(error) = self.arm.resume() {
             self.restore_flash()?;

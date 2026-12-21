@@ -1641,11 +1641,19 @@ fn rsp_flash_points_share_one_erase_and_restore_on_stop() {
     page[..6].fill(1);
     memory.store(PAGE, &page);
     let mem = Arc::new(Mutex::new(memory));
-    let mut session = Session::new(Box::new(Debugger(mem.clone(), None)));
+    let log = PointLog::default();
+    let mut session = Session::new(Box::new(Debugger(mem.clone(), Some(log.clone()))));
     session.init().unwrap();
     let arm = Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None);
     let mut client = Client::default();
-    for cmd in ["Z0,1001,2", "Z0,1002,2", "Z0,1004,2", "z0,1004,2", "c"] {
+    for cmd in [
+        "Z2,2000,4",
+        "Z0,1001,2",
+        "Z0,1002,2",
+        "Z0,1004,2",
+        "z0,1004,2",
+        "c",
+    ] {
         client
             .commands
             .get_mut()
@@ -1664,6 +1672,14 @@ fn rsp_flash_points_share_one_erase_and_restore_on_stop() {
         )
         .unwrap();
     let mem = mem.lock().unwrap();
+    // Suspend for both patch and restore. Cleanup must use the newest token.
+    let ops = log.lock().unwrap();
+    assert_eq!(
+        ops.iter().map(|op| op.0).collect::<Vec<_>>(),
+        [7, 8, 7, 8, 7, 8]
+    );
+    assert_ne!(ops[1].1, ops[3].1);
+    assert_ne!(ops[3].1, ops[5].1);
     assert_eq!(mem.erases, [PAGE, PAGE]);
     assert_eq!(mem.data(PAGE, PAGE), page);
     assert!(!path.exists());

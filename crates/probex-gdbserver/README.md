@@ -1,5 +1,7 @@
 # `probex-gdbserver` User Guide
 
+See [device support, Flash bank selection and XPI1](../../docs/flash-support.md).
+
 [English](README.md) | [简体中文](README.zh-CN.md) · [← Host Tools](../../README.md)
 
 `probex-gdbserver` is the **GDB Remote Serial Protocol (RSP)** server for ProbeX. It lets you attach standard GDB clients (`riscv64-unknown-elf-gdb`, `arm-none-eabi-gdb`, or IDE debuggers) directly to **RISC-V and Arm Cortex-M** target boards over USB, complete with built-in Flash loading and `.hpscript` board initialization hooks.

@@ -4,6 +4,8 @@ The [project license](LICENSE) covers original ProbeX code. Preserve upstream no
 
 [项目许可证](LICENSE)适用于 ProbeX 原创代码。再分发源码或二进制文件时，请保留上游声明，并核对实际打包组件的条款及适用芯片范围。
 
+[Bundled Flash algorithm licenses and target restrictions / 内置 Flash 算法许可与适用芯片](docs/dfp-flash-NOTICE.txt)
+
 | Component / 组件 | Source and terms / 来源与条款 |
 | --- | --- |
 | Berkeley SoftFloat 3e | [Origin and hashes](crates/rv32-breakpoint-step/vendor/softfloat-3e/ORIGIN.md) · [BSD terms](crates/rv32-breakpoint-step/vendor/softfloat-3e/COPYING.txt) |

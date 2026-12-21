@@ -165,7 +165,7 @@ probex-cli devices
 #### 2. 命令行烧录（`probex-cli`）
 
 ```bash
-# 烧录 HPMicro RISC-V 开发板（使用板卡内置 SDK XPI 配置，需为原始 .bin，默认写后校验）
+# 烧录 HPMicro RISC-V 开发板（使用板卡内置 SDK XPI 配置，此例使用 .bin，默认写后校验）
 probex-cli --non-interactive --probe any --device hpm5100evk \
   --transport jtag --clock-hz 1000000 \
   flash app.bin --base 0x80000000
@@ -176,11 +176,13 @@ probex-cli --non-interactive --probe any --device STM32F030C6 \
   flash app.bin --base 0x08000000
 ```
 
-> **提示**：RISC-V 的 `probex-cli flash` 接受原始二进制 `.bin`，如果是 `.elf`，先用 `objcopy -O binary app.elf app.bin` 转换；或者直接用 `probex-desktop` / `probex-gdbserver` 的 `load` 命令烧录 `.elf`。
+> HPM XPI 支持直接烧录 ELF/AXF、Intel HEX 和 BIN。ELF 和 HEX 使用镜像中的地址。多个写入区间必须校验。
 
 ---
 
 ### 场景 B：连接 GDB / VS Code / CLion 断点调试
+
+先查阅[芯片与 Flash 支持表](flash-support.zh-CN.md)，核对 AP、Bank 和算法。Flash 软断点会擦写代码区，默认关闭。仅在需要时指定新的备份文件。
 
 #### 1. 启动 GDB Server
 

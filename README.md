@@ -76,6 +76,7 @@ cargo build --locked -p probex-cli
 - **Target Coverage**:
   - **MCUs / SoCs**: HPMicro, STM32, NXP (i.MX RT / MCX / LPC / Kinetis), Renesas RA, GD32 / GD32VF, WCH CH32 (`wch-sdi` / `wch-rvswd`; see [WCH core families](docs/WCH-cores.md)), Nordic nRF, Infineon PSoC 6, ArteryTek, NSING, XHSC, and more—plus external CMSIS-Pack / `.flm` / J-Link XML import.
   - **External Memory & FPGAs**: Generic SPI NOR Flash (JEDEC / SFDP) and AMD/Xilinx, Gowin, Lattice, Efinix, Anlogic, Intel/Altera, GateMate, and ForgeFPGA boards.
+- **[Device, Flash and breakpoint support](docs/flash-support.md)** covers 7,192 device or processor records with loadable algorithms and 8,085 bank bindings. GDB Flash software breakpoints are opt-in.
 - **HPM XPI NOR Flashloader ([`flashloader/`](flashloader/))**:
   - Overview & 3-Layer Architecture: [English](flashloader/README.md) · [简体中文](flashloader/README.zh-CN.md)
   - Unified Loader Function Table & Build: [English](flashloader/unified/README.md) · [简体中文](flashloader/unified/README.zh-CN.md)

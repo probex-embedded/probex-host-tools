@@ -722,7 +722,7 @@ fn resume(session: &mut Session, rest: &str, step: bool) -> Handled {
     if let Err(error) = session.hook("BeforeGo", &[]) {
         return output_then_fail(&error);
     }
-    Handled::Suspend(if step {
+    Handled::Suspend(Box::new(if step {
         IpcRequest::Step {
             session: session.id(),
             n: 1,
@@ -731,7 +731,7 @@ fn resume(session: &mut Session, rest: &str, step: bool) -> Handled {
         IpcRequest::Resume {
             session: session.id(),
         }
-    })
+    }))
 }
 
 /// `qXfer:threads:read`, which is advertised and therefore owed.
@@ -1266,7 +1266,7 @@ pub(crate) enum Handled {
     /// the only place that can send it without blocking: §6.3's `continue` is
     /// answered by an event, so its request is a long poll, and a long poll
     /// performed here is a loop that cannot notice the daemon has gone quiet.
-    Suspend(IpcRequest),
+    Suspend(Box<IpcRequest>),
     /// Send `OK` and stop acknowledging.
     NoAck,
     /// Say goodbye.

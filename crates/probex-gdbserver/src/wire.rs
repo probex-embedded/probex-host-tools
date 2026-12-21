@@ -590,7 +590,7 @@ fn serve_inner(stream: TcpStream, session: &mut Session, events: EventInput) -> 
                         // away - waiting for it here would be waiting inside
                         // the loop that is supposed to notice the waiting.
                         let tx = tx.clone();
-                        session.ask_off_loop(request, move |result| {
+                        session.ask_off_loop(*request, move |result| {
                             let _ = tx.send(From::Answered {
                                 awaiting: Awaiting::Resume,
                                 result,

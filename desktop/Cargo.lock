@@ -2469,6 +2469,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
  "shlex",
  "tempfile",
  "zip",
@@ -2541,6 +2542,7 @@ dependencies = [
  "rsp",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

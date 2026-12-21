@@ -125,6 +125,7 @@ fn inspect(path: &Path, device: Option<&str>, bank: Option<&str>) -> Result<(), 
         let loader = catalog.loader(bank)?;
         let script = device.default_script()?;
         let settings = probex_cortex::programmer::Settings {
+            security_state: None,
             debugger: String::new(),
             core: device.core.clone(),
             clock_hz: 1_000_000,

@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub struct Sector {
-    region: Range,
+    pub(super) region: Range,
     argument: u64,
 }
 
@@ -27,25 +27,43 @@ pub fn plan(
     erase: &[Range],
     settings: &Settings,
 ) -> Result<Vec<Sector>, String> {
+    check_flash_ownership(
+        flash.ownership,
+        settings.security_state,
+        &flash.name,
+        Some(&settings.core),
+    )?;
     check_script(settings.script.as_ref())?;
     if flash.page_size == 0 || (image.is_empty() && erase.is_empty()) {
         return Err("DFP Flash requires page geometry and a non-empty operation".into());
     }
     image::validate(image)?;
 
+    let mut blocks = Vec::new();
+    for block in &flash.blocks {
+        let length = block
+            .size
+            .checked_mul(block.count)
+            .ok_or("DFP Flash block size overflow")?;
+        let region = Range::new(block.start, length)?;
+        if !flash.region.contains(region) {
+            return Err("DFP erase block crosses a Flash region boundary".into());
+        }
+        blocks.push((region, block));
+    }
+    blocks.sort_by_key(|(region, _)| region.start);
+    if blocks.windows(2).any(|w| w[0].0.overlaps(w[1].0)) {
+        return Err("Overlapping DFP Flash erase blocks".into());
+    }
     let mut sectors = BTreeMap::new();
     for piece in erase
         .iter()
         .copied()
         .chain(image.iter().map(|piece| piece.region))
     {
+        Range::new(piece.start, piece.size)?;
         let mut covered = 0;
-        for block in &flash.blocks {
-            let length = block
-                .size
-                .checked_mul(block.count)
-                .ok_or("DFP Flash block size overflow")?;
-            let region = Range::new(block.start, length)?;
+        for &(region, block) in &blocks {
             let begin = u64::from(piece.start.max(region.start));
             let end = piece.end().min(region.end());
             if begin >= end {
@@ -119,30 +137,16 @@ pub fn program_sequence_with_cancel<'a>(
     flash: &DfpFlashRegion,
     image: &[Segment],
     settings: Settings,
-    mut report: impl FnMut(Progress),
+    report: impl FnMut(Progress),
     check_cancel: impl Fn() -> Result<(), String> + 'a,
 ) -> Result<(), String> {
     check_cancel()?;
     let sectors = plan(flash, image, &[], &settings)?;
-    report(Progress::Stage("Attach", 0, 1));
-    let mut arm = Arm::from_wire(wire, settings.clock_hz, settings.link, settings.ap, None);
-    arm.set_cancel_check(check_cancel);
-    arm.set_dfp_inputs(settings.dfp_inputs.clone());
-    let script = settings.script.as_ref();
-    let mut globals = None;
-    let result = (|| {
-        arm.attach(script, &mut globals, &mut report)?;
-        program_attached(
-            &mut arm,
-            flash,
-            image,
-            &sectors,
-            &settings,
-            &mut globals,
-            &mut report,
-        )
-    })();
-    arm.disconnect(script, &mut globals, &mut report, result)
+    batch::Prepared::single(batch::Operation::Sequence(flash, sectors), image, settings).program(
+        wire,
+        report,
+        check_cancel,
+    )
 }
 
 pub fn program_attached(
@@ -155,6 +159,7 @@ pub fn program_attached(
     report: &mut dyn FnMut(Progress),
 ) -> Result<(), String> {
     let script = settings.script.as_ref();
+    arm.apply_security_view(settings.security_state)?;
     arm.check_core(&settings.core)?;
     arm.halt()?;
     arm.hook(script, "AfterHalt", globals, report)?;
@@ -166,7 +171,7 @@ pub fn program_attached(
     combine(outcome, after, "HandleAfterFlashProg")
 }
 
-fn execute(
+pub(super) fn execute(
     arm: &mut Arm<'_>,
     flash: &DfpFlashRegion,
     image: &[Segment],
@@ -351,6 +356,9 @@ fn run_selected_loader(
         return Err("DFP-selected FLM work area is outside the configured RAM".into());
     }
     let layout = Layout::new(loader, ram, settings.stack_bytes)?;
+    if loader.flash.overlaps(layout.ram) {
+        return Err("DFP-selected FLM work RAM overlaps Flash".into());
+    }
     for sector in sectors {
         if !loader.flash.contains(sector.region)
             || (mode == 1 && loader.sector(sector.region.start)? != sector.region)
@@ -361,40 +369,46 @@ fn run_selected_loader(
             ));
         }
     }
-    arm.with_flash_work_area(loader, &layout, |arm| {
-        arm.upload_loader(loader, &layout)?;
-        arm.phase(loader, &layout, settings.cpu_hz, mode as u32, |arm| {
-            for (index, (sector, bytes)) in sectors.iter().zip(contents).enumerate() {
-                let stage = if mode == 1 { "Erase" } else { "Program" };
-                arm.check_cancel()?;
-                report(Progress::Stage(stage, index, sectors.len()));
-                if mode == 1 {
-                    arm.checked_call(
-                        loader,
-                        &layout,
-                        loader.erase_sector,
-                        [sector.region.start, 0, 0],
-                        loader.erase_ms,
-                    )?;
-                } else {
-                    for (address, data) in page_chunks(loader, sector.region, bytes) {
-                        arm.check_cancel()?;
-                        if data.iter().all(|&byte| byte == loader.erased) {
-                            continue;
-                        }
-                        arm.write(layout.buffer, data)?;
+    arm.with_flash_work_area(
+        loader,
+        &layout,
+        core_may_have_fpu(&settings.core),
+        core_has_cache(&settings.core),
+        |arm| {
+            arm.upload_loader(loader, &layout)?;
+            arm.phase(loader, &layout, settings.cpu_hz, mode as u32, |arm| {
+                for (index, (sector, bytes)) in sectors.iter().zip(contents).enumerate() {
+                    let stage = if mode == 1 { "Erase" } else { "Program" };
+                    arm.check_cancel()?;
+                    report(Progress::Stage(stage, index, sectors.len()));
+                    if mode == 1 {
                         arm.checked_call(
                             loader,
                             &layout,
-                            loader.program_page,
-                            [address, data.len() as u32, layout.buffer],
-                            loader.program_ms,
+                            loader.erase_sector,
+                            [sector.region.start, 0, 0],
+                            loader.erase_ms,
                         )?;
-                        report(Progress::TransferredBytes(data.len()));
+                    } else {
+                        for (address, data) in page_chunks(loader, sector.region, bytes) {
+                            arm.check_cancel()?;
+                            if data.iter().all(|&byte| byte == loader.erased) {
+                                continue;
+                            }
+                            arm.write(layout.buffer, data)?;
+                            arm.checked_call(
+                                loader,
+                                &layout,
+                                loader.program_page,
+                                [address, data.len() as u32, layout.buffer],
+                                loader.program_ms,
+                            )?;
+                            report(Progress::TransferredBytes(data.len()));
+                        }
                     }
                 }
-            }
-            Ok(())
-        })
-    })
+                Ok(())
+            })
+        },
+    )
 }

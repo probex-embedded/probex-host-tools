@@ -160,6 +160,52 @@ pub(super) fn algorithm(source: Source, name: &str) -> Result<Vec<u8>, String> {
     pack_file(&mut archive, "", &algorithm_path(source, name), MAX_LOADER)
 }
 
+// Older inventories omitted device memory when retaining the Flash loader.
+// A loader's work buffer is not an application memory map. Match the complete
+// processor identity, including the AP, and never replace a pack's own map.
+pub(super) fn supply_ram(devices: &mut [Device]) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Group<'a> {
+        vendor: &'a str,
+        core: &'a str,
+        processor: &'a str,
+        ap: u8,
+        names: Vec<&'a str>,
+        ranges: Vec<(u32, u32)>,
+    }
+    let mut index = BTreeMap::new();
+    for line in include_str!("../../../desktop/assets/cortex-sram.jsonl")
+        .lines()
+        .chain(include_str!("../../../desktop/assets/cortex-sram-extra.jsonl").lines())
+    {
+        let group: Group<'_> = serde_json::from_str(line).map_err(show)?;
+        let ranges = group
+            .ranges
+            .into_iter()
+            .map(|(start, size)| super::Range::new(start, size))
+            .collect::<Result<Vec<_>, _>>()?;
+        for name in group.names {
+            let key = (group.vendor, name, group.core, group.processor, group.ap);
+            if index.insert(key, ranges.clone()).is_some() {
+                return Err(format!("Duplicate SRAM mapping for {name}"));
+            }
+        }
+    }
+    for d in devices.iter_mut().filter(|d| d.ram_regions.is_empty()) {
+        let key = (
+            d.vendor.as_str(),
+            d.name.as_str(),
+            d.core.as_str(),
+            d.processor.as_deref().unwrap_or(""),
+            d.ap,
+        );
+        if let Some(ranges) = index.remove(&key) {
+            d.ram_regions = ranges;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn devices() -> Result<&'static [Device], String> {
     static DEVICES: OnceLock<Result<Vec<Device>, String>> = OnceLock::new();
     DEVICES
@@ -178,7 +224,17 @@ fn apply_wch_core(device: &mut Device) {
     }
 }
 
+#[derive(Deserialize)]
+struct BankGeometry {
+    loader: String,
+    kib: u32,
+}
+
 fn read_devices() -> Result<Vec<Device>, String> {
+    // Some MCUX packs use the family maximum for every package.
+    let geometry: BTreeMap<String, BankGeometry> =
+        serde_json::from_str(include_str!("../../../desktop/tools/kinetis-banks.json"))
+            .map_err(show)?;
     let mut archive = open()?;
     let data = pack_file(&mut archive, "", "devices.json", MAX_DESCRIPTION)?;
     let records: Vec<Record> = serde_json::from_slice(&data).map_err(show)?;
@@ -186,6 +242,24 @@ fn read_devices() -> Result<Vec<Device>, String> {
     let mut devices = Vec::with_capacity(records.len());
     for Record { mut device, script } in records {
         apply_wch_core(&mut device);
+        if device.vendor == "NXP" && !device.banks.is_empty() {
+            if let Some((_, g)) = geometry
+                .iter()
+                .find(|(prefix, _)| device.name.starts_with(prefix.as_str()))
+            {
+                let [bank] = device.banks.as_mut_slice() else {
+                    return Err(format!("Unexpected banks for {}", device.name));
+                };
+                if bank.name != g.loader
+                    || bank.start != 0
+                    || !matches!(bank.origin, Origin::Bundled(Source::Nxp))
+                    || bank.size.is_none_or(|size| size < g.kib * 1024)
+                {
+                    return Err(format!("Unexpected Flash layout for {}", device.name));
+                }
+                bank.size = Some(g.kib * 1024);
+            }
+        }
         if let Some(path) = script {
             let source = match scripts.entry(path.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -604,6 +678,7 @@ mod tests {
                     && name.ends_with(".hpscript")
                     && name.matches('/').count() == 3)
                 || (name.starts_with("algorithms/") && name.to_ascii_lowercase().ends_with(".flm"))
+                || (name.starts_with("algorithms/Inventory/dfp/") && name.ends_with(".xldr"))
         }));
 
         let catalog = Catalog::bundled();

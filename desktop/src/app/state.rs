@@ -259,6 +259,7 @@ impl CortexForm {
             Some(path)
         };
         Ok(programmer::DfpInputs {
+            query_timeout: Default::default(),
             device: device.name.clone(),
             support,
             image: selected_path(&self.firmware),
@@ -380,6 +381,7 @@ impl CortexForm {
         let device = &catalog.devices[self.device];
         let core = device.core.clone();
         Ok(programmer::Settings {
+            security_state: None,
             debugger,
             core,
             clock_hz: self.clock_hz,
@@ -491,6 +493,7 @@ pub(crate) struct App {
     pub(crate) code_flash_clock: u32,
     pub(crate) gdb_arm: CortexForm,
     pub(crate) gdb_flash: bool,
+    pub(crate) gdb_flash_journal: String,
     pub(crate) gdb_flash_choice: Option<GdbFlashChoice>,
     pub(crate) gdb_events: Vec<String>,
     pub(crate) gdb_script: String,

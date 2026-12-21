@@ -9,17 +9,16 @@ use super::{types::read_file, Range};
 const MAX_IMAGE: usize = 64 * 1024 * 1024;
 pub const EM_RISCV: u16 = object::elf::EM_RISCV;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Segment {
     pub region: Range,
     pub bytes: Vec<u8>,
 }
 
 pub(super) fn validate(segments: &[Segment]) -> Result<(), String> {
-    if segments
-        .iter()
-        .any(|s| s.bytes.len() != s.region.size as usize)
-    {
+    if segments.iter().any(|s| {
+        s.bytes.len() != s.region.size as usize || s.region.size == 0 || s.region.end() > 1 << 32
+    }) {
         return Err("Flash image segment has an invalid byte count".into());
     }
     if segments

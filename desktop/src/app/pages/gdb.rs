@@ -73,6 +73,18 @@ impl App {
         }
         ui.checkbox(&mut self.gdb_flash, l.t("Allow GDB load", "允许 GDB load"));
         ui.add_enabled_ui(self.gdb_flash, |ui| {
+            kit::caption(
+                ui,
+                l.t(
+                    "Flash Z0 backup (.json, blank disables)",
+                    "Flash 软断点备份（.json，留空禁用）",
+                ),
+            );
+            ui.text_edit_singleline(&mut self.gdb_flash_journal)
+                .on_hover_text(l.t(
+                    "Rewrites Flash sectors on continue and stop",
+                    "继续和停止时将擦写 Flash 扇区",
+                ));
             kit::caption(ui, l.t("Flash programming method", "Flash 烧录方式"));
             let automatic = l.t("Automatic", "自动");
             let current = labels

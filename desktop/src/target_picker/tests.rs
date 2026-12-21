@@ -85,7 +85,7 @@ fn nordic_development_boards_bind_each_physical_target_and_main_flash() {
                     .is_some_and(|board| board.vendor == "Nordic Semiconductor")
             })
             .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 18);
+        assert_eq!(entries.len(), 19);
         for entry in entries {
             let board = entry.development_board.unwrap();
             let alias = board

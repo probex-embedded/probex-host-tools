@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
 #[cfg(test)]
 use probex_core::Session;
@@ -14,6 +9,7 @@ use probex_core::{
     ArmNresetOp, ArmSwjPinCapabilities, CortexWire,
 };
 use probex_script::Script;
+use std::{thread, time::Instant};
 
 pub use probex_core::util::{DfpQuery, Progress, QueryKind};
 
@@ -22,27 +18,58 @@ pub use super::dfp_files::Inputs as DfpInputs;
 use super::{
     flm::Loader,
     image::{self, Segment},
-    types::{Bank, DfpFlashRegion},
+    types::{ApViewControl, Bank, DfpFlashRegion, FlashOwnership, SecurityView},
     Range,
 };
 
+#[cfg(feature = "bundled-catalog")]
+#[path = "debug_target.rs"]
+mod debug_target;
+#[cfg(feature = "bundled-catalog")]
+pub use debug_target::{fingerprint as debug_fingerprint, DebugTarget};
+#[path = "batch.rs"]
+pub mod batch;
+#[cfg(feature = "bundled-catalog")]
+#[path = "debug_patch.rs"]
+mod debug_patch;
 #[path = "dfp_flash.rs"]
 pub mod dfp_flash;
 #[path = "dfp_runtime.rs"]
 mod dfp_runtime;
 pub use dfp_flash::{prepare_sequence, program_sequence, program_sequence_with_cancel};
 
+const AP_CSW: u8 = 0x00;
+const AP_IDR: u8 = 0xfc;
+const ADIV6_AP_CSW: u64 = 0xd00;
+const ADIV6_AP_IDR: u64 = 0xdfc;
 const DHCSR: u32 = 0xe000_edf0;
 const DFSR: u32 = 0xe000_ed30;
 const CPUID: u32 = 0xe000_ed00;
 const VTOR: u32 = 0xe000_ed08;
 const AIRCR: u32 = 0xe000_ed0c;
+// C_STEP can remain set after a completed hardware step. Hold the core
+// halted, preserve C_MASKINTS and never consume DFSR or replay the step.
+pub fn completed_step_control(status: u32) -> Option<u32> {
+    (status & 0x027f_0005 == 0x0003_0005).then_some(0xa05f_0003 | (status & 8))
+}
+
 pub const FP_CTRL: u32 = 0xe000_2000;
 const FP_COMP0: u32 = FP_CTRL + 8;
 const PSOC6_CM0_BOOT_VECTOR: u32 = 0x4020_1120;
 const PSOC6_SROM_NMI_HANDLER: u32 = 0x0000_000d;
 pub const MAX_WORK_BYTES: u64 = 64 * 1024 * 1024;
 const SCRATCH_CAP: u64 = 4 * 1024 * 1024;
+
+pub fn fpb_encoding(control: u32, address: u32) -> Option<u32> {
+    Some(match control >> 28 {
+        0 if address < 0x2000_0000 => {
+            let halfword = if address & 2 == 0 { 1 << 30 } else { 2 << 30 };
+            (address & 0x1fff_fffc) | halfword | 1
+        }
+        1 => address | 1,
+        _ => return None,
+    })
+}
 
 pub fn flash_transaction_limit(bank: &Bank) -> u64 {
     bank.stm32h7rs_xspi_board()
@@ -64,7 +91,94 @@ pub fn identify_psoc6<'a>(wire: Box<dyn CortexWire + 'a>) -> Result<String, Stri
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CortexSecurityState {
+    Disabled,
+    Secure,
+    NonSecure,
+}
+
+impl CortexSecurityState {
+    /// Translate the selected programming state into an AP transaction view.
+    /// `Disabled` leaves the AP view untouched.
+    pub const fn security_view(self) -> Option<SecurityView> {
+        match self {
+            Self::Disabled => None,
+            Self::Secure => Some(SecurityView::Secure),
+            Self::NonSecure => Some(SecurityView::NonSecure),
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "TrustZone-disabled",
+            Self::Secure => "Secure",
+            Self::NonSecure => "Non-secure",
+        }
+    }
+}
+
+fn core_has_trust_zone(core: &str) -> bool {
+    let upper = core.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CORTEX-M23"
+            | "CORTEX-M33"
+            | "CORTEX-M35P"
+            | "CORTEX-M42"
+            | "CORTEX-M52"
+            | "CORTEX-M55"
+            | "CORTEX-M85"
+    ) || upper.starts_with("STAR-MC")
+}
+
+/// Whether a catalog Flash region can hold the selected security state.
+/// When the core implements TrustZone, an explicit Secure or Non-secure state
+/// requires declared ownership; `Unknown` is refused rather than guessed.
+pub fn flash_ownership_matches(
+    ownership: FlashOwnership,
+    state: Option<CortexSecurityState>,
+    core: Option<&str>,
+) -> bool {
+    match (state, ownership) {
+        (None, _) => true,
+        (Some(_), FlashOwnership::Unknown) => match state {
+            Some(CortexSecurityState::Disabled) => true,
+            _ => !core.is_some_and(core_has_trust_zone),
+        },
+        (
+            Some(CortexSecurityState::Disabled | CortexSecurityState::NonSecure),
+            FlashOwnership::DisabledOrNonSecure,
+        ) => true,
+        (Some(CortexSecurityState::Disabled), FlashOwnership::Disabled) => true,
+        (Some(CortexSecurityState::Secure), FlashOwnership::Secure) => true,
+        (Some(CortexSecurityState::NonSecure), FlashOwnership::NonSecure) => true,
+        _ => false,
+    }
+}
+
+/// Refuse to erase or program a Flash region whose catalog ownership conflicts
+/// with the explicitly selected security state.
+pub fn check_flash_ownership(
+    ownership: FlashOwnership,
+    state: Option<CortexSecurityState>,
+    region: &str,
+    core: Option<&str>,
+) -> Result<(), String> {
+    if flash_ownership_matches(ownership, state, core) {
+        return Ok(());
+    }
+    let requested = state.map_or("unspecified", CortexSecurityState::label);
+    Err(format!(
+        "{region} is {} Flash (catalog ownership: {}); cannot program it in the {requested} state",
+        ownership.label(),
+        ownership.label()
+    ))
+}
+
+#[derive(Clone)]
 pub struct Settings {
+    pub security_state: Option<CortexSecurityState>,
     pub debugger: String,
     pub core: String,
     pub clock_hz: u32,
@@ -77,7 +191,16 @@ pub struct Settings {
     pub dfp_inputs: DfpInputs,
 }
 
+impl Settings {
+    pub(crate) fn uses_dfp_flash(&self) -> bool {
+        self.script
+            .as_ref()
+            .is_some_and(|s| s.has("DfpFlashEraseSetup") || s.has("DfpFlashProgramSetup"))
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum FlashMethod {
     Flm(Loader, Bank),
     Sequence(DfpFlashRegion),
@@ -101,7 +224,9 @@ impl ArmLink {
     }
 }
 
-struct Layout {
+/// Resolved RAM footprint and call addresses, also used for offline FLM analysis.
+#[derive(serde::Serialize)]
+pub struct Layout {
     ram: Range,
     code: u32,
     buffer: u32,
@@ -109,11 +234,40 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(loader: &Loader, ram: Range, stack_bytes: u32) -> Result<Self, String> {
+    pub fn new(loader: &Loader, ram: Range, stack_bytes: u32) -> Result<Self, String> {
+        loader.validate()?;
+        Range::new(ram.start, ram.size)?;
         if let Some(pinned) = loader.pinned {
-            let end = (pinned.buffer + loader.page).max(pinned.stack);
-            let scratch = Range::new(pinned.base, end - pinned.base)?;
-            if !ram.contains(scratch) || stack_bytes > pinned.stack_size {
+            let end = pinned
+                .buffer
+                .checked_add(loader.page)
+                .ok_or("Flashloader buffer overflow")?
+                .max(pinned.stack);
+            let scratch = Range::new(
+                pinned.base,
+                end.checked_sub(pinned.base).ok_or("Invalid pinned RAM")?,
+            )?;
+            let code = Range::new(pinned.base, 4 + loader.code.len() as u32)?;
+            let buffer = Range::new(pinned.buffer, loader.page)?;
+            let stack = Range::new(
+                pinned
+                    .stack
+                    .checked_sub(pinned.stack_size)
+                    .ok_or("Invalid pinned stack")?,
+                pinned.stack_size,
+            )?;
+            if loader.fixed.is_some()
+                || !ram.contains(scratch)
+                || u64::from(scratch.size) > SCRATCH_CAP
+                || stack_bytes > pinned.stack_size
+                || !scratch.contains(code)
+                || !scratch.contains(buffer)
+                || !scratch.contains(stack)
+                || code.overlaps(buffer)
+                || stack.overlaps(code)
+                || stack.overlaps(buffer)
+                || 4 + u64::from(loader.static_offset) > u64::from(scratch.size)
+            {
                 return Err("The Flashloader needs its original RAM layout and stack".into());
             }
             return Ok(Self {
@@ -124,8 +278,17 @@ impl Layout {
             });
         }
         if let Some(fixed) = loader.fixed {
-            let fixed_ram = Range::new(fixed.trap, fixed.buffer + loader.page - fixed.trap)?;
-            if !ram.contains(fixed_ram) || fixed.trap + 4 + loader.code.len() as u32 > fixed.stack {
+            let size = fixed
+                .buffer
+                .checked_add(loader.page)
+                .and_then(|end| end.checked_sub(fixed.trap))
+                .ok_or("Invalid fixed Flashloader RAM")?;
+            let fixed_ram = Range::new(fixed.trap, size)?;
+            if !ram.contains(fixed_ram)
+                || u64::from(size) > SCRATCH_CAP
+                || fixed.stack > fixed.buffer
+                || u64::from(fixed.trap) + 4 + loader.code.len() as u64 > u64::from(fixed.stack)
+            {
                 return Err("PSoC 6 needs its fixed Flashloader RAM region".into());
             }
             return Ok(Self {
@@ -209,9 +372,7 @@ fn flm_layout(
     {
         return Err("PSoC 6 JTAG programming requires the 18-bit IOSS TAP in BYPASS".into());
     }
-    if settings.script.as_ref().is_some_and(|script| {
-        script.has("DfpFlashEraseSetup") || script.has("DfpFlashProgramSetup")
-    }) {
+    if settings.uses_dfp_flash() {
         return Err("This script selects its programming backend in DFP Flash setup. Choose the DFP programming method for the selected region.".into());
     }
     if let Some(setup) = &bank.setup {
@@ -240,6 +401,18 @@ fn flm_layout(
         settings.ram.ok_or("Configure the Flashloader work RAM")?,
         settings.stack_bytes,
     )?;
+    if bank.requires_declared_work_ram() && !bank.ram.is_some_and(|area| area.contains(layout.ram))
+    {
+        return Err("Flashloader work RAM must stay in the selected bank's declared RAM".into());
+    }
+    if bank.is_bundled_stm32g5() {
+        if settings.security_state.is_none() {
+            return Err("Select the STM32G5 TrustZone state before programming".into());
+        }
+        if !bank.ram.is_some_and(|area| area.contains(layout.ram)) {
+            return Err("STM32G5 work RAM must stay in the selected TrustZone view".into());
+        }
+    }
     if let Some(size) = bank.stm32h7_dtcm_size() {
         let dtcm = Range::new(0x2000_0000, size)?;
         if !dtcm.contains(layout.ram) {
@@ -273,6 +446,12 @@ pub fn plan(
     erase: &[Range],
     settings: &Settings,
 ) -> Result<FlashPlan, String> {
+    check_flash_ownership(
+        bank.ownership,
+        settings.security_state,
+        &bank.name,
+        Some(&settings.core),
+    )?;
     let (flash, layout) = flm_layout(loader, bank, settings)?;
     image::validate(segments)?;
     let limit = flash_transaction_limit(bank);
@@ -334,43 +513,84 @@ pub fn program_with_cancel<'a>(
     bank: &Bank,
     segments: &[Segment],
     settings: Settings,
-    mut report: impl FnMut(Progress),
+    report: impl FnMut(Progress),
     check_cancel: impl Fn() -> Result<(), String> + 'a,
 ) -> Result<(), String> {
     check_cancel()?;
     let plan = plan(loader, bank, segments, &[], &settings)?;
-    report(Progress::Stage("Attach", 0, 1));
-    let mut arm = Arm::from_wire(
+    batch::Prepared::single(batch::Operation::Flm(loader, plan), segments, settings).program(
         wire,
-        settings.clock_hz,
-        settings.link,
-        settings.ap,
-        loader.fixed.map(|f| f.memory_ap),
-    );
-    let mut globals = None;
-    arm.set_cancel_check(check_cancel);
-    arm.set_dfp_inputs(settings.dfp_inputs.clone());
-    let script = settings.script.as_ref();
-    let result = (|| {
-        let dpidr = arm.attach(script, &mut globals, &mut report)?;
-        arm.program_attached_flm(
-            loader,
-            &plan,
-            segments,
-            &settings,
-            dpidr,
-            FlashHooks {
-                script,
-                globals: &mut globals,
-                report: &mut report,
-            },
-        )
-    })();
-    arm.disconnect(script, &mut globals, &mut report, result)
+        report,
+        check_cancel,
+    )
 }
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+fn state_label(state: Option<CortexSecurityState>) -> &'static str {
+    state.map_or("default", CortexSecurityState::label)
+}
+
+fn core_may_have_fpu(core: &str) -> bool {
+    matches!(
+        core.trim().to_ascii_uppercase().as_str(),
+        "CORTEX-M4"
+            | "CORTEX-M7"
+            | "CORTEX-M33"
+            | "CORTEX-M35P"
+            | "CORTEX-M42"
+            | "CORTEX-M52"
+            | "CORTEX-M55"
+            | "CORTEX-M85"
+    ) || core.trim().to_ascii_uppercase().starts_with("STAR-MC")
+}
+
+fn core_has_cache(core: &str) -> bool {
+    matches!(
+        core.trim().to_ascii_uppercase().as_str(),
+        "CORTEX-M7"
+            | "CORTEX-M42"
+            | "CORTEX-M52"
+            | "CORTEX-M55"
+            | "CORTEX-M85"
+            | "STAR-MC1"
+            | "STAR-MC2"
+            | "STAR-MC3"
+    )
+}
+
+fn secure_debug_audit(
+    state: Option<CortexSecurityState>,
+    script: Option<&Script>,
+) -> Option<String> {
+    if state != Some(CortexSecurityState::Secure) {
+        return None;
+    }
+    let script = script?;
+    let markers = [
+        "DFP_DebugDeviceUnlock",
+        "DfpDebugPortSetup",
+        "DebugDeviceUnlock",
+        "DfpDebugPortStart",
+    ];
+    let present: Vec<_> = markers
+        .iter()
+        .filter(|marker| script.has(marker) || script.source.contains(**marker))
+        .copied()
+        .collect();
+    if present.is_empty() {
+        Some(
+            "Secure debug unlock audit: script declares no DebugDeviceUnlock or debug-port unlock step; relying on already-enabled SPIDEN authentication"
+                .into(),
+        )
+    } else {
+        Some(format!(
+            "Secure debug unlock audit: script provides {}",
+            present.join(", ")
+        ))
+    }
 }
 
 fn combine(
@@ -402,6 +622,9 @@ pub struct Arm<'a> {
     dfp_files: DfpFiles,
     dfp_ports: DebugPorts,
     dfp_algorithm: Option<(Loader, Range)>,
+    ap_view_saved: Option<(ApPort, u32)>,
+    ap_view_control: Option<ApViewControl>,
+    ap_view_applied: Option<(ApPort, SecurityView)>,
 }
 
 impl Drop for Arm<'_> {
@@ -415,6 +638,12 @@ impl Drop for Arm<'_> {
             let _ = self.wire.release_transport();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApPort {
+    V1(u8),
+    V2(u64),
 }
 
 #[derive(Default)]
@@ -498,21 +727,14 @@ impl<'a> Arm<'a> {
             globals,
             report,
         } = hooks;
+        self.apply_security_view(settings.security_state)?;
         self.check_identity(loader, dpidr)?;
         self.check_core(if loader.fixed.is_some() {
             "Cortex-M0+"
         } else {
             &settings.core
         })?;
-        if let Some(expected) = plan.stm32f1_device_id {
-            // Some STM32F1 revisions expose DBGMCU_IDCODE only over the debug interface.
-            let actual = self.word(0xe004_2000)? as u16 & 0x0fff;
-            if actual != expected {
-                return Err(format!(
-                    "STM32F1 device ID expected {expected:#05x}, got {actual:#05x}"
-                ));
-            }
-        }
+        self.check_device_id(plan)?;
         self.halt()?;
         if loader.fixed.is_some() {
             report(Progress::Message(
@@ -527,24 +749,69 @@ impl<'a> Arm<'a> {
         }
         self.hook(script, "AfterHalt", globals, report)?;
         self.hook(script, "HandleBeforeFlashProg", globals, report)?;
-        let outcome = (|| {
-            if script.is_some_and(|script| script.has("PrepareFlashWorkArea")) {
-                let ram = plan.layout.ram;
-                let prepared = self.hook_with_args(
-                    script,
-                    "PrepareFlashWorkArea",
-                    globals,
-                    report,
-                    [u64::from(ram.start), u64::from(ram.size), 0, 0],
-                );
-                let released = self.hook(script, "FinishFlashWorkArea", globals, report);
-                combine(
-                    prepared,
-                    released,
-                    "Releasing Flashloader RAM initialization resources",
-                )?;
+        let outcome = self.program_flm_work(
+            loader,
+            plan,
+            image,
+            settings,
+            FlashHooks {
+                script,
+                globals,
+                report,
+            },
+        );
+        let after = self.hook(script, "HandleAfterFlashProg", globals, report);
+        combine(outcome, after, "HandleAfterFlashProg")
+    }
+
+    fn check_device_id(&mut self, plan: &FlashPlan) -> Result<(), String> {
+        if let Some(expected) = plan.stm32f1_device_id {
+            // Some STM32F1 revisions expose DBGMCU_IDCODE only over the debug interface.
+            let actual = self.word(0xe004_2000)? as u16 & 0x0fff;
+            if actual != expected {
+                return Err(format!(
+                    "STM32F1 device ID expected {expected:#05x}, got {actual:#05x}"
+                ));
             }
-            self.with_flash_work_area(loader, &plan.layout, |arm| {
+        }
+        Ok(())
+    }
+
+    fn program_flm_work(
+        &mut self,
+        loader: &Loader,
+        plan: &FlashPlan,
+        image: &[Segment],
+        settings: &Settings,
+        hooks: FlashHooks<'_>,
+    ) -> Result<(), String> {
+        let FlashHooks {
+            script,
+            globals,
+            report,
+        } = hooks;
+        if script.is_some_and(|script| script.has("PrepareFlashWorkArea")) {
+            let ram = plan.layout.ram;
+            let prepared = self.hook_with_args(
+                script,
+                "PrepareFlashWorkArea",
+                globals,
+                report,
+                [u64::from(ram.start), u64::from(ram.size), 0, 0],
+            );
+            let released = self.hook(script, "FinishFlashWorkArea", globals, report);
+            combine(
+                prepared,
+                released,
+                "Releasing Flashloader RAM initialization resources",
+            )?;
+        }
+        self.with_flash_work_area(
+            loader,
+            &plan.layout,
+            core_may_have_fpu(&settings.core),
+            core_has_cache(&settings.core),
+            |arm| {
                 arm.run_loader(
                     loader,
                     &plan.layout,
@@ -557,10 +824,8 @@ impl<'a> Arm<'a> {
                         report,
                     },
                 )
-            })
-        })();
-        let after = self.hook(script, "HandleAfterFlashProg", globals, report);
-        combine(outcome, after, "HandleAfterFlashProg")
+            },
+        )
     }
     pub fn native_points_supported(&mut self) -> Result<bool, String> {
         // The native point command only carries an 8-bit AP selector.
@@ -586,14 +851,47 @@ impl<'a> Arm<'a> {
             .map_err(error)
     }
     pub fn install_breakpoint(&mut self, address: u32) -> Result<(u32, u32, bool), String> {
-        let control = self.word(FP_CTRL)?;
-        let value = match control >> 28 {
-            0 if address < 0x2000_0000 => {
-                let halfword = if address & 2 == 0 { 1 << 30 } else { 2 << 30 };
-                (address & 0x1fff_fffc) | halfword | 1
+        let (register, original, enabled, value) = self
+            .prepare_breakpoint(address)?
+            .ok_or("No usable Cortex-M hardware breakpoint comparator")?;
+        let setup = self.configure_breakpoint(register, value, enabled);
+        if setup.is_err() {
+            combine(
+                setup,
+                self.write_word(register, original),
+                "Restoring the breakpoint comparator",
+            )?;
+        }
+        Ok((register, original, enabled))
+    }
+
+    pub fn configure_breakpoint(
+        &mut self,
+        register: u32,
+        value: u32,
+        enabled: bool,
+    ) -> Result<(), String> {
+        self.write_word(register, value)?;
+        if self.word(register)? != value {
+            return Err("FPB comparator readback failed".into());
+        }
+        if enabled {
+            self.write_word(FP_CTRL, 3)?;
+            if self.word(FP_CTRL)? & 1 == 0 {
+                return Err("FPB enable failed".into());
             }
-            1 => address | 1,
-            _ => return Err("Target FPB does not support that breakpoint address".into()),
+        }
+        Ok(())
+    }
+
+    /// None means no matching comparator. Transport errors must not trigger a code patch.
+    pub fn prepare_breakpoint(
+        &mut self,
+        address: u32,
+    ) -> Result<Option<(u32, u32, bool, u32)>, String> {
+        let control = self.word(FP_CTRL)?;
+        let Some(value) = fpb_encoding(control, address) else {
+            return Ok(None);
         };
         let count = ((control >> 8) & 0x70) | ((control >> 4) & 0xf);
         for index in 0..count {
@@ -602,21 +900,10 @@ impl<'a> Arm<'a> {
             if original & 1 != 0 {
                 continue;
             }
-            self.write_word(register, value)?;
             let enabled = control & 1 == 0;
-            if enabled {
-                let setup = self.write_word(FP_CTRL, 3);
-                if setup.is_err() {
-                    combine(
-                        setup,
-                        self.write_word(register, original),
-                        "Restoring the breakpoint comparator",
-                    )?;
-                }
-            }
-            return Ok((register, original, enabled));
+            return Ok(Some((register, original, enabled, value)));
         }
-        Err("No free Cortex-M hardware breakpoint comparators".into())
+        Ok(None)
     }
 
     fn reconnect_psoc6(&mut self) -> Result<u32, String> {
@@ -723,6 +1010,9 @@ impl<'a> Arm<'a> {
             dfp_files: DfpFiles::default(),
             dfp_ports: DebugPorts::default(),
             dfp_algorithm: None,
+            ap_view_saved: None,
+            ap_view_control: None,
+            ap_view_applied: None,
         }
     }
 
@@ -749,6 +1039,9 @@ impl<'a> Arm<'a> {
             dfp_files: DfpFiles::default(),
             dfp_ports: DebugPorts::default(),
             dfp_algorithm: None,
+            ap_view_saved: None,
+            ap_view_control: None,
+            ap_view_applied: None,
         }
     }
 
@@ -777,6 +1070,9 @@ impl<'a> Arm<'a> {
         self.hook(script, "InitEMU", globals, report)?;
         self.hook(script, "ConfigTargetSettings", globals, report)?;
         let dpidr = if custom_setup {
+            // DebugPortSetup may drive the link directly, without connect().
+            // Even a failed setup must release the physical transport.
+            self.swj_used = true;
             self.dfp_ports.setup = true;
             let setup = self.hook(script, "DfpDebugPortSetup", globals, report);
             self.dfp_ports.setup = false;
@@ -996,6 +1292,7 @@ impl<'a> Arm<'a> {
         result: Result<(), String>,
     ) -> Result<(), String> {
         let disconnect = self.hook(script, "OnDisconnectTarget", globals, report);
+        let restore_view = self.restore_security_view();
         let release = if self.reset_asserted {
             self.reset(ArmNresetOp::Release).map(|_| ())
         } else {
@@ -1003,9 +1300,10 @@ impl<'a> Arm<'a> {
         };
         let result = combine(
             combine(result, disconnect, "OnDisconnectTarget"),
-            release,
-            "Releasing nRESET",
+            restore_view,
+            "Restoring the AP security view",
         );
+        let result = combine(result, release, "Releasing nRESET");
         if self.jtag_started || self.swj_used {
             self.jtag_started = false;
             self.swj_used = false;
@@ -1069,31 +1367,44 @@ impl<'a> Arm<'a> {
     }
 
     pub fn check_core(&mut self, name: &str) -> Result<(), String> {
-        let part = (self.word(CPUID)? >> 4) & 0xfff;
+        let cpuid = self.word(CPUID)?;
+        let implementer = (cpuid >> 24) as u8;
+        let part = ((cpuid >> 4) & 0xfff) as u16;
         let name = name.to_ascii_uppercase();
         let expected = [
-            ("M0+", 0xc60),
-            ("M0", 0xc20),
-            ("M1", 0xc21),
-            ("M3", 0xc23),
-            ("M4", 0xc24),
-            ("M7", 0xc27),
-            ("M23", 0xd20),
-            ("M33", 0xd21),
-            ("M35P", 0xd31),
-            ("M55", 0xd22),
-            ("M85", 0xd23),
+            ("M0+", (0x41, 0xc60)),
+            ("M0", (0x41, 0xc20)),
+            ("M1", (0x41, 0xc21)),
+            ("M3", (0x41, 0xc23)),
+            ("M4", (0x41, 0xc24)),
+            ("M7", (0x41, 0xc27)),
+            ("M23", (0x41, 0xd20)),
+            ("M33", (0x41, 0xd21)),
+            ("M35P", (0x41, 0xd31)),
+            ("M55", (0x41, 0xd22)),
+            ("M85", (0x41, 0xd23)),
+            ("M52", (0x63, 0xd24)),
+            ("M42", (0x63, 0xd25)),
+            ("STAR-MC1", (0x63, 0x132)),
+            ("STAR-MC2", (0x63, 0xd24)),
+            ("STAR-MC3", (0x63, 0xd25)),
         ];
         let family = name
             .strip_prefix("CORTEX-")
             .or_else(|| name.strip_prefix("JLINK_CORE_CORTEX_"))
-            .unwrap_or("");
-        if let Some((_, id)) = expected.iter().find(|(model, _)| family == *model) {
-            if part != *id {
+            .unwrap_or(&name);
+        if let Some((_, (impl_expected, part_expected))) =
+            expected.iter().find(|(model, _)| family == *model)
+        {
+            if implementer != *impl_expected || part != *part_expected {
                 return Err(format!(
-                    "Cortex core mismatch: {name}, CPUID part {part:#05x}"
+                    "Cortex core mismatch: {name}, CPUID implementer {implementer:#04x} part {part:#05x}"
                 ));
             }
+        } else if name.starts_with("CORTEX-M") || name.starts_with("STAR-MC") {
+            return Err(format!(
+                "Core identity for {name} is not verified by this engine (CPUID implementer {implementer:#04x} part {part:#05x}); refusing to program"
+            ));
         }
         Ok(())
     }
@@ -1140,6 +1451,10 @@ impl<'a> Arm<'a> {
     }
 
     fn reset(&mut self, op: ArmNresetOp) -> Result<bool, String> {
+        if op == ArmNresetOp::Assert {
+            // The pin may be low even if the receipt is lost.
+            self.reset_asserted = true;
+        }
         let asserted = self.wire.arm_nreset(op).map_err(error)?;
         self.reset_asserted = asserted;
         Ok(asserted)
@@ -1219,6 +1534,24 @@ impl<'a> Arm<'a> {
             }
             return Ok(result);
         }
+        // High TCK relative to HCLK can fault the probe's pipelined BD1/BD0
+        // register window. Single reads use the paced DCRSR/DHCSR path and
+        // restore DCRDR independently. Never replay a failed batch.
+        if matches!(self.link, ArmLink::Jtag { .. })
+            && self.clock > 1_000_000
+            && ops.len() > 1
+            && ops.iter().all(|op| matches!(op, Reg::Read(_)))
+        {
+            let mut values = Vec::with_capacity(ops.len());
+            for op in ops {
+                values.extend(self.register_batch(std::slice::from_ref(op))?);
+            }
+            return Ok(values);
+        }
+        self.register_batch(ops)
+    }
+
+    fn register_batch(&mut self, ops: &[Reg]) -> Result<Vec<u32>, String> {
         let result = self
             .wire
             .arm_core_registers_batch(self.clock, self.ap, ops)
@@ -1292,6 +1625,33 @@ impl<'a> Arm<'a> {
 
     pub fn write_word(&mut self, address: u32, value: u32) -> Result<(), String> {
         self.write(address, &value.to_le_bytes())
+    }
+
+    /// Clean and invalidate the Cortex-M7 data cache by set/way and flush the
+    /// instruction cache. Best effort on cores without these SCB registers.
+    fn cache_clean_invalidate(&mut self) -> Result<(), String> {
+        let ccr = self.word(0xe000_ed14)?;
+        if ccr & (1 << 16) != 0 {
+            let selected = self.word(0xe000_ed84).ok();
+            self.write_word(0xe000_ed84, 0)?;
+            let geometry = self.word(0xe000_ed80)?;
+            if geometry != 0 {
+                let ways = (geometry >> 3) & 0x3ff;
+                let way_shift = if ways != 0 { ways.leading_zeros() } else { 0 };
+                let set_shift = (geometry & 7) + 4;
+                let sets = (geometry >> 13) & 0x7fff;
+                for set in 0..=sets {
+                    for way in 0..=ways {
+                        self.write_word(0xe000_ef74, (set << set_shift) | (way << way_shift))?;
+                    }
+                }
+            }
+            if let Some(selected) = selected {
+                let _ = self.write_word(0xe000_ed84, selected);
+            }
+        }
+        let _ = self.write_word(0xe000_ef50, 0);
+        Ok(())
     }
 
     fn wait_core(&mut self, flags: u32) -> Result<(), String> {
@@ -1370,6 +1730,186 @@ impl<'a> Arm<'a> {
         Ok(())
     }
 
+    fn ap_port(&self) -> ApPort {
+        self.dfp_ports.apv2.map_or(ApPort::V1(self.ap), ApPort::V2)
+    }
+
+    fn ap_register(
+        &mut self,
+        port: ApPort,
+        offset_v1: u8,
+        offset_v2: u64,
+        write: Option<u32>,
+    ) -> Result<u32, String> {
+        let read = write.is_none();
+        let value = write.unwrap_or(0);
+        let op = match port {
+            ApPort::V1(ap) => ArmDapBatchOp::Register {
+                ap: Some(ap),
+                read,
+                offset: offset_v1,
+                value,
+                ignore_fault: false,
+            },
+            ApPort::V2(base) => {
+                if base & 0xfff != 0 {
+                    return Err("APv2 base address must be 4 KiB aligned".into());
+                }
+                let address = base
+                    .checked_add(offset_v2)
+                    .ok_or("APv2 register address overflow")?;
+                ArmDapBatchOp::AccessPortV2 {
+                    read,
+                    address,
+                    value,
+                }
+            }
+        };
+        let caps = self.dfp_capabilities()?;
+        let transport = self.link.batch_transport();
+        if !caps.supports(transport, op) {
+            return Err(match port {
+                ApPort::V1(_) => {
+                    "Debugger firmware cannot access AP registers through DFP batches".into()
+                }
+                ApPort::V2(_) => "Debugger firmware cannot access APv2 registers".into(),
+            });
+        }
+        let items = self.dfp_batch(&[op])?;
+        let item = items
+            .first()
+            .ok_or("AP register access returned no result")?;
+        Ok(item.value as u32)
+    }
+
+    /// Map the selected security state onto the AP's transaction view.
+    /// The original CSW is restored when the session disconnects or on failure.
+    /// Validate the requested debug domain on entry and after a reset.
+    /// Reset can invalidate CSW without changing the selected AP. Preserve
+    /// the original CSW for disconnect but never trust a cached selection.
+    pub fn configure_debug_view(
+        &mut self,
+        state: Option<CortexSecurityState>,
+    ) -> Result<(), String> {
+        self.check_debug_authentication(state)?;
+        self.ap_view_applied = None;
+        self.apply_security_view(state)
+    }
+
+    fn apply_security_view(&mut self, state: Option<CortexSecurityState>) -> Result<(), String> {
+        let Some(view) = state.and_then(CortexSecurityState::security_view) else {
+            return Ok(());
+        };
+        let port = self.ap_port();
+        if self.ap_view_applied == Some((port, view)) && self.ap_view_saved.is_some() {
+            return Ok(());
+        }
+        let (original, current) = if let Some((saved_port, csw)) = self.ap_view_saved {
+            if saved_port != port {
+                return Err("Cannot switch AP ports while a security view is active".into());
+            }
+            (csw, self.ap_register(port, AP_CSW, ADIV6_AP_CSW, None)?)
+        } else {
+            let idr = self
+                .ap_register(port, AP_IDR, ADIV6_AP_IDR, None)
+                .map_err(|error| {
+                    format!("Cannot read AP IDR for security view mapping: {error}")
+                })?;
+            let control = ApViewControl::from_idr(idr)
+                .map_err(|error| format!("Cannot select AP security view: {error}"))?;
+            let csw = self
+                .ap_register(port, AP_CSW, ADIV6_AP_CSW, None)
+                .map_err(|error| {
+                    format!("Cannot read AP CSW for security view mapping: {error}")
+                })?;
+            self.ap_view_saved = Some((port, csw));
+            self.ap_view_control = Some(control);
+            (csw, csw)
+        };
+        let control = self
+            .ap_view_control
+            .ok_or("AP security view mapping is unavailable")?;
+        let desired = control.select(current, view);
+        if desired != current {
+            if let Err(error) = self.ap_register(port, AP_CSW, ADIV6_AP_CSW, Some(desired)) {
+                let restore = self.ap_register(port, AP_CSW, ADIV6_AP_CSW, Some(original));
+                self.ap_view_saved = None;
+                self.ap_view_control = None;
+                return match restore {
+                    Ok(_) => Err(format!("Cannot switch the AP to the {} view: {error}", state_label(state))),
+                    Err(restore) => Err(format!(
+                        "Cannot switch the AP to the {} view: {error}; restoring AP CSW failed: {restore}",
+                        state_label(state)
+                    )),
+                };
+            }
+        }
+        let readback = self
+            .ap_register(port, AP_CSW, ADIV6_AP_CSW, None)
+            .map_err(|error| format!("Cannot verify the AP security view: {error}"))?;
+        if control.select(readback, view) != readback {
+            let restore = self.ap_register(port, AP_CSW, ADIV6_AP_CSW, Some(original));
+            self.ap_view_saved = None;
+            self.ap_view_control = None;
+            let error = format!(
+                "AP did not accept the {} view (CSW={readback:#010x})",
+                state_label(state)
+            );
+            return match restore {
+                Ok(_) => Err(error),
+                Err(restore) => Err(format!("{error}; restoring AP CSW failed: {restore}")),
+            };
+        }
+        self.ap_view_applied = Some((port, view));
+        Ok(())
+    }
+
+    fn restore_security_view(&mut self) -> Result<(), String> {
+        let Some((port, csw)) = self.ap_view_saved.take() else {
+            self.ap_view_applied = None;
+            self.ap_view_control = None;
+            return Ok(());
+        };
+        self.ap_view_applied = None;
+        self.ap_view_control = None;
+        self.ap_register(port, AP_CSW, ADIV6_AP_CSW, Some(csw))
+            .map(|_| ())
+            .map_err(|error| format!("Cannot restore AP CSW: {error}"))
+    }
+
+    fn check_debug_authentication(
+        &mut self,
+        state: Option<CortexSecurityState>,
+    ) -> Result<(), String> {
+        let Some(state) = state else { return Ok(()) };
+        if state == CortexSecurityState::Disabled {
+            return Ok(());
+        }
+        const DAUTHSTATUS: u32 = 0xe000_efb8;
+        let status = self
+            .word(DAUTHSTATUS)
+            .map_err(|error| format!("Cannot read DAUTHSTATUS for secure debug access: {error}"))?;
+        // Armv8-M D1.2.21: decode SID[5:4] and NSID[1:0] as fields.
+        let (name, field) = match state {
+            CortexSecurityState::Secure => ("Secure", (status >> 4) & 3),
+            CortexSecurityState::NonSecure => ("Non-secure", status & 3),
+            CortexSecurityState::Disabled => return Ok(()),
+        };
+        if field != 3 {
+            let reason = match field {
+                2 => "disabled",
+                0 if state == CortexSecurityState::Secure => {
+                    "not implemented or not visible through this AP"
+                }
+                _ => "unconfirmed (reserved encoding)",
+            };
+            return Err(format!(
+                "{name} invasive debug is {reason} (DAUTHSTATUS={status:#010x})"
+            ));
+        }
+        Ok(())
+    }
+
     fn call(
         &mut self,
         loader: &Loader,
@@ -1377,6 +1917,18 @@ impl<'a> Arm<'a> {
         entry: u32,
         args: [u32; 3],
         ms: u32,
+    ) -> Result<u32, String> {
+        self.call_entry(loader, layout, entry, args, ms, None)
+    }
+
+    fn call_entry(
+        &mut self,
+        loader: &Loader,
+        layout: &Layout,
+        entry: u32,
+        args: [u32; 3],
+        ms: u32,
+        reset: Option<&std::cell::Cell<bool>>,
     ) -> Result<u32, String> {
         let code = layout.code + 4;
         self.write(DFSR, &0x1fu32.to_le_bytes())?;
@@ -1396,13 +1948,32 @@ impl<'a> Arm<'a> {
             Reg::Write(16, 0x0100_0000),
             Reg::Write(15, code + entry),
         ])?;
-        self.wire
+        #[cfg(feature = "bundled-catalog")]
+        if let Some(flag) = reset {
+            if !self.patch_halt(flag)? {
+                return Err("Lost halt before debug FLM resume".into());
+            }
+        }
+        let resumed = self
+            .wire
             .arm_core_resume(self.clock, self.ap)
             .map_err(error)?;
         let until = Instant::now() + Duration::from_millis(u64::from(ms.clamp(50, 120_000)));
+        if let Some(flag) = reset.filter(|_| resumed.reset_sticky) {
+            flag.set(true);
+            return Err("Reset on debug FLM resume".into());
+        }
         loop {
             let dhcsr = self.word(DHCSR)?;
+            if let Some(flag) = reset.filter(|_| dhcsr & (1 << 25) != 0) {
+                flag.set(true);
+                return Err("Reset during debug FLM call".into());
+            }
             if dhcsr & (1 << 19) != 0 {
+                if reset.is_some() {
+                    // Recovery owns the halt receipt, including its reset flag.
+                    return Err("Lockup during debug FLM".into());
+                }
                 let context = self
                     .halt()
                     .and_then(|()| self.regs(&[Reg::Read(15), Reg::Read(16), Reg::Read(17)]));
@@ -1479,10 +2050,35 @@ impl<'a> Arm<'a> {
         &mut self,
         loader: &Loader,
         layout: &Layout,
+        preserve_fpu: bool,
+        invalidate_cache: bool,
         execute: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let registers: Vec<_> = (0..=18).chain(std::iter::once(20)).map(Reg::Read).collect();
         let saved = self.regs(&registers)?;
+        // Armv8.1-M MVE Q0-Q7 alias S0-S31, so saving FPSCR and S0-S31 also
+        // preserves Helium vector state on M52/M55/M85/M42/STAR targets.
+        let fpu_reads: Vec<_> = std::iter::once(Reg::Read(0x21))
+            .chain((0..32).map(|index| Reg::Read(0x40 + index)))
+            .collect();
+        let saved_fpu = if preserve_fpu {
+            self.regs(&fpu_reads).ok()
+        } else {
+            None
+        };
+        // Armv8-M stack limits (secure and non-secure selectors; best effort
+        // on cores where a selector is unavailable).
+        let saved_limits: Vec<(u8, u32)> = [0x1Cu8, 0x1D, 0x1E, 0x1F]
+            .into_iter()
+            .filter_map(|selector| {
+                self.regs(&[Reg::Read(selector)])
+                    .ok()
+                    .and_then(|values| values.first().copied().map(|value| (selector, value)))
+            })
+            .collect();
+        if invalidate_cache {
+            let _ = self.cache_clean_invalidate();
+        }
         let psoc6_vectors = if loader.fixed.is_some() {
             if self.word(8)? != PSOC6_SROM_NMI_HANDLER {
                 return Err("PSoC 6 ROM system-call vector is unavailable".into());
@@ -1546,6 +2142,31 @@ impl<'a> Arm<'a> {
                     .map(|(i, &value)| Reg::Write(i as u8, value)),
             );
             self.regs(&registers)?;
+            if !saved_limits.is_empty() {
+                let operations: Vec<_> = saved_limits
+                    .iter()
+                    .map(|&(selector, value)| Reg::Write(selector, value))
+                    .collect();
+                self.regs(&operations)?;
+            }
+            if let Some(saved_fpu) = saved_fpu {
+                let mut operations = Vec::with_capacity(saved_fpu.len());
+                for (index, value) in saved_fpu.into_iter().enumerate() {
+                    let selector = if index == 0 {
+                        0x21
+                    } else {
+                        0x40 + (index - 1) as u8
+                    };
+                    operations.push(Reg::Write(selector, value));
+                }
+                self.regs(&operations)?;
+            }
+            if invalidate_cache {
+                // The loader ran with the application's D-cache enabled and may
+                // hold dirty lines over the restored work RAM. Clean/invalidate
+                // both caches so the restored application sees the new image.
+                let _ = self.cache_clean_invalidate();
+            }
             if let Some(fixed) = loader.fixed.filter(|_| resume_secondary) {
                 self.wire
                     .arm_core_resume(self.clock, fixed.secondary_ap)
@@ -1556,7 +2177,7 @@ impl<'a> Arm<'a> {
         combine(result, restore, "Restoring FLM work RAM and core registers")
     }
 
-    fn upload_loader(&mut self, loader: &Loader, layout: &Layout) -> Result<(), String> {
+    fn upload_loader(&mut self, loader: &Loader, layout: &Layout) -> Result<Vec<u8>, String> {
         let mut code = if let Some(pinned) = loader.pinned {
             pinned.header.to_vec()
         } else if loader.fixed.is_some() {
@@ -1565,7 +2186,8 @@ impl<'a> Arm<'a> {
             vec![0, 0xbe, 0xfd, 0xe7]
         };
         code.extend_from_slice(&loader.code);
-        self.write(layout.code, &code)
+        self.write(layout.code, &code)?;
+        Ok(code)
     }
 
     fn run_loader(
@@ -2011,19 +2633,28 @@ impl<'a> Arm<'a> {
 
     /// Return the stop cause from the same receipt as the completed step.
     pub fn step_with_dfsr(&mut self) -> Result<u32, String> {
-        if self.dfp_ports.apv2.is_some() {
+        let (status, cause) = if self.dfp_ports.apv2.is_some() {
             if !self.halted()? {
                 return Err("Cortex core must be halted before single-step".into());
             }
             self.write_word(DFSR, 0x1f)?;
             self.write_word(DHCSR, 0xa05f_0005)?;
             self.wait_core((1 << 17) | (1 << 16))?;
-            return Ok(self.word(DFSR).unwrap_or_default());
+            (self.word(DHCSR)?, self.word(DFSR)?)
+        } else {
+            let receipt = self
+                .wire
+                .arm_core_step(self.clock, self.ap, 1)
+                .map_err(error)?;
+            (receipt.dhcsr, receipt.dfsr)
+        };
+        if let Some(value) = completed_step_control(status) {
+            self.write_word(DHCSR, value)?;
+            if self.word(DHCSR)? & 0x0203_000f != 0x0003_0000 | (value & 15) {
+                return Err("Cortex-M step halt readback failed".into());
+            }
         }
-        self.wire
-            .arm_core_step(self.clock, self.ap, 1)
-            .map(|status| status.dfsr)
-            .map_err(error)
+        Ok(cause)
     }
 
     pub fn resume(&mut self) -> Result<(), String> {
@@ -2035,6 +2666,21 @@ impl<'a> Arm<'a> {
             .arm_core_resume(self.clock, self.ap)
             .map(|_| ())
             .map_err(error)
+    }
+
+    pub fn active_ap(&self) -> u8 {
+        self.ap
+    }
+
+    /// Select a CoreSight AP for subsequent engine-native operations.
+    pub fn select_ap(&mut self, ap: u8) -> Result<(), String> {
+        self.ap = ap;
+        self.dfp_ports.active = Some(u32::from(ap));
+        if self.dfp_ports.apv2.is_some() {
+            return Ok(());
+        }
+        self.transfer(false, false, 0x08, u32::from(ap) << 24)?;
+        Ok(())
     }
 
     pub fn halted(&mut self) -> Result<bool, String> {
@@ -2343,6 +2989,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let settings = Settings {
+            security_state: None,
             debugger: String::new(),
             core: "Cortex-M4".into(),
             clock_hz: 1_000_000,
@@ -2356,6 +3003,7 @@ mod tests {
         };
         let region = Range::new(0x1000, 4).unwrap();
         let flash = super::super::catalog::DfpFlashRegion {
+            ownership: FlashOwnership::Unknown,
             name: "Flash".into(),
             region,
             page_size: 8,
@@ -2636,6 +3284,60 @@ mod tests {
     }
 
     #[test]
+    fn security_state_maps_to_ap_view_and_flash_ownership() {
+        assert_eq!(CortexSecurityState::Disabled.security_view(), None);
+        assert_eq!(
+            CortexSecurityState::Secure.security_view(),
+            Some(crate::types::SecurityView::Secure)
+        );
+        assert_eq!(
+            CortexSecurityState::NonSecure.security_view(),
+            Some(crate::types::SecurityView::NonSecure)
+        );
+        assert!(flash_ownership_matches(
+            crate::types::FlashOwnership::Secure,
+            Some(CortexSecurityState::Secure),
+            Some("Cortex-M33")
+        ));
+        assert!(!flash_ownership_matches(
+            crate::types::FlashOwnership::NonSecure,
+            Some(CortexSecurityState::Secure),
+            Some("Cortex-M33")
+        ));
+        assert!(!flash_ownership_matches(
+            crate::types::FlashOwnership::Disabled,
+            Some(CortexSecurityState::NonSecure),
+            Some("Cortex-M33")
+        ));
+        assert!(!flash_ownership_matches(
+            crate::types::FlashOwnership::Unknown,
+            Some(CortexSecurityState::Secure),
+            Some("Cortex-M33")
+        ));
+        assert!(flash_ownership_matches(
+            crate::types::FlashOwnership::Unknown,
+            Some(CortexSecurityState::Secure),
+            Some("Cortex-M4")
+        ));
+        assert!(flash_ownership_matches(
+            crate::types::FlashOwnership::Unknown,
+            Some(CortexSecurityState::Disabled),
+            Some("Cortex-M33")
+        ));
+        let error = check_flash_ownership(
+            crate::types::FlashOwnership::NonSecure,
+            Some(CortexSecurityState::Secure),
+            "Non-secure Flash",
+            Some("Cortex-M33"),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("cannot program it in the Secure state"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn loader_work_ram_layout_checks_footprint() {
         let loader = Loader {
             name: String::new(),
@@ -2669,5 +3371,18 @@ mod tests {
                 && (layout.code + 4).is_multiple_of(8)
         );
         assert!(Layout::new(&loader, ram, 4096).is_err());
+        let mut pinned = loader;
+        pinned.pinned = Some(crate::flm::PinnedLayout {
+            base: ram.start,
+            stack: ram.start + 4096,
+            stack_size: 1024,
+            buffer: ram.start + 1024,
+            header: [0; 4],
+        });
+        assert!(Layout::new(&pinned, ram, 1024).is_ok());
+        for address in [ram.start - 4, ram.start + 4, ram.start + 3072, u32::MAX] {
+            pinned.pinned.as_mut().unwrap().buffer = address;
+            assert!(Layout::new(&pinned, ram, 1024).is_err());
+        }
     }
 }

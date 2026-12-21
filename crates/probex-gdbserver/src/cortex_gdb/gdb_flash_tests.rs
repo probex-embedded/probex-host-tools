@@ -13,6 +13,7 @@ use probex_cortex::{
     development_boards,
     flm::Loader,
     programmer::{ArmLink, DfpInputs},
+    types::FlashOwnership,
 };
 
 const DHCSR: u32 = 0xe000_edf0;
@@ -37,6 +38,7 @@ fn gd32_main_flash_gdb_map_advertises_both_erase_granularities() {
         let bank = &device.banks[0];
         let loader = catalog.loader(bank).unwrap();
         let settings = Settings {
+            security_state: None,
             debugger: String::new(),
             core: device.core.clone(),
             clock_hz: 1_000_000,
@@ -95,7 +97,7 @@ fn gd32_f20_f4_gdb_map_keeps_each_bank_mode_and_sector_size() {
 
 struct TargetMemory {
     bytes: BTreeMap<u32, u8>,
-    regs: [u32; 21],
+    regs: [u32; 128],
     loader: Option<Loader>,
     cpuid: u32,
     erases: Vec<u32>,
@@ -175,6 +177,7 @@ impl TunnelTransport for Debugger {
                 let length = u32::from(u16::from_le_bytes(req[9..11].try_into().unwrap())) * 4;
                 match address {
                     CPUID => response.extend(mem.cpuid.to_le_bytes()),
+                    DHCSR if mem.cpuid == 0x410fc241 => response.extend(0x30001u32.to_le_bytes()),
                     DHCSR => response.extend((1u32 << 17).to_le_bytes()),
                     0xe000_1028 if length == 4 => {
                         let value = u32::from_le_bytes(mem.data(address, 4).try_into().unwrap());
@@ -190,6 +193,8 @@ impl TunnelTransport for Debugger {
                     if req[13] & 3 == 1 && mem.loader.is_some() {
                         mem.run_flm();
                     }
+                } else if address == 0x4001e508 && mem.cpuid == 0x410fc241 {
+                    mem.erase(u32::from_le_bytes(req[13..17].try_into().unwrap()), 4096);
                 } else if address == TEST_ERASE {
                     mem.erase(u32::from_le_bytes(req[13..17].try_into().unwrap()), 16);
                 } else {
@@ -308,6 +313,7 @@ fn settings(core: &str, ram: Option<Range>, extra_script: &str) -> Settings {
     ]
     .concat();
     Settings {
+        security_state: None,
         debugger: "model".into(),
         core: core.into(),
         clock_hz: 1_000_000,
@@ -414,7 +420,7 @@ fn gdb_load_uses_board_flm_and_restores_work_ram() {
     let ram = bank.ram.unwrap();
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x410c_c601,
         erases: Vec::new(),
@@ -435,7 +441,7 @@ fn gdb_load_uses_board_flm_and_restores_work_ram() {
     transaction(&target, mem.clone(), 0x200, 0x200);
     let mem = mem.lock().unwrap();
     assert_eq!(mem.data(ram.start, ram.size), vec![0x5a; ram.size as usize]);
-    assert_eq!(mem.regs, [0; 21]);
+    assert_eq!(mem.regs, [0; 128]);
 }
 
 #[test]
@@ -453,7 +459,7 @@ fn stm32h7_gdb_load_writes_across_both_h7b3_flash_windows() {
     let base = 0x0810_0000 - sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x411f_c271,
         erases: Vec::new(),
@@ -493,7 +499,7 @@ fn n32g05x_gdb_load_preserves_bytes_across_write_protection_groups() {
     let base = loader.flash.start + 4096 - sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x410c_c200,
         erases: Vec::new(),
@@ -537,7 +543,7 @@ fn nsing_motor_board_gdb_load_preserves_flash_and_work_ram() {
     let base = loader.flash.end() as u32 - 3 * sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x410c_c200,
         erases: Vec::new(),
@@ -578,7 +584,7 @@ fn xhsc_efm_gdb_load_preserves_data_across_the_bank_boundary() {
     let base = 0x0010_0000 - sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x410f_c241,
         erases: Vec::new(),
@@ -620,7 +626,7 @@ fn n32h76x_gdb_load_uses_the_xip_read_phase_and_restores_axi_sram() {
     let base = loader.flash.start + 0x20_000 - sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x411f_c271,
         erases: Vec::new(),
@@ -669,7 +675,7 @@ fn stm32h7rs_gdb_load_preserves_boot_flash_and_dedicated_work_ram() {
     let base = loader.flash.start;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x411f_c271,
         erases: Vec::new(),
@@ -714,7 +720,7 @@ fn stm32h7rs_gdb_load_uses_xspi_and_preserves_the_next_sector() {
     let base = loader.flash.start + (64 << 20) - sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x411f_c271,
         erases: Vec::new(),
@@ -775,7 +781,7 @@ fn rt685_audio_gdb_load_preserves_sectors_at_both_flash_aliases() {
         let base = loader.flash.start + (16 << 20) - sector;
         let mut mem = TargetMemory {
             bytes: BTreeMap::new(),
-            regs: [0; 21],
+            regs: [0; 128],
             loader: Some(loader.clone()),
             cpuid: 0x410f_d213,
             erases: Vec::new(),
@@ -817,7 +823,7 @@ fn stm32wl43_gdb_load_preserves_bytes_and_work_ram_at_the_end_of_flash() {
     let base = loader.flash.end() as u32 - 3 * sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x410f_d210,
         erases: Vec::new(),
@@ -858,7 +864,7 @@ fn stm32_radio_gdb_load_uses_the_wl3r_flash_window() {
     let sector = 2048;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x410c_c601,
         erases: Vec::new(),
@@ -898,7 +904,7 @@ fn stm32f1_gdb_load_preserves_sectors_across_the_xl_bank_boundary() {
     let base = 0x0808_0000 - sector;
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x411f_c231,
         erases: Vec::new(),
@@ -941,7 +947,7 @@ fn renesas_gdb_load_checks_and_preserves_the_upper_bank() {
         let ram = bank.ram.unwrap();
         let mut mem = TargetMemory {
             bytes: BTreeMap::new(),
-            regs: [0; 21],
+            regs: [0; 128],
             loader: Some(loader.clone()),
             cpuid,
             erases: Vec::new(),
@@ -980,7 +986,7 @@ fn renesas_mf4_gdb_load_preserves_partial_blocks_in_the_ra0e3_work_area() {
     let ram = bank.ram.unwrap();
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: Some(loader.clone()),
         cpuid: 0x410f_d201,
         erases: Vec::new(),
@@ -1019,7 +1025,7 @@ fn gd32w515_gdb_load_checks_both_sectors_before_erasing_and_verifies_readback() 
         let base = bank.start;
         let mut mem = TargetMemory {
             bytes: BTreeMap::new(),
-            regs: [0; 21],
+            regs: [0; 128],
             loader: Some(loader.clone()),
             cpuid: 0x410f_d213,
             erases: Vec::new(),
@@ -1079,7 +1085,7 @@ fn mcxe3_gdb_load_prepares_the_exact_work_area_before_flm_backup() {
             config.stack_bytes = probex_cortex::programmer::default_stack(&loader, Some(ram));
             let mut mem = TargetMemory {
                 bytes: BTreeMap::new(),
-                regs: [0; 21],
+                regs: [0; 128],
                 loader: Some(loader.clone()),
                 cpuid: 0x411f_c272,
                 erases: Vec::new(),
@@ -1116,6 +1122,7 @@ fn gdb_load_runs_dfp_programming_sequences_and_readback() {
         }
     "#;
     let flash = DfpFlashRegion {
+        ownership: FlashOwnership::Unknown,
         name: "DFP test geometry".into(),
         region: Range::new(0x1000, 48).unwrap(),
         page_size: 4,
@@ -1132,13 +1139,129 @@ fn gdb_load_runs_dfp_programming_sequences_and_readback() {
     };
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: None,
         cpuid: 0x410f_c240,
         erases: Vec::new(),
         checks: Vec::new(),
     };
     mem.store(0x1000, &[0xa5; 48]);
+    // A vFlashErase can span two DFP regions even if vFlashWrite only
+    // touches the first. Preserve the original single-region case below.
+    let failing = settings(
+        "Cortex-M4",
+        None,
+        &script.replace(
+            "PROBEX_MEM_WriteU32",
+            "if (PROBEX_DFP_HookValue(1) == 0x1010) { return -1; } PROBEX_MEM_WriteU32",
+        ),
+    );
+    let make_region = |start: u32, config: &Settings| {
+        let mut region = flash.clone();
+        region.region = Range::new(start, 16).unwrap();
+        region.blocks[0].start = start;
+        region.blocks[0].count = 1;
+        probex_cortex::programmer::batch::Binding::new(FlashMethod::Sequence(region), config)
+    };
+    let three = [0x1000, 0x1010, 0x1020].map(|start| make_region(start, &failing));
+    let target = Target::from_bindings(failing, None, Some(three.into()), vec![]).unwrap();
+    let memory = Arc::new(Mutex::new(TargetMemory {
+        bytes: mem.bytes.clone(),
+        regs: mem.regs,
+        loader: None,
+        cpuid: mem.cpuid,
+        erases: Vec::new(),
+        checks: Vec::new(),
+    }));
+    let mut session = Session::new(Box::new(Debugger(memory.clone(), None)));
+    session.init().unwrap();
+    let arm = Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None);
+    let mut client = Client::default();
+    for cmd in ["vFlashErase:1000,30", "vFlashDone", "D"] {
+        client
+            .commands
+            .get_mut()
+            .extend(rsp::encode(cmd.as_bytes()));
+    }
+    let mut events = Vec::new();
+    target
+        .serve_arm(arm, &mut client, |_| {}, |event| events.push(event))
+        .unwrap();
+    let Some(FlashEvent::Finished(Err(reason))) = events.last() else {
+        panic!("A failed second bank must report failure")
+    };
+    assert!(reason.contains("region 2/3 at 0x00001010"), "{reason}");
+    {
+        let memory = memory.lock().unwrap();
+        assert_eq!(memory.erases, [0x1000]);
+        assert_eq!(memory.data(0x1010, 32), [0xa5; 32]);
+    }
+    let config = settings("Cortex-M4", None, script);
+    let regions = [0x1000, 0x1010].map(|start| make_region(start, &config));
+    let multi = Target::from_bindings(config, None, Some(regions.into()), vec![]).unwrap();
+    let profile = multi.flash.as_ref().unwrap();
+    let mut staged = super::flash::Transaction::default();
+    staged
+        .erase(profile, Range::new(0x1010, 16).unwrap())
+        .unwrap();
+    staged.write(profile, b"101f:").unwrap();
+    staged.write(profile, b"100f:ab").unwrap();
+    assert!(staged.validate_coverage().is_err());
+    staged
+        .erase(profile, Range::new(0x1000, 16).unwrap())
+        .unwrap();
+    staged.validate_coverage().unwrap();
+    let second = TargetMemory {
+        bytes: mem.bytes.clone(),
+        regs: mem.regs,
+        loader: None,
+        cpuid: mem.cpuid,
+        erases: Vec::new(),
+        checks: Vec::new(),
+    };
+    for bad in [
+        "vFlashWrite",
+        "vFlashErase",
+        "vFlashDone:extra",
+        "vFlashWrite:1010",
+    ] {
+        let memory = Arc::new(Mutex::new(TargetMemory {
+            bytes: mem.bytes.clone(),
+            regs: mem.regs,
+            loader: None,
+            cpuid: mem.cpuid,
+            erases: Vec::new(),
+            checks: Vec::new(),
+        }));
+        let mut client = Client::default();
+        for cmd in [
+            "vFlashErase:1000,20",
+            "vFlashWrite:1000:code",
+            bad,
+            "vFlashWrite:1010:rest",
+            "vFlashDone",
+            "D",
+        ] {
+            client
+                .commands
+                .get_mut()
+                .extend(rsp::encode(cmd.as_bytes()));
+        }
+        let mut session = Session::new(Box::new(Debugger(memory.clone(), None)));
+        session.init().unwrap();
+        let arm = Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None);
+        let mut events = Vec::new();
+        multi
+            .serve_arm(arm, &mut client, |_| {}, |event| events.push(event))
+            .unwrap();
+        assert!(
+            events.is_empty(),
+            "partial transaction accepted after {bad}"
+        );
+        assert!(memory.lock().unwrap().erases.is_empty());
+        assert!(client.replies.windows(3).any(|p| p == b"E01"));
+    }
+    transaction(&multi, Arc::new(Mutex::new(second)), 0x1000, 16);
     let target = Target::new(
         settings("Cortex-M4", None, script),
         None,
@@ -1192,7 +1315,7 @@ fn immediate_breakpoint_is_reported_before_another_socket_read() {
     for command in [b"c".as_slice(), b"vCont;c:1"] {
         let mem = TargetMemory {
             bytes: BTreeMap::new(),
-            regs: [0; 21],
+            regs: [0; 128],
             loader: None,
             cpuid: 0x410c_c601,
             erases: vec![],
@@ -1230,7 +1353,7 @@ fn rsp_point_types_preserve_watch_ranges_and_normalize_thumb() {
 #[test]
 fn rsp_native_points_are_removed_by_token_on_clear_and_disconnect() {
     let target = Target::new(settings("Cortex-M0+", None, ""), None, None, vec![]).unwrap();
-    let regs = [0; 21];
+    let regs = [0; 128];
     let log = PointLog::default();
     let mem = Arc::new(Mutex::new(TargetMemory {
         bytes: BTreeMap::new(),
@@ -1284,7 +1407,7 @@ fn rsp_native_reset_unavailable_and_stale_tokens() {
         vec![],
     )
     .unwrap();
-    let regs = [0; 21];
+    let regs = [0; 128];
     let log = PointLog::default();
     let mem = Arc::new(Mutex::new(TargetMemory {
         bytes: BTreeMap::new(),
@@ -1327,7 +1450,7 @@ fn old_firmware_uses_direct_fpb_and_declines_watchpoints() {
     let target = Target::new(settings("Cortex-M0+", None, ""), None, None, vec![]).unwrap();
     let mut mem = TargetMemory {
         bytes: BTreeMap::new(),
-        regs: [0; 21],
+        regs: [0; 128],
         loader: None,
         cpuid: 0x410c_c601,
         erases: vec![],
@@ -1371,7 +1494,7 @@ fn rsp_reports_owned_dwt_hits_and_replays_the_cached_stop() {
     ] {
         let mut mem = TargetMemory {
             bytes: BTreeMap::new(),
-            regs: [0; 21],
+            regs: [0; 128],
             loader: None,
             cpuid: 0x410f_c240,
             erases: vec![],
@@ -1439,4 +1562,131 @@ fn ambiguous_dwt_hits_consume_all_matches_without_guessing() {
         None
     );
     assert_eq!(matched, [0xe000_1038, 0xe000_1058]);
+}
+
+#[test]
+fn gdb_transaction_erases_across_two_banks_and_restores_work_ram() {
+    use probex_cortex::programmer::batch::Binding;
+    let catalog = Catalog::bundled();
+    let board = development_boards::supported()
+        .iter()
+        .find(|b| b.name == "FRDM-KE04Z")
+        .unwrap();
+    let device = catalog.devices.iter().find(|d| board.matches(d)).unwrap();
+    let bank = &device.banks[board.preferred_bank(device).unwrap()];
+    let loader = catalog.loader(bank).unwrap();
+    let ram = bank.ram.unwrap();
+    let mut config = settings(&device.core, Some(ram), "");
+    config.stack_bytes = probex_cortex::programmer::default_stack(&loader, config.ram);
+    let bindings = [0x200, 0x400].map(|start| {
+        let mut part = bank.clone();
+        part.start = start;
+        part.size = Some(0x200);
+        Binding::new(FlashMethod::Flm(loader.clone(), part), &config)
+    });
+    let mut mem = TargetMemory {
+        bytes: BTreeMap::new(),
+        regs: [0; 128],
+        loader: Some(loader),
+        cpuid: 0x410c_c601,
+        erases: Vec::new(),
+        checks: Vec::new(),
+    };
+    mem.store(0, &[0xa5; 0x800]);
+    mem.store(ram.start, &vec![0x5a; ram.size as usize]);
+    let mem = Arc::new(Mutex::new(mem));
+    let target = Target::from_bindings(config, None, Some(bindings.into()), vec![]).unwrap();
+    transaction(&target, mem.clone(), 0x200, 0x200);
+    let mem = mem.lock().unwrap();
+    assert_eq!(mem.data(ram.start, ram.size), vec![0x5a; ram.size as usize]);
+    assert_eq!(mem.regs, [0; 128]);
+}
+
+#[test]
+fn rsp_flash_points_share_one_erase_and_restore_on_stop() {
+    use probex_cortex::cortex_flash::{PAGE, READY};
+    let catalog = Catalog::bundled_shared();
+    let device = catalog
+        .devices
+        .iter()
+        .find(|d| d.name == "nRF52840_xxAA")
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("probex-nvmc-{}.json", std::process::id()));
+    use crate::cortex_gdb::ProfileGdbExt;
+    let profile = probex_cortex::profile::Profile::load(&device.name, None, None, None).unwrap();
+    let target = profile
+        .gdb_target(settings("Cortex-M4", None, ""), true, Some(0))
+        .unwrap()
+        .with_flash_breakpoints(device, path.clone(), Some(0))
+        .unwrap();
+    let mut memory = TargetMemory {
+        bytes: BTreeMap::new(),
+        regs: [0; 128],
+        loader: None,
+        cpuid: 0x410fc241,
+        erases: vec![],
+        checks: vec![],
+    };
+    for (a, v) in [
+        (READY, 1u32),
+        (0x10000100, 0x52840),
+        (0x10000010, PAGE),
+        (0x10000014, 256),
+        (0x10000060, 1),
+        (0x10000064, 2),
+    ] {
+        memory.store(a, &v.to_le_bytes());
+    }
+    let mut page = vec![255; PAGE as usize];
+    page[..6].fill(1);
+    memory.store(PAGE, &page);
+    let mem = Arc::new(Mutex::new(memory));
+    let mut session = Session::new(Box::new(Debugger(mem.clone(), None)));
+    session.init().unwrap();
+    let arm = Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None);
+    let mut client = Client::default();
+    for cmd in ["Z0,1001,2", "Z0,1002,2", "Z0,1004,2", "z0,1004,2", "c"] {
+        client
+            .commands
+            .get_mut()
+            .extend(rsp::encode(cmd.as_bytes()));
+    }
+    target
+        .serve_arm(
+            arm,
+            &mut client,
+            |event| {
+                if let Progress::Message(msg) = event {
+                    eprintln!("{msg}")
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+    let mem = mem.lock().unwrap();
+    assert_eq!(mem.erases, [PAGE, PAGE]);
+    assert_eq!(mem.data(PAGE, PAGE), page);
+    assert!(!path.exists());
+    assert!(client.replies.ends_with(&rsp::encode(b"S05")));
+}
+
+#[test]
+fn flash_points_require_a_matching_bank_and_unused_backup_path() {
+    let catalog = Catalog::bundled_shared();
+    let device = catalog
+        .devices
+        .iter()
+        .find(|d| d.name == "STM32F401CCUx")
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("probex-flm-{}.json", std::process::id()));
+    let options = points::Options::new(device, 0, path.clone(), Some(0x08000000)).unwrap();
+    assert!(options.contains(0x08004000));
+    assert!(!options.contains(0x20000000));
+    assert!(points::Options::new(device, 1, path.clone(), None).is_err());
+    assert!(points::Options::new(device, 0, path.clone(), Some(0)).is_err());
+    let pending = path.with_extension("pending");
+    std::fs::File::create_new(&pending).unwrap();
+    let result = points::Options::new(device, 0, path, None);
+    std::fs::remove_file(pending).unwrap();
+    assert!(result.is_err());
 }

@@ -16,6 +16,8 @@ use probex_cortex::{
 };
 #[path = "gdb_flash.rs"]
 mod flash;
+#[path = "points.rs"]
+mod points;
 
 const XPSR: u8 = 25;
 const PACKET: usize = 0x1000;
@@ -34,6 +36,7 @@ impl DebugStream for TcpStream {
 }
 
 pub struct Target {
+    software: Option<points::Options>,
     settings: Settings,
     memory_ap: Option<u8>,
     flash: Option<flash::Profile>,
@@ -53,8 +56,22 @@ impl Target {
         method: Option<FlashMethod>,
         protected: Vec<Range>,
     ) -> Result<Self, String> {
-        let flash = method
-            .map(|method| flash::Profile::new(method, &settings))
+        let bindings = method.map(|method| {
+            vec![probex_cortex::programmer::batch::Binding::new(
+                method, &settings,
+            )]
+        });
+        Self::from_bindings(settings, memory_ap, bindings, protected)
+    }
+
+    pub(super) fn from_bindings(
+        settings: Settings,
+        memory_ap: Option<u8>,
+        bindings: Option<Vec<probex_cortex::programmer::batch::Binding>>,
+        protected: Vec<Range>,
+    ) -> Result<Self, String> {
+        let flash = bindings
+            .map(|bindings| flash::Profile::from_bindings(bindings, &settings))
             .transpose()?;
         let memory_map = match &flash {
             Some(profile) => Some(profile.memory_map(&protected)),
@@ -62,12 +79,27 @@ impl Target {
             None => None,
         };
         Ok(Self {
+            software: None,
             settings,
             memory_ap,
             flash,
             protected,
             memory_map,
         })
+    }
+
+    /// Enable deferred Z0 patching only for a bundled, matching Flash bank.
+    pub fn with_flash_breakpoints(
+        mut self,
+        device: &probex_cortex::catalog::Device,
+        path: std::path::PathBuf,
+        bank: Option<u32>,
+    ) -> Result<Self, String> {
+        let flash = self.flash.as_ref().ok_or("Flash programming is disabled")?;
+        let options = points::Options::new(device, self.settings.ap, path, bank)?;
+        flash.check_span(options.bank()?, true)?;
+        self.software = Some(options);
+        Ok(self)
     }
 
     pub fn serve(
@@ -134,10 +166,12 @@ impl Target {
                 staged: flash::Transaction::default(),
                 breakpoints: BTreeMap::new(),
                 fpb_owned: false,
+                software: Default::default(),
+                hit: None,
             };
             let session = remote.run(stream);
             let cleanup = remote.clear_breakpoints();
-            session.and(cleanup)
+            cleanup.and(session)
         })();
         arm.disconnect(script, &mut globals, &mut report, result)?;
         Ok(Ended::PeerClosed)
@@ -168,6 +202,8 @@ struct Remote<'a> {
     staged: flash::Transaction,
     breakpoints: BTreeMap<(u8, u32, u16), Point>,
     fpb_owned: bool,
+    software: points::Session,
+    hit: Option<u32>,
 }
 
 impl Remote<'_> {
@@ -226,6 +262,7 @@ impl Remote<'_> {
                     rsp::Decoded::Interrupt => {
                         self.staged = flash::Transaction::default();
                         self.arm.halt()?;
+                        self.restore_flash()?;
                         running = false;
                         last_stop = "S02".into();
                         last_stop.to_owned()
@@ -237,7 +274,15 @@ impl Remote<'_> {
                         }
                         // vFlashWrite may contain bytes outside UTF-8.
                         let command = std::str::from_utf8(&packet).unwrap_or_default();
-                        if packet.starts_with(b"vFlash") {
+                        if self.software.active()
+                            && command != "k"
+                            && !command.starts_with("vKill")
+                            && command != "D"
+                            && !command.starts_with("D;")
+                            && command != "?"
+                        {
+                            "E01".into()
+                        } else if packet.starts_with(b"vFlash") {
                             if packet == b"vFlashDone" && !running && !self.staged.is_empty() {
                                 last_stop = "S05".into();
                             }
@@ -245,6 +290,9 @@ impl Remote<'_> {
                                 Ok(reply) => reply,
                                 Err(error) => {
                                     self.staged = flash::Transaction::default();
+                                    // Reject subsequent fragments of the same load, including
+                                    // its Done, instead of committing either side of a bad packet.
+                                    self.staged.rejected = packet != b"vFlashDone";
                                     (self.report)(Progress::Message(error));
                                     "E01".into()
                                 }
@@ -253,17 +301,20 @@ impl Remote<'_> {
                             no_ack = true;
                             "OK".into()
                         } else if command == "k" || command.starts_with("vKill") {
+                            self.restore_flash()?;
                             if command != "k" {
                                 stream.write_all(&rsp::encode(b"OK")).map_err(show)?;
                             }
                             return Ok(());
                         } else if command == "D" || command.starts_with("D;") {
+                            self.restore_flash()?;
                             stream.write_all(&rsp::encode(b"OK")).map_err(show)?;
                             return Ok(());
                         } else if command == "?" {
                             last_stop.to_owned()
                         } else {
                             match self.command(command) {
+                                Err(error) if self.software.active() => return Err(error),
                                 Ok(Some(reply)) => {
                                     if command.starts_with("qRcmd,") && reply == "OK" {
                                         last_stop = "S05".into();
@@ -297,6 +348,13 @@ impl Remote<'_> {
                 polled = Some(Instant::now());
                 if let Some(dfsr) = cause {
                     running = false;
+                    if self.software.active() {
+                        if dfsr & 2 != 0 {
+                            let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
+                            self.hit = self.software.points.contains(&pc).then_some(pc);
+                        }
+                        self.restore_flash()?;
+                    }
                     last_stop = self.stop_reply(dfsr);
                     last_reply = rsp::encode(last_stop.as_bytes());
                     stream.write_all(&last_reply).map_err(show)?;
@@ -308,6 +366,47 @@ impl Remote<'_> {
         }
     }
 
+    fn restore_flash(&mut self) -> Result<(), String> {
+        if self.software.active() {
+            if self.software.uncertain {
+                return Err("Flash state uncertain, retain the backup for inspection".into());
+            }
+            if !self.arm.halted()? {
+                self.arm.halt()?;
+            }
+            self.software.update(
+                self.target
+                    .software
+                    .as_ref()
+                    .ok_or("Missing Flash options")?,
+                self.arm,
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn continue_target(&mut self) -> Result<Option<String>, String> {
+        if let Some(options) = &self.target.software {
+            if let Some(pc) = self.hit.take() {
+                if self.software.points.contains(&pc)
+                    && self.arm.regs(&[Reg::Read(15)])?[0] & !1 == pc
+                {
+                    let cause = self.arm.step_with_dfsr()?;
+                    if cause & !1 != 0 {
+                        return Ok(Some(self.stop_reply(cause)));
+                    }
+                }
+            }
+            self.software.update(options, self.arm, false)?;
+        }
+        if let Err(error) = self.arm.resume() {
+            self.restore_flash()?;
+            return Err(error);
+        }
+        Ok(None)
+    }
+
     fn stop_reply(&mut self, dfsr: u32) -> String {
         watch_stop(&self.breakpoints, dfsr, |address| {
             self.arm.word(address).ok()
@@ -316,11 +415,14 @@ impl Remote<'_> {
     }
 
     fn flash_command(&mut self, packet: &[u8], running: bool) -> Result<String, String> {
+        if self.staged.rejected {
+            return Err("An earlier Flash packet was rejected".into());
+        }
         if !packet.starts_with(b"vFlashErase:")
             && !packet.starts_with(b"vFlashWrite:")
             && packet != b"vFlashDone"
         {
-            return Ok(String::new());
+            return Err("Malformed vFlash packet".into());
         }
         let profile = self
             .target
@@ -336,7 +438,8 @@ impl Remote<'_> {
         } else if let Some(data) = packet.strip_prefix(b"vFlashWrite:") {
             self.staged.write(profile, data)?;
         } else {
-            let transaction = std::mem::take(&mut self.staged);
+            let mut transaction = std::mem::take(&mut self.staged);
+            transaction.validate_coverage()?;
             if transaction.is_empty() {
                 return Err("GDB has no pending Flash operation".into());
             }
@@ -402,10 +505,10 @@ impl Remote<'_> {
                     .flat_map(u32::to_le_bytes),
             ),
             "vCont;c" | "vCont;c:1" => {
-                self.arm.resume()?;
-                return Ok(None);
+                return self.continue_target();
             }
             "vCont;s" | "vCont;s:1" => {
+                self.hit = None;
                 let dfsr = self.arm.step_with_dfsr()?;
                 self.stop_reply(dfsr)
             }
@@ -415,9 +518,9 @@ impl Remote<'_> {
                     self.arm.regs(&[Reg::Write(15, hex(addr)? & !1)])?;
                 }
                 if command.starts_with('c') {
-                    self.arm.resume()?;
-                    return Ok(None);
+                    return self.continue_target();
                 }
+                self.hit = None;
                 let dfsr = self.arm.step_with_dfsr()?;
                 self.stop_reply(dfsr)
             }
@@ -490,7 +593,20 @@ impl Remote<'_> {
             _ if matches!(command.as_bytes(), [b'Z' | b'z', b'0'..=b'4', b',', ..]) => {
                 let (address, size) = pair(&command[3..])?;
                 let (kind, address, size) = point_spec(command.as_bytes()[1], address, size)?;
-                if self.breakpoint(kind, address, size, command.starts_with('Z'))? {
+                if command.as_bytes()[1] == b'0'
+                    && self
+                        .target
+                        .software
+                        .as_ref()
+                        .is_some_and(|o| o.contains(address))
+                {
+                    if command.starts_with('Z') {
+                        self.software.points.insert(address);
+                    } else {
+                        self.software.points.remove(&address);
+                    }
+                    "OK".into()
+                } else if self.breakpoint(kind, address, size, command.starts_with('Z'))? {
                     "OK".into()
                 } else {
                     String::new()
@@ -502,6 +618,7 @@ impl Remote<'_> {
                         .hook(self.script, "ResetTarget", self.globals, self.report)?;
                     // The old native tokens and legacy comparator contents belong to the pre-reset core.
                     self.breakpoints.clear();
+                    self.hit = None;
                     self.fpb_owned = false;
                 } else {
                     return Err("The target profile has no ResetTarget script".into());
@@ -600,6 +717,9 @@ impl Remote<'_> {
     }
 
     fn clear_breakpoints(&mut self) -> Result<(), String> {
+        self.restore_flash()?;
+        self.software.points.clear();
+        self.hit = None;
         let mut first_error = None;
         for (key, point) in std::mem::take(&mut self.breakpoints) {
             if let Err(error) = self.remove_point(point) {

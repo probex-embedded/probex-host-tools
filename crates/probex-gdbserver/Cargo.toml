@@ -11,12 +11,14 @@ publish.workspace = true
 default = ["gui"]
 gui = ["probex-device-picker/gui"]
 cortex-m = [
+    "dep:sha2",
     "dep:probex-cortex",
     "probex-cortex/bundled-catalog",
     "dep:probex-core",
 ]
 
 [dependencies]
+sha2 = { version = "0.10", optional = true }
 probex-core = { path = "../probex-core", optional = true }
 probex-cortex = { path = "../probex-cortex", optional = true }
 probex-device-picker = { path = "../probex-device-picker", default-features = false }

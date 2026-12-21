@@ -246,13 +246,23 @@ impl ScriptHost<'_, '_> {
         }
         let (answer, response) = mpsc::channel();
         let started = Instant::now();
-        let wait = Duration::from_secs(120);
+        let wait = self
+            .arm
+            .dfp_files
+            .inputs
+            .query_timeout
+            .unwrap_or(Duration::from_secs(120));
         (self.report)(Progress::Query(DfpQuery {
             kind,
             message: message.to_owned(),
             answer,
             deadline: started + wait,
         }));
+        // The browser host suspends the reporting call until the user answers.
+        // std's blocking channel waits are unavailable on wasm32-unknown-unknown.
+        #[cfg(target_arch = "wasm32")]
+        let result = response.try_recv();
+        #[cfg(not(target_arch = "wasm32"))]
         let result = response.recv_timeout(wait);
         let elapsed = started.elapsed();
         self.interaction_time += elapsed;

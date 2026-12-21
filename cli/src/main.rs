@@ -84,7 +84,7 @@ struct Cli {
 
     #[cfg(feature = "cortex-m")]
     /// Instruction-register bits of downstream TAPs put in BYPASS for Arm JTAG.
-    /// Defaults to 5 for STM32F1 profiles and 0 otherwise.
+    /// Defaults to the catalog value (5 for STM32F1) or 0.
     #[arg(long, global = true)]
     bypass_ir_bits: Option<u8>,
 
@@ -372,12 +372,12 @@ enum Command {
     ///
     /// Selects XPI or WCH code flash by device or board. Specify --base for WCH.
     Flash {
-        /// Raw binary image. Cortex-M also accepts ELF and Intel HEX.
+        /// Raw binary image. HPM XPI and Cortex-M also accept ELF and Intel HEX.
         image: PathBuf,
         /// Hexadecimal image start address. Defaults to 0x80000000.
         #[arg(long)]
         base: Option<String>,
-        /// Program without reading back.
+        /// Program without reading back (single contiguous image only).
         #[arg(long)]
         no_verify: bool,
         /// Target board profile for SDK XPI settings when --device is omitted.

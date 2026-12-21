@@ -13,6 +13,7 @@ struct CortexConfig {
     choice: Option<GdbFlashChoice>,
     choices: Vec<GdbFlashChoice>,
     flash_enabled: bool,
+    journal: String,
 }
 
 impl CortexConfig {
@@ -125,6 +126,7 @@ impl CortexConfig {
         let algorithm_catalog =
             matches!(method, Some(CortexProgram::Sequence(_))).then_some((catalog, self.board));
         let settings = programmer::Settings {
+            security_state: None,
             debugger: probe.to_owned(),
             clock_hz,
             link: self.form.link(),
@@ -140,7 +142,16 @@ impl CortexConfig {
             stack_bytes,
             dfp_inputs: self.form.dfp_inputs(device, algorithm_catalog)?,
         };
-        probex_gdbserver::cortex_gdb::Target::new(settings, memory_ap, method, protected)
+        let target =
+            probex_gdbserver::cortex_gdb::Target::new(settings, memory_ap, method, protected)?;
+        if self.flash_enabled && !self.journal.is_empty() {
+            let base = match choice {
+                Some(GdbFlashChoice::Flm(index)) => device.banks[index].start,
+                _ => return Err("Select a bundled FLM bank for Flash breakpoints".into()),
+            };
+            return target.with_flash_breakpoints(device, self.journal.clone().into(), Some(base));
+        }
+        Ok(target)
     }
 }
 
@@ -176,6 +187,7 @@ impl App {
                     choice: self.gdb_flash_choice,
                     choices: self.gdb_flash_choices(link),
                     flash_enabled: self.gdb_flash,
+                    journal: self.gdb_flash_journal.trim().to_owned(),
                 })
             }
             _ => None,

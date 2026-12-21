@@ -130,6 +130,7 @@ fn switching_from_sequence_back_to_flm_reloads_the_bank_and_invalidates_erase() 
         })
         .unwrap();
     catalog.devices[device].dfp_flash = vec![probex_cortex::catalog::DfpFlashRegion {
+        ownership: Default::default(),
         name: "Test sequence".into(),
         region: Range::new(0x1000, 4096).unwrap(),
         page_size: 256,

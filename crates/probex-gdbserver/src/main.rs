@@ -155,7 +155,7 @@ struct Args {
 
     #[cfg(feature = "cortex-m")]
     /// IR bits of the additional TAP in BYPASS for Arm JTAG (0 for a single TAP).
-    /// Defaults to 5 for STM32F1 profiles and 0 otherwise.
+    /// Defaults to the catalog value (5 for STM32F1) or 0.
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=28))]
     bypass_ir_bits: Option<u8>,
 
@@ -178,6 +178,11 @@ struct Args {
     /// Select a Cortex-M Flash bank by start address, in hex with 0x.
     #[arg(long, conflicts_with = "no_flash")]
     flash_base: Option<String>,
+
+    #[cfg(feature = "cortex-m")]
+    /// Enable Cortex-M Flash Z0 breakpoints with a new .json recovery journal.
+    #[arg(long, conflicts_with_all = ["no_flash", "dfp"])]
+    flash_breakpoints: Option<std::path::PathBuf>,
 
     /// Disable built-in GDB Flash programming for this session.
     #[arg(long)]
@@ -486,6 +491,10 @@ fn run(mut args: Args) -> Result<(), String> {
     if let Some(link) = args.cortex_link()? {
         return run_cortex(args, link);
     }
+    #[cfg(feature = "cortex-m")]
+    if args.flash_breakpoints.is_some() {
+        return Err("Flash journal requires a Cortex-M transport".into());
+    }
     let boards = Boards::bundled();
     if args.list_devices {
         return list_devices(&boards, &mut io::stdout().lock()).map_err(|error| error.to_string());
@@ -597,7 +606,10 @@ fn run_cortex(args: Args, link: probex_cortex::programmer::ArmLink) -> Result<()
     let enable_flash = !args.no_flash
         && (!device.banks.is_empty() || !device.dfp_flash.is_empty() || flash_base.is_some());
     let ap = settings.ap;
-    let target = profile.gdb_target(settings, enable_flash, flash_base)?;
+    let mut target = profile.gdb_target(settings, enable_flash, flash_base)?;
+    if let Some(path) = args.flash_breakpoints.clone() {
+        target = target.with_flash_breakpoints(device, path, flash_base)?;
+    }
     let runtime = args.runtime()?;
     let server = Server::bind(Config {
         bind: args.bind,

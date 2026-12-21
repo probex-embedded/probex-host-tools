@@ -153,6 +153,7 @@ impl App {
             code_flash_transport: TransportType::WchSdi,
             code_flash_clock: 0,
             gdb_flash: true,
+            gdb_flash_journal: String::new(),
             gdb_flash_choice: None,
             gdb_events: vec![],
             gdb_script: String::new(),

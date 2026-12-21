@@ -83,3 +83,7 @@ The breakpoint paths come from ProbeX Insight `a8f4ba1`. Reproduce the bank inve
 PROBEX_PATCH_AUDIT="$PWD/banks.tsv" cargo test --locked -p probex-cortex --all-features audit_debug_loaders
 cmp banks.tsv docs/cortex-debug-flash.tsv
 ```
+
+## Unexpected server exit
+
+If the server terminates while a Flash breakpoint is installed, the patched instruction can remain on the board. Keep the target halted and preserve the recovery record and original firmware. Verify the board identity and affected sectors before using a board-specific recovery procedure. HPM XPI recovery blocks execution when a transaction remains pending. Automatic restoration is disabled because global reset cannot guarantee that every hart stays halted. Verify the restored sectors before resuming. See the [dual-board test report](hil-hpm5100-stm32f103-20261221.md).

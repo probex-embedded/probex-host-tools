@@ -388,10 +388,47 @@ pub fn desktop_preference_path() -> Option<PathBuf> {
     preference_path("desktop.json")
 }
 
-pub fn add_cjk_font(ctx: &egui::Context) -> bool {
-    let custom = std::env::var_os("PROBEX_CJK_FONT").map(PathBuf::from);
+#[cfg(target_os = "macos")]
+fn macos_cjk_font() -> Option<(Vec<u8>, u32)> {
+    // Core Text also resolves fonts installed under versioned MobileAsset paths.
+    ["PingFangSC-Regular", "HiraginoSansGB-W3", "STHeitiSC-Light"]
+        .into_iter()
+        .find_map(|name| {
+            let font = core_text::font::new_from_name(name, 14.0).ok()?;
+            let path = font.copy_descriptor().font_path()?;
+            let bytes = std::fs::read(path).ok()?;
+            // A TTC can contain multiple regions and weights in any order.
+            let count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
+            let index = (0..count).find(|&index| {
+                let Ok(face) = ttf_parser::Face::parse(&bytes, index) else {
+                    return false;
+                };
+                face.names().into_iter().any(|record| {
+                    record.name_id == ttf_parser::name_id::POST_SCRIPT_NAME
+                        && record.to_string().as_deref() == Some(name)
+                }) && "简体中文".chars().all(|ch| face.glyph_index(ch).is_some())
+            })?;
+            Some((bytes, index))
+        })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn resolves_chinese_system_font_without_fixed_path() {
+    assert!(macos_cjk_font().is_some());
+}
+
+fn load_cjk_font() -> Option<(Vec<u8>, u32)> {
+    if let Some(bytes) =
+        std::env::var_os("PROBEX_CJK_FONT").and_then(|path| std::fs::read(path).ok())
+    {
+        return Some((bytes, 0));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(font) = macos_cjk_font() {
+        return Some(font);
+    }
     let candidates = [
-        (custom.unwrap_or_default(), 0),
         (
             PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
             2,
@@ -408,30 +445,34 @@ pub fn add_cjk_font(ctx: &egui::Context) -> bool {
             0,
         ),
     ];
-    for (path, index) in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            let mut definitions = FontDefinitions::default();
-            let mut font = FontData::from_owned(bytes);
-            font.index = index;
-            definitions
-                .font_data
-                .insert("system-cjk".to_owned(), Arc::new(font));
-            // Use a single face for Latin and Han text so they share a baseline.
-            definitions
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .insert(0, "system-cjk".to_owned());
-            definitions
-                .families
-                .entry(FontFamily::Monospace)
-                .or_default()
-                .push("system-cjk".to_owned());
-            ctx.set_fonts(definitions);
-            return true;
-        }
-    }
-    false
+    candidates
+        .into_iter()
+        .find_map(|(path, index)| std::fs::read(path).ok().map(|bytes| (bytes, index)))
+}
+
+pub fn add_cjk_font(ctx: &egui::Context) -> bool {
+    let Some((bytes, index)) = load_cjk_font() else {
+        return false;
+    };
+    let mut definitions = FontDefinitions::default();
+    let mut font = FontData::from_owned(bytes);
+    font.index = index;
+    definitions
+        .font_data
+        .insert("system-cjk".to_owned(), Arc::new(font));
+    // Use a single face for Latin and Han text so they share a baseline.
+    definitions
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "system-cjk".to_owned());
+    definitions
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .push("system-cjk".to_owned());
+    ctx.set_fonts(definitions);
+    true
 }
 
 #[derive(Clone, Default, Deserialize)]

@@ -233,10 +233,17 @@ impl LiveRuntime {
     pub(crate) fn probe_for(
         &self,
         selector: &str,
-    ) -> Result<(probex_transport_native::ResolvedProbe, probex_transport_native::UsbTransport), SessionError> {
+    ) -> Result<
+        (
+            probex_transport_native::ResolvedProbe,
+            probex_transport_native::UsbTransport,
+        ),
+        SessionError,
+    > {
         if let Some(proxy) = probex_transport_native::resolve_proxy_probe(selector) {
-            let transport = probex_transport_native::UsbTransport::open_resolved(&proxy, USB_TIMEOUT)
-                .map_err(SessionError::from)?;
+            let transport =
+                probex_transport_native::UsbTransport::open_resolved(&proxy, USB_TIMEOUT)
+                    .map_err(SessionError::from)?;
             return Ok((proxy, transport));
         }
         let found = probex_transport_native::resolve_all()?;
@@ -261,14 +268,16 @@ impl LiveRuntime {
             match probex_transport_native::UsbTransport::open_resolved(&probe, USB_TIMEOUT) {
                 Ok(transport) => (probe, transport),
                 Err(_) => {
-                    let transport = probex_transport_native::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
-                        .map_err(SessionError::from)?;
+                    let transport =
+                        probex_transport_native::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
+                            .map_err(SessionError::from)?;
                     (chosen, transport)
                 }
             }
         } else {
-            let transport = probex_transport_native::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
-                .map_err(SessionError::from)?;
+            let transport =
+                probex_transport_native::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
+                    .map_err(SessionError::from)?;
             (chosen, transport)
         };
         let live: HashSet<_> = keys.into_iter().collect();

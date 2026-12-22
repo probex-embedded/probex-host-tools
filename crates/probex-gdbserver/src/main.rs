@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(config.clock_hz, 1_000_000);
 
         let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../probex-script/board/scripts/targets/hpm6p00evk.hpscript");
+            .join("../../third_party/probex-backend/crates/probex-script/board/scripts/targets/hpm6p00evk.hpscript");
         let script = Script::load(&bundled).unwrap();
         assert_eq!(
             configured_device(&boards, None, Some(&script)).unwrap(),

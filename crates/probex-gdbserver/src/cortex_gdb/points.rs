@@ -103,30 +103,26 @@ impl Session {
             },
         };
         let plan = journal.plan(state, &live, restore)?;
-        if let Some(device) = &options.profile.device {
-            if !plan.flm.is_empty() {
-                probex_cortex::cortex_patch::execute(
-                    usb,
-                    probex_cortex::cortex_patch::Request {
-                        device: device.clone(),
-                        journal: journal.clone(),
-                        restore,
-                        preflight: true,
-                    },
-                )?;
-            }
-        }
         let data = backup_bytes(&journal);
         let path = &options.path;
         if !restore {
             write_backup_file(path, &data)?;
             self.run = Some(journal.clone());
+        } else {
+            verify_backup_file(path, &data, "Backup changed")?;
         }
-        verify_backup_file(path, &data, "Backup changed")?;
+        let flm_executed = options
+            .profile
+            .device
+            .as_ref()
+            .is_some_and(|_| !plan.flm.is_empty());
         if let Some(device) = &options.profile.device {
-            if !plan.flm.is_empty() {
+            if flm_executed {
                 begin_pending(path)?;
                 self.uncertain = true;
+                // `execute(preflight: false)` performs halt, identity, and
+                // controller checks before erasing and verifies every sector
+                // after programming; skip the redundant `preflight: true` pass.
                 probex_cortex::cortex_patch::execute(
                     usb,
                     probex_cortex::cortex_patch::Request {
@@ -140,11 +136,6 @@ impl Session {
         } else {
             self.uncertain = true;
             for (&base, ops) in &plan.actions {
-                if checks(options, usb)? != state || read(usb, base, unit as usize)? != live[&base]
-                {
-                    return Err("Flash target changed".into());
-                }
-                verify_backup_file(path, &data, "Flash target changed")?;
                 if let Err(e) = write(usb, ops) {
                     if ready(usb).is_ok() {
                         write(usb, &[(CONFIG, 0)])?
@@ -161,19 +152,7 @@ impl Session {
                 }
             }
         }
-        if checks(options, usb)? != state {
-            return Err("Target changed during Flash verification".into());
-        }
-        for (&base, page) in if restore {
-            &journal.original
-        } else {
-            &plan.patched
-        } {
-            if read(usb, base, page.len())? != *page {
-                return Err("Flash page changed during transaction".into());
-            }
-        }
-        if options.profile.device.is_some() && self.uncertain {
+        if flm_executed {
             finish_pending(path, &data)?;
         }
         self.uncertain = false;

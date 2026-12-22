@@ -73,7 +73,7 @@ if ! matches_file 'probex-symbols' crates/probex-mcp/Cargo.toml; then
   fail "probex-mcp must depend on probex-symbols"
 fi
 
-if matches_file 'probex-(core|runtime)|nusb' crates/probex-symbols/Cargo.toml; then
+if matches_file 'probex-(core|runtime)|nusb' third_party/probex-backend/crates/probex-symbols/Cargo.toml; then
   fail "probex-symbols must stay free of USB/runtime dependencies"
 fi
 
@@ -85,7 +85,7 @@ if scan_rust 'UsbTransport::open(_resolved)?' crates/probex-devices/src; then
   fail "probex-devices must obtain sessions through probex-runtime"
 fi
 
-if matches_file 'probex-runtime|probex-script' crates/probex-targets/Cargo.toml; then
+if matches_file 'probex-runtime|probex-script' third_party/probex-backend/crates/probex-targets/Cargo.toml; then
   fail "probex-targets must stay device-description-only"
 fi
 
@@ -104,7 +104,7 @@ if [[ "$stage" == "m2" ]]; then
   if scan_rust 'probex_core::Session|use probex_core::\{[^}]*Session' crates/probex-mcp/src; then
     fail "probex-mcp must use runtime GPIO/session services instead of a raw core Session"
   fi
-  if scan_rust 'UsbTransport::open(_resolved)?|fn open\(' crates/probex-cortex/src/programmer.rs; then
+  if scan_rust 'UsbTransport::open(_resolved)?|fn open\(' third_party/probex-backend/crates/probex-cortex/src/programmer.rs; then
     fail "probex-cortex must accept CortexWire instead of opening USB"
   fi
 fi

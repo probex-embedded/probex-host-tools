@@ -12,7 +12,7 @@ default = []
 bundled-assets = []
 
 [dependencies]
-probex-core = { path = "../probex-core" }
+probex-core = { path = "../../third_party/probex-backend/crates/probex-core" }
 probex-runtime = { path = "../probex-runtime" }
 crc32fast = "1"
 ihex = "3"

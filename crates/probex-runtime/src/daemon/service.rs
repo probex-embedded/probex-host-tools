@@ -2346,14 +2346,14 @@ fn next_epoch(epochs: &mut HashMap<ProbeKey, ProbeEpoch>, key: &ProbeKey) -> Pro
 }
 
 fn resolve_probe_key(selector: &str) -> Result<ProbeKey, DaemonError> {
-    if let Some(proxy) = probex_core::resolve_proxy_probe(selector) {
+    if let Some(proxy) = probex_transport_native::resolve_proxy_probe(selector) {
         return Ok(ProbeKey::Serial(proxy.id()));
     }
-    let found = probex_core::resolve_all().map_err(DaemonError::from)?;
+    let found = probex_transport_native::resolve_all().map_err(DaemonError::from)?;
     let keys = probe_identity::probe_keys(
         &found
             .iter()
-            .map(probex_core::ResolvedProbe::description)
+            .map(probex_transport_native::ResolvedProbe::description)
             .collect::<Vec<_>>(),
     );
     let inventory: Vec<_> = found

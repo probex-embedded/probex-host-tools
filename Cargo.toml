@@ -1,23 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/probex-proto",
-    "crates/probex-core",
     "crates/probex-runtime",
-    "crates/probex-script",
-    "crates/probex-cortex",
-    "crates/probex-symbols",
     "crates/probex-devices",
     "cli",
     "crates/probex-device-picker",
     "crates/probex-gdbserver",
     "crates/probex-mcp",
-    "crates/probex-targets",
-    "crates/rsp",
-    "crates/hpm-rtt",
-    "crates/rv32-breakpoint-step",
 ]
-exclude = ["desktop"]
+exclude = ["desktop", "third_party/probex-backend"]
 
 [workspace.package]
 edition = "2021"

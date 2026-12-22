@@ -86,7 +86,7 @@ pub(crate) struct LiveRuntime {
     pub(crate) started: Instant,
     pub(crate) next_id: AtomicU64,
     pub(crate) sessions: Mutex<HashMap<SessionId, SessionHandle>>,
-    resolved: Mutex<HashMap<probex_proto::ProbeKey, probex_core::ResolvedProbe>>,
+    resolved: Mutex<HashMap<probex_proto::ProbeKey, probex_transport_native::ResolvedProbe>>,
     rtt_rings: Mutex<HashMap<RttRingKey, RuntimeRttRing>>,
     pub(crate) gpio_control: Mutex<GpioControlStore>,
 }
@@ -223,7 +223,7 @@ impl LiveRuntime {
     }
 
     fn list_probes(&self) -> Result<Vec<ProbeInfo>, DaemonError> {
-        let probes = probex_core::resolve_all().map_err(DaemonError::from)?;
+        let probes = probex_transport_native::resolve_all().map_err(DaemonError::from)?;
         Ok(probes
             .iter()
             .map(|probe| describe_probe(probe.description()))
@@ -233,17 +233,24 @@ impl LiveRuntime {
     pub(crate) fn probe_for(
         &self,
         selector: &str,
-    ) -> Result<(probex_core::ResolvedProbe, probex_core::UsbTransport), SessionError> {
-        if let Some(proxy) = probex_core::resolve_proxy_probe(selector) {
-            let transport = probex_core::UsbTransport::open_resolved(&proxy, USB_TIMEOUT)
-                .map_err(SessionError::from)?;
+    ) -> Result<
+        (
+            probex_transport_native::ResolvedProbe,
+            probex_transport_native::UsbTransport,
+        ),
+        SessionError,
+    > {
+        if let Some(proxy) = probex_transport_native::resolve_proxy_probe(selector) {
+            let transport =
+                probex_transport_native::UsbTransport::open_resolved(&proxy, USB_TIMEOUT)
+                    .map_err(SessionError::from)?;
             return Ok((proxy, transport));
         }
-        let found = probex_core::resolve_all()?;
+        let found = probex_transport_native::resolve_all()?;
         let keys = probe_keys(
             &found
                 .iter()
-                .map(probex_core::ResolvedProbe::description)
+                .map(probex_transport_native::ResolvedProbe::description)
                 .collect::<Vec<_>>(),
         );
         let inventory: Vec<_> = found
@@ -258,17 +265,19 @@ impl LiveRuntime {
         let key = keys[index].clone();
         let cached = self.resolved.lock().unwrap().get(&key).cloned();
         let (probe, transport) = if let Some(probe) = cached {
-            match probex_core::UsbTransport::open_resolved(&probe, USB_TIMEOUT) {
+            match probex_transport_native::UsbTransport::open_resolved(&probe, USB_TIMEOUT) {
                 Ok(transport) => (probe, transport),
                 Err(_) => {
-                    let transport = probex_core::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
-                        .map_err(SessionError::from)?;
+                    let transport =
+                        probex_transport_native::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
+                            .map_err(SessionError::from)?;
                     (chosen, transport)
                 }
             }
         } else {
-            let transport = probex_core::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
-                .map_err(SessionError::from)?;
+            let transport =
+                probex_transport_native::UsbTransport::open_resolved(&chosen, USB_TIMEOUT)
+                    .map_err(SessionError::from)?;
             (chosen, transport)
         };
         let live: HashSet<_> = keys.into_iter().collect();

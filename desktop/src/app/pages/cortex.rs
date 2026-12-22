@@ -19,7 +19,8 @@ impl App {
             Operation::ValidateImage,
             move || {
                 let segments = if let Some(profile) = form.code_flash() {
-                    profile.loader().map_err(format_error)?;
+                    probex_core::FlashLoader::with_bundled_image(&profile.manifest_reference())
+                        .map_err(format_error)?;
                     form.load_code_flash_image(profile)?
                 } else {
                     let (_, _, image) = form.prepare_arm_image(debugger, board)?;
@@ -163,7 +164,9 @@ impl App {
         thread::spawn(move || {
             let result = crate::task_manager::run_worker(|| {
                 let segments = form.load_code_flash_image(profile)?;
-                let loader = profile.loader().map_err(format_error)?;
+                let loader =
+                    probex_core::FlashLoader::with_bundled_image(&profile.manifest_reference())
+                        .map_err(format_error)?;
                 cancel.check()?;
                 let mut session = runtime
                     .open_riscv_flash(&id, transport, clock, 0)

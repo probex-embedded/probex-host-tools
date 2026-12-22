@@ -13,8 +13,8 @@ gui = ["dep:eframe"]
 
 [dependencies]
 eframe = { version = "=0.32.3", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
-probex-proto = { path = "../probex-proto" }
-probex-targets = { path = "../probex-targets" }
+probex-proto = { path = "../../third_party/probex-backend/crates/probex-proto" }
+probex-targets = { path = "../../third_party/probex-backend/crates/probex-targets" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

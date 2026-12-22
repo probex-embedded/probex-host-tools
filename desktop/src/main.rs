@@ -83,7 +83,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn list_debuggers() -> Result<(), String> {
-    for device in probex_core::list_probes().map_err(|e| e.to_string())? {
+    for device in probex_transport_native::list_probes().map_err(|e| e.to_string())? {
         println!(
             "{} · {} · {:04x}:{:04x}",
             device.id, device.label, device.vendor_id, device.product_id
@@ -110,7 +110,9 @@ fn inspect(path: &Path, device: Option<&str>, bank: Option<&str>) -> Result<(), 
             if index != 0 {
                 return Err("Unknown Flash bank index".into());
             }
-            let loader = profile.loader().map_err(|e| e.to_string())?;
+            let loader =
+                probex_core::FlashLoader::with_bundled_image(&profile.manifest_reference())
+                    .map_err(|e| e.to_string())?;
             let loan = loader.borrowed_range();
             let (size, sector, _) = profile.geometry();
             println!("{} · {} · ProbeX Code Flash", device.name, device.core);

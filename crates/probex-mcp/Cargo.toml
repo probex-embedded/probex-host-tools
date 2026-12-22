@@ -19,13 +19,13 @@ name = "probex-mcp"
 path = "src/main.rs"
 
 [dependencies]
-probex-proto = { path = "../probex-proto" }
-probex-core = { path = "../probex-core" }
+probex-proto = { path = "../../third_party/probex-backend/crates/probex-proto" }
+probex-core = { path = "../../third_party/probex-backend/crates/probex-core" }
 probex-runtime = { path = "../probex-runtime" }
-probex-targets = { path = "../probex-targets" }
-probex-symbols = { path = "../probex-symbols" }
-hpm-rtt = { path = "../hpm-rtt" }
-probex-cortex = { path = "../probex-cortex", optional = true }
+probex-targets = { path = "../../third_party/probex-backend/crates/probex-targets" }
+probex-symbols = { path = "../../third_party/probex-backend/crates/probex-symbols" }
+hpm-rtt = { path = "../../third_party/probex-backend/crates/hpm-rtt" }
+probex-cortex = { path = "../../third_party/probex-backend/crates/probex-cortex", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 clap = { version = "4.0", features = ["derive"] }

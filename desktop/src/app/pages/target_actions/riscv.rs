@@ -136,7 +136,11 @@ impl RiscvFlash {
                 let mapped = profile
                     .flash_address(u64::from(base), len as usize)
                     .ok_or("Range is outside Code Flash")?;
-                Ok((mapped, profile.loader().map_err(format_error)?))
+                Ok((
+                    mapped,
+                    probex_core::FlashLoader::with_bundled_image(&profile.manifest_reference())
+                        .map_err(format_error)?,
+                ))
             }
         }
     }

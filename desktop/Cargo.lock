@@ -2445,11 +2445,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "probex-clock"
+version = "0.2.1"
+
+[[package]]
 name = "probex-core"
 version = "0.2.1"
 dependencies = [
  "hpm-rtt",
- "nusb",
+ "probex-clock",
+ "probex-flash-meta",
  "probex-proto",
  "rv32-breakpoint-step",
  "serde",
@@ -2459,13 +2464,14 @@ dependencies = [
 
 [[package]]
 name = "probex-cortex"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "ihex",
  "object 0.36.7",
  "probex-core",
  "probex-proto",
  "probex-script",
+ "probex-targets",
  "roxmltree",
  "serde",
  "serde_json",
@@ -2494,6 +2500,7 @@ dependencies = [
  "probex-runtime",
  "probex-symbols",
  "probex-targets",
+ "probex-transport-native",
  "rfd",
  "serde",
  "serde_json",
@@ -2528,6 +2535,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "probex-flash-meta"
+version = "0.2.1"
+dependencies = [
+ "probex-proto",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "probex-gdbserver"
 version = "0.2.1"
 dependencies = [
@@ -2539,6 +2556,7 @@ dependencies = [
  "probex-runtime",
  "probex-script",
  "probex-targets",
+ "probex-transport-native",
  "rsp",
  "serde",
  "serde_json",
@@ -2583,6 +2601,7 @@ dependencies = [
  "libc",
  "probex-core",
  "probex-proto",
+ "probex-transport-native",
  "regex",
  "serde",
  "serde_json",
@@ -2593,11 +2612,14 @@ dependencies = [
 
 [[package]]
 name = "probex-script"
-version = "0.1.0"
+version = "0.2.1"
+dependencies = [
+ "probex-clock",
+]
 
 [[package]]
 name = "probex-symbols"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "gimli",
  "object 0.40.0",
@@ -2610,10 +2632,19 @@ dependencies = [
 name = "probex-targets"
 version = "0.2.1"
 dependencies = [
- "probex-core",
+ "probex-flash-meta",
  "probex-proto",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "probex-transport-native"
+version = "0.2.1"
+dependencies = [
+ "nusb",
+ "probex-core",
+ "probex-proto",
 ]
 
 [[package]]

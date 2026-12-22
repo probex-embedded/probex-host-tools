@@ -19,14 +19,15 @@ cortex-m = [
 
 [dependencies]
 sha2 = { version = "0.10", optional = true }
-probex-core = { path = "../probex-core", optional = true }
-probex-cortex = { path = "../probex-cortex", optional = true }
+probex-core = { path = "../../third_party/probex-backend/crates/probex-core", optional = true }
+probex-cortex = { path = "../../third_party/probex-backend/crates/probex-cortex", optional = true }
 probex-device-picker = { path = "../probex-device-picker", default-features = false }
-rsp = { path = "../rsp" }
-probex-proto = { path = "../probex-proto" }
+rsp = { path = "../../third_party/probex-backend/crates/rsp" }
+probex-proto = { path = "../../third_party/probex-backend/crates/probex-proto" }
+probex-transport-native = { path = "../../third_party/probex-backend/crates/probex-transport-native" }
 probex-runtime = { path = "../probex-runtime" }
-probex-script = { path = "../probex-script" }
-probex-targets = { path = "../probex-targets" }
+probex-script = { path = "../../third_party/probex-backend/crates/probex-script" }
+probex-targets = { path = "../../third_party/probex-backend/crates/probex-targets" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 clap = { version = "4.0", features = ["derive"] }

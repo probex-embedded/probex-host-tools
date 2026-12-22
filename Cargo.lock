@@ -862,12 +862,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
-name = "foldhash"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
 name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -977,7 +971,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07e28edb80900c19c28f1072f2e8aeca7fa06b23cd4169cefe1af5aa3260783f"
 dependencies = [
  "fallible-iterator",
- "indexmap",
  "stable_deref_trait",
 ]
 
@@ -1088,7 +1081,7 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "foldhash 0.1.5",
+ "foldhash",
 ]
 
 [[package]]
@@ -1096,9 +1089,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-dependencies = [
- "foldhash 0.2.0",
-]
 
 [[package]]
 name = "heck"
@@ -1919,10 +1909,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
- "crc32fast",
  "flate2",
- "hashbrown 0.17.1",
- "indexmap",
  "memchr",
  "ruzstd",
 ]
@@ -2081,16 +2068,22 @@ dependencies = [
  "probex-runtime",
  "probex-symbols",
  "probex-targets",
+ "probex-transport-native",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "probex-clock"
+version = "0.2.1"
 
 [[package]]
 name = "probex-core"
 version = "0.2.1"
 dependencies = [
  "hpm-rtt",
- "nusb",
+ "probex-clock",
+ "probex-flash-meta",
  "probex-proto",
  "rv32-breakpoint-step",
  "serde",
@@ -2100,13 +2093,14 @@ dependencies = [
 
 [[package]]
 name = "probex-cortex"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "ihex",
  "object 0.36.7",
  "probex-core",
  "probex-proto",
  "probex-script",
+ "probex-targets",
  "roxmltree",
  "serde",
  "serde_json",
@@ -2143,6 +2137,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "probex-flash-meta"
+version = "0.2.1"
+dependencies = [
+ "probex-proto",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "probex-gdbserver"
 version = "0.2.1"
 dependencies = [
@@ -2154,6 +2158,7 @@ dependencies = [
  "probex-runtime",
  "probex-script",
  "probex-targets",
+ "probex-transport-native",
  "roxmltree",
  "rsp",
  "serde",
@@ -2201,6 +2206,7 @@ dependencies = [
  "probex-core",
  "probex-cortex",
  "probex-proto",
+ "probex-transport-native",
  "regex",
  "serde",
  "serde_json",
@@ -2212,20 +2218,19 @@ dependencies = [
 
 [[package]]
 name = "probex-script"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
- "serde_json",
+ "probex-clock",
 ]
 
 [[package]]
 name = "probex-symbols"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "gimli",
  "object 0.40.0",
  "roxmltree",
  "serde",
- "tempfile",
  "thiserror 1.0.69",
 ]
 
@@ -2233,10 +2238,19 @@ dependencies = [
 name = "probex-targets"
 version = "0.2.1"
 dependencies = [
- "probex-core",
+ "probex-flash-meta",
  "probex-proto",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "probex-transport-native"
+version = "0.2.1"
+dependencies = [
+ "nusb",
+ "probex-core",
+ "probex-proto",
 ]
 
 [[package]]
@@ -2448,9 +2462,6 @@ dependencies = [
 [[package]]
 name = "rv32-breakpoint-step"
 version = "0.2.1"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "same-file"

@@ -14,6 +14,15 @@ pub(crate) struct DiscoveryScan {
 
 impl App {
     pub(crate) fn refresh(&mut self) {
+        if self.tcp_mode {
+            if self.selected.is_empty() {
+                self.page = Page::Debugger;
+                self.scan_lan();
+            } else if !self.pending {
+                self.inspect();
+            }
+            return;
+        }
         self.discover_probes();
         if let Some(scan) = &mut self.discovery_task {
             scan.manual_task.get_or_insert_with(|| {
@@ -110,11 +119,10 @@ impl App {
                     self.probe_disappeared(&id);
                 }
                 self.devices = devices;
-                if self.selected.is_empty()
-                    && self.devices.len() == 1
-                    && !self.devices[0].id.starts_with("tcp://")
-                {
-                    self.select_probe(self.devices[0].id.clone());
+                if self.selected.is_empty() && !self.tcp_mode {
+                    if let Some(id) = self.usb_selection() {
+                        self.select_probe(id);
+                    }
                 } else if manual
                     || (self.hardware.is_none()
                         && self.inspection_task.is_none()

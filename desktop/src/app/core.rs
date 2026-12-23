@@ -80,6 +80,9 @@ impl App {
             file_watch: Default::default(),
             window_display: None,
             target_dialog: None,
+            tcp_mode: false,
+            last_usb: String::new(),
+            lan_results: None,
             tcp_address: prefs.last_tcp_address.clone(),
             focus_tcp: false,
             prefs,
@@ -310,7 +313,11 @@ impl App {
             return;
         }
         if let Some(addr) = id.strip_prefix("tcp://") {
+            self.tcp_mode = true;
             self.tcp_address = addr.to_owned();
+        } else if !id.is_empty() {
+            self.tcp_mode = false;
+            self.last_usb = id.clone();
         }
         let previous = std::mem::replace(&mut self.selected, id);
         if self.devices.iter().any(|probe| probe.id == previous) {

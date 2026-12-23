@@ -779,3 +779,28 @@ fn full_toolbar_and_modals_stay_bounded_without_overlap() {
         app.voltage_confirmation = None;
     }
 }
+
+#[test]
+fn debugger_shows_address_and_lan_discovery_only_in_tcp_mode() {
+    let ctx = test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.page = Page::Debugger;
+    for language in [Language::English, Language::Chinese] {
+        app.prefs.language = language;
+        for tcp in [false, true, false] {
+            app.switch_transport(tcp);
+            let shapes = render_settled(&mut app, &ctx, [1024., 768.]);
+            let texts = text_shapes(&shapes);
+            for label in ["USB", "TCP"] {
+                assert!(texts.iter().any(|(text, _, _)| text == label));
+            }
+            assert_eq!(
+                texts
+                    .iter()
+                    .any(|(text, _, _)| text == language.t("Scan LAN", "扫描局域网")),
+                tcp
+            );
+        }
+    }
+}

@@ -45,7 +45,9 @@ The screenshots use a simulated probe (`DEMO-0001`). Voltage readings, identifie
 
 ## 1. Debugger & Interactive Pinout
 
-**Connect over TCP.** On the Debugger page enter the probe IP or hostname and press Enter or click **Connect**. The default port is `7799`. Both `192.168.11.30:7799` and `tcp://192.168.11.30:7799` work. Use the actual DHCP address for your board. The top probe menu switches between USB and TCP. Desktop remembers the last successful address without connecting on launch. Use **Reconnect** to read the probe again or **Disconnect** to remove it from the list. End any active debugging session before switching. UF2 maintenance requires USB.
+**USB and TCP.** Desktop starts in USB mode. Use the switch on the Debugger page or in the top probe menu. Switching back to USB restores the previous probe when available.
+
+In TCP mode enter an IP, hostname or URI such as `tcp://192.168.11.30:7799`, then press Enter or click **Connect**. The default port is `7799`. Desktop remembers the last successful address. **Scan LAN** matches IPv4 neighbors known to this computer against the HPM5E00EVK DHCP name `probex-xxxxxx` using the last six MAC digits. Click a result to connect. If the probe is missing from the neighbor cache or local DNS, enter its address manually. UF2 maintenance requires USB.
 
 Expand **Native debug primitives** to see **Common** and **Extensions** for each architecture. The probe reports available operations before attachment. The selected core determines actual comparator support.
 

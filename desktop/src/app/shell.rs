@@ -284,6 +284,7 @@ impl App {
             )
             .show(ctx, |ui| {
                 let mut selection = self.selected.clone();
+                let mut mode = None;
                 let colors = kit::SemanticPalette::from_visuals(ui.visuals());
                 let inactive = self
                     .async_ops
@@ -293,7 +294,14 @@ impl App {
                     .horizontal(|ui| {
                         ui.set_height(kit::CONTROL_HEIGHT);
                         let name = self.selected_debugger().map_or_else(
-                            || l.t("Select probe", "选择探针").to_owned(),
+                            || {
+                                if self.tcp_mode {
+                                    l.t("TCP · Connect", "TCP · 连接")
+                                } else {
+                                    l.t("USB · Select", "USB · 选择")
+                                }
+                                .to_owned()
+                            },
                             super::tcp::label,
                         );
                         ui.add_enabled_ui(!inactive, |ui| {
@@ -302,23 +310,47 @@ impl App {
                                 .truncate()
                                 .selected_text(&name)
                                 .show_ui(ui, |ui| {
-                                    if self.devices.is_empty() {
+                                    let mut tcp = self.tcp_mode;
+                                    if ui
+                                        .add_enabled_ui(!self.busy() && !self.pending, |ui| {
+                                            kit::segmented(
+                                                ui,
+                                                &mut tcp,
+                                                &[(false, "USB"), (true, "TCP")],
+                                            )
+                                        })
+                                        .inner
+                                    {
+                                        mode = Some(tcp);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    let mut visible = self
+                                        .devices
+                                        .iter()
+                                        .filter(|d| d.id.starts_with("tcp://") == self.tcp_mode)
+                                        .peekable();
+                                    if !tcp && visible.peek().is_none() {
                                         ui.label(l.t("No USB probes found", "未找到 USB 探针"));
                                     }
-                                    for device in &self.devices {
+                                    for device in visible {
                                         ui.selectable_value(
                                             &mut selection,
                                             device.id.clone(),
                                             super::tcp::label(device),
                                         );
                                     }
-                                    ui.separator();
-                                    if ui
-                                        .button(l.t("Connect via TCP…", "通过 TCP 连接…"))
-                                        .clicked()
+                                    if self.tcp_mode
+                                        && ui
+                                            .button(
+                                                l.t(
+                                                    "Address or LAN scan…",
+                                                    "输入地址或扫描局域网…",
+                                                ),
+                                            )
+                                            .clicked()
                                     {
-                                        self.page = Page::Debugger;
-                                        self.focus_tcp = true;
+                                        mode = Some(true);
                                         ui.close();
                                     }
                                 })
@@ -484,7 +516,14 @@ impl App {
                 let full_x = (row.left() - 12.)..=(row.right() + 12.);
                 ui.painter()
                     .hline(full_x, row.bottom() + 5.5, ui.visuals().window_stroke);
-                self.select_probe(selection);
+                if let Some(tcp) = mode {
+                    self.switch_transport(tcp);
+                    if tcp {
+                        self.page = Page::Debugger;
+                    }
+                } else {
+                    self.select_probe(selection);
+                }
             });
         let blocked = self.mission.blocked_approval_count();
         if blocked > 0 {

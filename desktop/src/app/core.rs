@@ -313,6 +313,11 @@ impl App {
             return;
         }
         if let Some(addr) = id.strip_prefix("tcp://") {
+            if !self.devices.iter().any(|p| p.id == id) {
+                if let Some(probe) = super::tcp::endpoint(&id) {
+                    self.devices.push(probe);
+                }
+            }
             self.tcp_mode = true;
             self.tcp_address = addr.to_owned();
         } else if !id.is_empty() {

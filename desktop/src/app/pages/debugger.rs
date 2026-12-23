@@ -9,9 +9,11 @@ impl App {
         let can_apply = !self.busy() && !self.pending;
         let can_adjust_led = !self.pending && (can_apply || self.led_write_pending);
         let Some(info) = self.hardware.as_ref() else {
+            let discovered = self.discovered_probes();
             let devices: Vec<_> = self
                 .devices
                 .iter()
+                .chain(&discovered)
                 .filter(|d| d.id.starts_with("tcp://") == self.tcp_mode)
                 .collect();
             let hint = if self.tcp_mode {
@@ -185,7 +187,7 @@ impl App {
                                                 if ui
                                                     .add_enabled(
                                                         can_apply,
-                                                        egui::Button::new(l.t("Select", "选择")),
+                                                        egui::Button::new(if self.tcp_mode {l.t("Connect", "连接")} else {l.t("Select", "选择")}),
                                                     )
                                                     .clicked()
                                                 {

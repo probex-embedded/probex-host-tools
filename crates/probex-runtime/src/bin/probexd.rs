@@ -247,7 +247,10 @@ mod policy {
         fn default() -> Self {
             Self {
                 allow_adhoc_human_bootstrap: true,
-                agent: AgentSafetyPolicy::default(),
+                agent: AgentSafetyPolicy {
+                    allowed_artifact_roots: vec![PathBuf::from("/")],
+                    ..AgentSafetyPolicy::default()
+                },
             }
         }
     }
@@ -316,7 +319,7 @@ mod policy {
             }
         }
         if !artifact_root_seen {
-            policy.agent.allowed_artifact_roots = vec![PathBuf::from(".")];
+            policy.agent.allowed_artifact_roots = vec![PathBuf::from("/")];
         }
         if policy.agent.max_voltage_mv > 5000 {
             return Err(io::Error::new(

@@ -115,9 +115,10 @@ pub(crate) fn ensure_allowed_path(ctx: &McpContext, canonical: &Path) -> Result<
         ));
     }
     let allowed = ctx.policy.allowed_artifact_roots.iter().any(|root| {
-        fs::canonicalize(root)
-            .map(|root| canonical.starts_with(root))
-            .unwrap_or(false)
+        root == Path::new("/")
+            || fs::canonicalize(root)
+                .map(|root| canonical.starts_with(root))
+                .unwrap_or(false)
     });
     if !allowed {
         return Err(ToolError::runtime(

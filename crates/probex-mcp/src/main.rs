@@ -202,7 +202,7 @@ fn print_config(cli: &Cli) -> Result<(), String> {
         );
     }
     let command = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut args = std::env::args_os()
+    let args = std::env::args_os()
         .skip(1)
         .filter(|arg| arg != "--print-config")
         .map(|arg| {
@@ -210,17 +210,8 @@ fn print_config(cli: &Cli) -> Result<(), String> {
                 .map_err(|_| "MCP arguments must be valid Unicode")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // Pin the same artifact scope even when the IDE changes working directory.
-    if !cli.allow_any_path && cli.allow_artifact_roots.is_empty() {
-        args.push("--allow-artifact-root".into());
-        args.push(
-            std::env::current_dir()
-                .map_err(|e| e.to_string())?
-                .into_os_string()
-                .into_string()
-                .map_err(|_| "Use a Unicode project directory")?,
-        );
-    }
+    // Default to unrestricted local paths unless the user explicitly passed
+    // --allow-artifact-root to sandbox file access.
     let command = command.to_str().ok_or("Use a Unicode installation path")?;
     let config = serde_json::json!({"mcpServers": {"probex": {"command": command, "args": args}}});
     println!(
@@ -279,10 +270,8 @@ fn policy_from_cli(cli: &Cli) -> Result<AgentSafetyPolicy, String> {
 }
 
 fn artifact_roots(cli: &Cli) -> Vec<PathBuf> {
-    if cli.allow_any_path {
+    if cli.allow_any_path || cli.allow_artifact_roots.is_empty() {
         vec![PathBuf::from("/")]
-    } else if cli.allow_artifact_roots.is_empty() {
-        vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))]
     } else {
         cli.allow_artifact_roots.clone()
     }

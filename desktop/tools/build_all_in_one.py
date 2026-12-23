@@ -123,6 +123,16 @@ def cargo_output_dir(workspace: Path, profile: str, target: str | None) -> Path:
     return base / profile
 
 
+def stage_linux_launcher(assets: Path, stage: Path) -> None:
+    share = stage / "share"
+    launchers = share / "applications"
+    icons = share / "icons/hicolor/128x128/apps"
+    launchers.mkdir(parents=True, exist_ok=True)
+    icons.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(assets / "probex-desktop.desktop", launchers)
+    shutil.copy2(assets / "probex-128.png", icons / "probex-desktop.png")
+
+
 def package_directory(stage_dir: Path, archive_path: Path) -> None:
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     root_name = stage_dir.name
@@ -305,6 +315,8 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     for binary in required_bins:
         shutil.copy2(binary, out_dir / binary.name)
+    if not windows and ("linux" in args.target if args.target else sys.platform.startswith("linux")):
+        stage_linux_launcher(desktop_dir / "assets", out_dir)
     shutil.copy2(repo_root / "LICENSE", out_dir / "LICENSE")
 
     shutil.copy2(repo_root / "THIRD_PARTY.md", out_dir)

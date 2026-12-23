@@ -177,6 +177,22 @@ impl Theme {
     }
 }
 
+/// The main workbench and its appearance preview share this sidebar surface and marker.
+pub fn desktop_sidebar_colors(theme: Theme, v: &egui::Visuals) -> (Color32, Color32) {
+    let surface = match theme {
+        Theme::Warm => v.window_fill.lerp_to_gamma(v.panel_fill, 0.30),
+        Theme::Forest => v.panel_fill.lerp_to_gamma(v.hyperlink_color, 0.045),
+        Theme::Graphite | Theme::Navy => v.faint_bg_color,
+        Theme::Contrast => v.panel_fill,
+    };
+    let marker = if theme == Theme::Contrast {
+        v.hyperlink_color
+    } else {
+        kit::SemanticPalette::from_visuals(v).warning
+    };
+    (surface, marker)
+}
+
 pub fn chrome_palette(theme: Theme) -> (Color32, Color32, Color32, Color32) {
     let rgb = Color32::from_rgb;
     match theme {
@@ -253,6 +269,7 @@ pub fn draw_appearance_controls(
     l: Language,
     theme: &mut Theme,
     use_native_decorations: &mut bool,
+    preview_sidebar: fn(Theme, &egui::Visuals) -> (Color32, Color32),
 ) -> (bool, bool) {
     let old_theme = *theme;
     let old_native = *use_native_decorations;
@@ -286,7 +303,7 @@ pub fn draw_appearance_controls(
                         *theme = candidate;
                     }
                     let painter = ui.painter();
-                    let (chrome, _, _, chrome_accent) = chrome_palette(candidate);
+                    let (chrome, chrome_accent) = preview_sidebar(candidate, &preview);
                     painter.rect_filled(rect, 8., preview.panel_fill);
                     let sidebar_rect = egui::Rect::from_min_size(
                         rect.left_top() + egui::vec2(4., 4.),

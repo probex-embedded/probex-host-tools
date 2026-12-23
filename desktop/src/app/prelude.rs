@@ -23,7 +23,9 @@ pub(crate) use probex_gdbserver::{
     script::Script,
     server::{Config, Event, RuntimeOptions, Server},
 };
-pub(crate) use probex_proto::{ApprovalDecision, IpcRequest, IpcResponse, TransportType};
+pub(crate) use probex_proto::{
+    AgentSafetyPolicy, ApprovalDecision, ApprovalRisk, IpcRequest, IpcResponse, TransportType,
+};
 pub(crate) use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::ui_kit as kit;

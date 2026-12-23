@@ -503,11 +503,22 @@ impl App {
     }
 
     pub(crate) fn set_ai_read_only(&mut self, read_only: bool) {
+        self.update_agent_policy(|policy| policy.read_only = read_only);
+    }
+
+    pub(crate) fn update_agent_policy(&mut self, mutate: impl FnOnce(&mut AgentSafetyPolicy)) {
         if self.async_ops.in_flight(Operation::DaemonBinding) {
             return;
         }
-        let mut policy = self.mission.policy.clone().unwrap_or_default();
-        policy.read_only = read_only;
+        let mut policy = self
+            .mission
+            .policy
+            .clone()
+            .unwrap_or_else(|| AgentSafetyPolicy {
+                allowed_artifact_roots: vec![PathBuf::from("/")],
+                ..AgentSafetyPolicy::default()
+            });
+        mutate(&mut policy);
         let mut runtime = self.runtime.clone();
         self.run_async(
             Operation::Policy,
@@ -529,29 +540,78 @@ impl App {
         );
     }
 
-    pub(crate) fn submit_approval(&mut self, req_id: u64, decision: ApprovalDecision) {
+    pub(crate) fn submit_approval_choice(
+        &mut self,
+        req_id: u64,
+        risk: ApprovalRisk,
+        decision: ApprovalDecision,
+        remember: bool,
+    ) {
         if !self.mission.approvals_allowed()
             || !self.mission.pending_approvals.contains_key(&req_id)
             || self.async_ops.in_flight(Operation::DaemonBinding)
         {
             return;
         }
+        let next_policy = if remember && matches!(decision, ApprovalDecision::Allow) {
+            Some({
+                let mut policy = self
+                    .mission
+                    .policy
+                    .clone()
+                    .unwrap_or_else(|| AgentSafetyPolicy {
+                        allowed_artifact_roots: vec![PathBuf::from("/")],
+                        ..AgentSafetyPolicy::default()
+                    });
+                match risk {
+                    ApprovalRisk::EraseChip => policy.allow_erase_chip = true,
+                    ApprovalRisk::Power => policy.allow_power_control = true,
+                    ApprovalRisk::Bootloader => policy.allow_bootloader = true,
+                    _ => {}
+                }
+                policy
+            })
+        } else {
+            None
+        };
         let mut runtime = self.runtime.clone();
+        let l = self.prefs.language;
         self.run_async(
             Operation::Approval,
             move || {
-                ipc_response(
+                let approval = ipc_response(
                     runtime.request(&IpcRequest::SubmitApprovalDecision { req_id, decision }),
-                )
+                )?;
+                let updated_policy = next_policy
+                    .filter(|_| {
+                        matches!(
+                            &approval,
+                            IpcResponse::ApprovalResolved {
+                                resolution: ApprovalResolution::Allowed,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|policy| {
+                        match ipc_response(
+                            runtime.request(&IpcRequest::OverrideAgentPolicy { policy }),
+                        )? {
+                            IpcResponse::AgentPolicy { policy } => Ok(policy),
+                            _ => Err(l
+                                .t("Unexpected policy response", "收到异常策略响应")
+                                .to_owned()),
+                        }
+                    });
+                Ok((approval, updated_policy))
             },
             move |app, response| {
                 let l = app.prefs.language;
                 match response {
-                    Ok(IpcResponse::ApprovalResolved { resolution, .. }) => {
+                    Ok((IpcResponse::ApprovalResolved { resolution, .. }, updated_policy)) => {
                         app.mission.resolved(req_id);
                         let label = l.t("Approval", "审批");
                         let result = match resolution {
-                            ApprovalResolution::Allowed => l.t("Allowed", "已允许").into(),
+                            ApprovalResolution::Allowed => l.t("Allowed", "已允许").to_owned(),
                             ApprovalResolution::Denied { reason } => {
                                 let denied = l.t("Denied", "已拒绝");
                                 format!("{denied} · {reason}")
@@ -559,6 +619,20 @@ impl App {
                             ApprovalResolution::TimedOut => l.t("Timed out", "已超时").into(),
                         };
                         app.note = format!("{label} #{req_id} · {result}");
+                        match updated_policy {
+                            Some(Ok(policy)) => {
+                                app.mission.set_policy(policy);
+                                app.note.push_str(
+                                    l.t(" · Daemon settings updated", " · probexd 设置已更新"),
+                                );
+                            }
+                            Some(Err(error)) => {
+                                let message =
+                                    l.t("Could not confirm settings update", "未能确认设置已更新");
+                                app.note.push_str(&format!(" · {message}: {error}"));
+                            }
+                            None => {}
+                        }
                     }
                     Ok(_) => {
                         app.error = Some(

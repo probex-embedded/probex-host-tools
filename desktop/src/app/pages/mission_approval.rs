@@ -13,7 +13,7 @@ impl App {
         let submitting = self
             .async_ops
             .in_flight(crate::app::async_ops::Operation::Approval);
-        let mut decision = None;
+        let mut choice = None;
         kit::window_modal(ctx, "agent-approval").show(ctx, |ui| {
             ui.set_max_width(560.0);
             ui.heading(l.t("Approval required", "需要人工审批"));
@@ -38,10 +38,10 @@ impl App {
                 .default_open(false)
                 .show(ui, |ui| kit::code(ui, &request.params.to_string()));
             ui.add_space(8.);
-            decision = approval_buttons(ui, l, submitting);
+            choice = approval_buttons(ui, l, submitting, request.risk);
         });
-        if let Some(decision) = decision {
-            self.submit_approval(request.req_id, decision);
+        if let Some((decision, remember)) = choice {
+            self.submit_approval_choice(request.req_id, request.risk, decision, remember);
         }
     }
 }
@@ -55,25 +55,40 @@ pub(super) fn approval_buttons(
     ui: &mut egui::Ui,
     l: Language,
     submitting: bool,
-) -> Option<ApprovalDecision> {
+    risk: ApprovalRisk,
+) -> Option<(ApprovalDecision, bool)> {
     ui.horizontal_wrapped(|ui| {
         let allow = ui.add_enabled(
             !submitting,
             kit::success_button(ui, l.t("Allow once", "允许一次")),
         );
+        let remember = matches!(
+            risk,
+            ApprovalRisk::EraseChip | ApprovalRisk::Power | ApprovalRisk::Bootloader
+        ) && ui
+            .add_enabled(
+                !submitting,
+                egui::Button::new(l.t("Allow while daemon runs", "守护进程运行期间允许同类")),
+            )
+            .clicked();
         let deny = ui.add_enabled(!submitting, kit::danger_button(ui, l.t("Deny", "拒绝")));
         if submitting {
             ui.spinner();
             ui.label(l.t("Submitting decision…", "正在提交审批决定…"));
         }
         if allow.clicked() {
-            Some(ApprovalDecision::Allow)
+            Some((ApprovalDecision::Allow, false))
+        } else if remember {
+            Some((ApprovalDecision::Allow, true))
         } else if deny.clicked() {
-            Some(ApprovalDecision::Deny {
-                reason: l
-                    .t("Denied by Desktop operator", "桌面端操作员已拒绝")
-                    .into(),
-            })
+            Some((
+                ApprovalDecision::Deny {
+                    reason: l
+                        .t("Denied by Desktop operator", "桌面端操作员已拒绝")
+                        .into(),
+                },
+                false,
+            ))
         } else {
             None
         }

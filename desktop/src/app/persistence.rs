@@ -36,9 +36,24 @@ pub(crate) struct Preferences {
     pub(crate) console_dock_height: f32,
     pub(crate) show_uart: bool,
     pub(crate) console_macros: Vec<crate::rtt_ui::terminal::CommandMacro>,
+    #[serde(default)]
+    pub(crate) mcp_http_port: u16,
+    #[serde(default)]
+    pub(crate) mcp_http_require_auth: bool,
+    #[serde(default)]
+    pub(crate) mcp_http_token: String,
 }
 
 impl Preferences {
+    #[cfg(feature = "embedded-mcp-http")]
+    pub(crate) fn mcp_http_port_or_default(&self) -> u16 {
+        if self.mcp_http_port == 0 {
+            8765
+        } else {
+            self.mcp_http_port
+        }
+    }
+
     pub(crate) fn restore_brightness_for_compact_serials(&mut self) {
         let compact: Vec<_> = self
             .led_brightness

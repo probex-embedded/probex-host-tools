@@ -236,13 +236,27 @@ impl App {
                     ));
                 }
                 ui.label(format!("Endpoint: {}", self.mission.embedded_mcp_url));
-                ui.label(format!("Bearer token: {}", self.mission.embedded_mcp_token));
-                let config = serde_json::json!({
-                    "url": self.mission.embedded_mcp_url,
-                    "headers": {
-                        "Authorization": format!("Bearer {}", self.mission.embedded_mcp_token)
-                    }
-                });
+                let has_token = !self.mission.embedded_mcp_token.is_empty();
+                if has_token {
+                    ui.label(format!("Bearer token: {}", self.mission.embedded_mcp_token));
+                } else {
+                    ui.weak(l.t(
+                        "Loopback open mode (no Bearer token required on 127.0.0.1).",
+                        "本机回环免令牌模式（127.0.0.1 免鉴权直连）。",
+                    ));
+                }
+                let config = if has_token {
+                    serde_json::json!({
+                        "url": self.mission.embedded_mcp_url,
+                        "headers": {
+                            "Authorization": format!("Bearer {}", self.mission.embedded_mcp_token)
+                        }
+                    })
+                } else {
+                    serde_json::json!({
+                        "url": self.mission.embedded_mcp_url
+                    })
+                };
                 let config = serde_json::to_string_pretty(&config).unwrap_or_default();
                 kit::code(ui, &config);
                 ui.horizontal_wrapped(|ui| {
@@ -262,11 +276,67 @@ impl App {
                 });
             } else if self.async_ops.embedded_mcp_pending() {
                 ui.spinner();
-            } else if ui
-                .button(l.t("Start embedded MCP", "启动内嵌 MCP"))
-                .clicked()
-            {
-                self.start_embedded_mcp();
+            } else {
+                let mut prefs_changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(l.t("Port", "端口"));
+                    let mut port = self.prefs.mcp_http_port_or_default();
+                    if ui
+                        .add(egui::DragValue::new(&mut port).range(1024..=65535))
+                        .changed()
+                    {
+                        self.prefs.mcp_http_port = port;
+                        prefs_changed = true;
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.prefs.mcp_http_require_auth,
+                            l.t(
+                                "Require Bearer token (optional on localhost)",
+                                "需要 Bearer 令牌（本机可选）",
+                            ),
+                        )
+                        .changed()
+                    {
+                        if self.prefs.mcp_http_require_auth
+                            && self.prefs.mcp_http_token.trim().is_empty()
+                        {
+                            if let Ok(token) = crate::embedded_mcp::fresh_token() {
+                                self.prefs.mcp_http_token = token;
+                            }
+                        }
+                        prefs_changed = true;
+                    }
+                });
+                if self.prefs.mcp_http_require_auth {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(l.t("Token", "令牌"));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.prefs.mcp_http_token)
+                                    .desired_width(260.0),
+                            )
+                            .changed()
+                        {
+                            prefs_changed = true;
+                        }
+                        if ui.button(l.t("Regenerate", "重新生成")).clicked() {
+                            if let Ok(token) = crate::embedded_mcp::fresh_token() {
+                                self.prefs.mcp_http_token = token;
+                                prefs_changed = true;
+                            }
+                        }
+                    });
+                }
+                if prefs_changed {
+                    self.save_prefs();
+                }
+                if ui
+                    .button(l.t("Start embedded MCP", "启动内嵌 MCP"))
+                    .clicked()
+                {
+                    self.start_embedded_mcp();
+                }
             }
         }
         #[cfg(not(feature = "embedded-mcp-http"))]
@@ -429,12 +499,13 @@ mod ai_box_tests {
         }
         assert!(app.page == Page::Programmer);
         assert!(
-            before == (
-                app.selected.clone(),
-                app.hpm_board.clone(),
-                app.program_mode,
-                app.probe_selection_revision
-            )
+            before
+                == (
+                    app.selected.clone(),
+                    app.hpm_board.clone(),
+                    app.program_mode,
+                    app.probe_selection_revision
+                )
         );
         assert!(!app.target_actions.has_confirmation() && !app.transfer_busy());
         assert!(app.embedded_mcp.is_none());

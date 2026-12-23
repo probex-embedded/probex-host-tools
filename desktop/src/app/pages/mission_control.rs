@@ -362,13 +362,37 @@ impl App {
             return;
         }
         self.mission.embedded_mcp_error = None;
+        let port = self.prefs.mcp_http_port_or_default();
+        let token = if self.prefs.mcp_http_require_auth {
+            if self.prefs.mcp_http_token.trim().is_empty() {
+                match crate::embedded_mcp::fresh_token() {
+                    Ok(generated) => {
+                        self.prefs.mcp_http_token = generated;
+                        self.save_prefs();
+                    }
+                    Err(error) => {
+                        self.error = Some(error);
+                        return;
+                    }
+                }
+            }
+            Some(self.prefs.mcp_http_token.clone())
+        } else {
+            None
+        };
         self.run_async(
             crate::app::async_ops::Operation::EmbeddedMcp,
-            || crate::embedded_mcp::EmbeddedMcp::start(std::net::Ipv4Addr::LOCALHOST.into(), 8765),
+            move || {
+                crate::embedded_mcp::EmbeddedMcp::start(
+                    std::net::Ipv4Addr::LOCALHOST.into(),
+                    port,
+                    token,
+                )
+            },
             |app, result| match result {
                 Ok(server) => {
                     app.mission.embedded_mcp_url = server.url.clone();
-                    app.mission.embedded_mcp_token = server.token.clone();
+                    app.mission.embedded_mcp_token = server.token.clone().unwrap_or_default();
                     app.embedded_mcp = Some(server);
                 }
                 Err(error) => app.mission.embedded_mcp_error = Some(error),

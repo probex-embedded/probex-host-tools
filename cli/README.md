@@ -165,11 +165,26 @@ On STM32F1, a failed operation may report the device capacity or option byte sta
 | Command | Behavior |
 |---|---|
 | `probes` | List connected ProbeX adapters with product name, serial number, and USB `BUS:ADDR` handle |
+| `uf2-update <IMAGE>` | Update an HPM5E00EVK probe over USB and verify the running firmware. |
+| `enter-uf2` | Restart a supported USB probe in UF2 mode after closing debug sessions. Copy the matching application UF2 to its mounted drive. |
 | `probe-info` | Print JSON describing probe identity, advertised debug interfaces and supported clocks, firmware/hardware version, debug port state, VTref/IO voltage, and USB diagnostics. Works both standalone and mid-session; fields the probe cannot report appear under `query_errors` |
 | `devices` | List target boards, part numbers, hart counts, and supported debug interfaces in the catalog |
 | `connect` | Re-run interactive probe/target setup from the shell (retains your previously chosen board as default if an earlier probe check failed) |
 | `status` | Show current session and target halt/run status |
 | `disconnect` | Release the currently held debug session so you can `connect` to another target |
+
+**Update ProbeX Ethernet firmware over USB**
+
+Use an HPM5E00EVK image built for the 64 KiB bootloader. Replace the example serial with the USB serial from `probes`. The command enters UF2 mode, writes on the same USB port and checks the running build after restart.
+
+```sh
+probex-cli probes
+probex-cli --daemon off --probe PXETH-9B6FCEF2 uf2-update probex-eth.uf2
+```
+
+Linux uses USB MSC WRITE(10) directly and needs USB access to 34b7:8003 and 34b7:2001. No mount or UDisks2 is required. Windows and macOS first try direct USB MSC. When the system owns the interface, Windows uses SCSI pass-through and macOS writes raw sectors via the MSC driver. No drive letter or mount point is needed. Administrator or sudo access may be required. macOS may unmount the selected loader if busy.
+
+ProbeX Ethernet releases USB ownership with `RESET_SESSION` when the owning session closes. With `--daemon off`, a standalone USB `probe-info` can be followed immediately by TCP `probe-info`. Active debug sessions keep ownership. Update probexd as well if it owns the connection. An interrupted client may leave the 30-second idle timeout in effect.
 
 Inspect a probe from another terminal without attaching to a target chip:
 

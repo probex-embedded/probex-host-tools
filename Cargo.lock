@@ -2059,7 +2059,11 @@ name = "probex-cli"
 version = "0.2.1"
 dependencies = [
  "clap",
+ "core-foundation 0.10.1",
  "ctrlc",
+ "io-kit-sys",
+ "libc",
+ "nusb",
  "object 0.40.0",
  "probex-core",
  "probex-cortex",
@@ -2071,6 +2075,7 @@ dependencies = [
  "probex-transport-native",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

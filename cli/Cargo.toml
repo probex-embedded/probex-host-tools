@@ -30,3 +30,14 @@ serde_json = "1.0"
 
 [lints]
 workspace = true
+
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+nusb = "0.2.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_IscsiDisc", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
+io-kit-sys = "0.5.0"
+libc = "0.2"

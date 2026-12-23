@@ -264,7 +264,8 @@ fn handle_worker_jsonrpc(
             .last()
             .is_some_and(|frame| frame.get("result").is_some());
     if init_succeeded {
-        mcp.context_mut().close_all();
+        // Keep open debug sessions alive across HTTP client reconnects; only
+        // clear stale cancellation tokens. Explicit DELETE still closes sessions.
         mcp.context_mut().cancel_requests.lock().unwrap().clear();
     }
     let response_session_id = {

@@ -28,6 +28,21 @@
 - The native window, sidebar, and Linux launcher use the same ProbeX amber
   icon. Linux packages include a desktop entry and a matching icon.
 
+### AI Control and MCP
+
+- The AI activity indicator reflects recent tool events, not just an open debug
+  session. The activity log distinguishes started, completed and failed calls.
+  Connection feedback belongs to the executable and probe that were checked;
+  a stopped embedded listener shows its reason and can be started again.
+- The stdio and embedded panels show the analysis and monitoring tools reported
+  by their respective catalogs. An older executable can still connect without
+  reporting its build capabilities. If embedded Cortex-M Flash programming was
+  not compiled in, **Open Programmer** opens the manual workflow without
+  selecting a target or starting an operation.
+- View results distinguish a local MCP cache update from an acknowledgement by
+  the Desktop broker. A broker acknowledgement does not mean a window has
+  rendered. In direct mode, activity and views do not appear in Desktop.
+
 ### Verification and known issue
 
 - Linux release build and automated Desktop tests cover the Flash map, inline

@@ -269,6 +269,28 @@ fn enabled_tools(toolset: Toolset) -> impl Iterator<Item = &'static ToolSpec> {
     })
 }
 
+/// Catalog snapshot only. Listed operations still depend on the session, target
+/// and effective permissions; this description never grants access.
+pub fn surface_profile(toolset: Toolset) -> Value {
+    let mut analysis = Vec::new();
+    let mut monitoring = Vec::new();
+    for tool in enabled_tools(toolset) {
+        match tool.name {
+            "probex_symbol_inspect" | "probex_peripheral_read" | "probex_diagnose_fault" => {
+                analysis.push(tool.name);
+            }
+            "probex_rtt" | "probex_cpu_monitor" | "probex_view" => monitoring.push(tool.name),
+            _ => {}
+        }
+    }
+    json!({
+        "version": 1,
+        "analysis": analysis,
+        "monitoring": monitoring,
+        "cortex_m_flash_programming_compiled": crate::CORTEX_M_FLASH_ENABLED
+    })
+}
+
 pub fn tools_for(ctx: &McpContext) -> Vec<ToolSpec> {
     enabled_tools(ctx.toolset).cloned().collect()
 }

@@ -10,7 +10,27 @@ use std::{
 
 use serde_json::{json, Value};
 
-pub fn check(program: &str, debugger: &str) -> Result<usize, String> {
+#[derive(Debug)]
+pub struct Catalog {
+    pub count: usize,
+    pub profile: Option<Value>,
+}
+
+impl Catalog {
+    pub(crate) fn from_list(reply: &Value) -> Result<Self, String> {
+        let count = reply["tools"]
+            .as_array()
+            .ok_or("Invalid MCP tools/list result")?
+            .len();
+        let profile = reply["_meta"]
+            .get("io.github.probex-embedded/capabilities")
+            .filter(|p| p["version"] == 1)
+            .cloned();
+        Ok(Self { count, profile })
+    }
+}
+
+pub fn check(program: &str, debugger: &str) -> Result<Catalog, String> {
     let mut command = Command::new(program);
     command
         .args(["--probe", debugger])
@@ -63,10 +83,7 @@ pub fn check(program: &str, debugger: &str) -> Result<usize, String> {
         send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
         send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))?;
         let reply = read(2)?;
-        reply["tools"]
-            .as_array()
-            .map(Vec::len)
-            .ok_or("Invalid MCP tools/list result".into())
+        Catalog::from_list(&reply)
     })();
     drop(input);
     let _ = process.kill();

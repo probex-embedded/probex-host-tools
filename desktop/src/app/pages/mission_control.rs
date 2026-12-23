@@ -170,20 +170,28 @@ impl App {
 
     fn collaboration_status_card(&mut self, ui: &mut egui::Ui, l: Language) {
         let palette = kit::SemanticPalette::from_visuals(ui.visuals());
-        let (control, control_color) = if self.mission.human_control {
-            (l.t("Human control", "人工控制中"), palette.success)
-        } else if self
-            .mission
-            .sessions
-            .values()
-            .any(|session| session.control_holder.is_some())
-        {
-            (l.t("AI debugging", "AI 调试中"), palette.success)
+        // A lease identifies a client, not its role or the target's execution state.
+        let selected = self.selected_probe_key();
+        let held = self.mission.sessions_valid
+            && self.mission.sessions.values().any(|s| {
+                s.control_holder.is_some()
+                    && if self.selected.is_empty() {
+                        true // No probe selected: report the overall daemon state.
+                    } else {
+                        selected.as_ref() == Some(&s.probe)
+                    }
+            });
+        let control = if !self.mission.sessions_valid {
+            l.t("Unknown", "未知")
+        } else if held {
+            l.t("Control lease held", "控制权已被占用")
         } else {
-            (
-                l.t("Idle (human priority)", "空闲（人工优先）"),
-                ui.visuals().weak_text_color(),
-            )
+            l.t("No control lease", "无人持有控制权")
+        };
+        let control_color = if held {
+            palette.primary
+        } else {
+            ui.visuals().weak_text_color()
         };
         let (policy, policy_color) =
             if self.mission.daemon.is_external() && !self.mission.approvals_allowed() {
@@ -353,35 +361,51 @@ impl App {
         if self.embedded_mcp.is_some() {
             return;
         }
+        self.mission.embedded_mcp_error = None;
         self.run_async(
             crate::app::async_ops::Operation::EmbeddedMcp,
             || crate::embedded_mcp::EmbeddedMcp::start(std::net::Ipv4Addr::LOCALHOST.into(), 8765),
             |app, result| match result {
                 Ok(server) => {
-                    app.mission.embedded_mcp_running = true;
                     app.mission.embedded_mcp_url = server.url.clone();
                     app.mission.embedded_mcp_token = server.token.clone();
                     app.embedded_mcp = Some(server);
                 }
-                Err(error) => app.error = Some(error),
+                Err(error) => app.mission.embedded_mcp_error = Some(error),
             },
         );
     }
 
     #[cfg(feature = "embedded-mcp-http")]
+    pub(crate) fn poll_embedded_mcp(&mut self) {
+        let Some(result) = self.embedded_mcp.as_mut().and_then(|s| s.finished_result()) else {
+            return;
+        };
+        self.embedded_mcp = None;
+        self.mission.embedded_mcp_url.clear();
+        self.mission.embedded_mcp_token.clear();
+        let stopped = self
+            .prefs
+            .language
+            .t("MCP listener stopped", "MCP 监听器已停止");
+        self.mission.embedded_mcp_error = Some(match result {
+            Ok(()) => stopped.to_owned(),
+            Err(reason) => format!("{stopped}: {reason}"),
+        });
+    }
+
+    #[cfg(feature = "embedded-mcp-http")]
     pub(crate) fn stop_embedded_mcp(&mut self) {
         if let Some(mut server) = self.embedded_mcp.take() {
-            self.mission.embedded_mcp_running = false;
+            self.mission.embedded_mcp_error = None;
+            self.mission.embedded_mcp_url.clear();
             self.mission.embedded_mcp_token.clear();
             self.run_async(
                 crate::app::async_ops::Operation::EmbeddedMcp,
-                move || {
-                    server.stop();
-                    Ok(())
-                },
+                move || server.stop(),
                 |app, result| {
                     if let Err(error) = result {
-                        app.error = Some(error);
+                        app.mission.embedded_mcp_error = Some(error);
                     }
                 },
             );

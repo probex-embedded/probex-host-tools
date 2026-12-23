@@ -350,3 +350,41 @@ fn timeline_trace_is_bounded_by_the_span_limit() {
     assert_eq!(state.view_trace.len(), VIEW_TRACE_LIMIT);
     assert_eq!(state.view_trace[0].start_ms, 32.0);
 }
+
+#[test]
+fn ai_box_activity_indicator_counts_agent_events_only() {
+    let mut state = MissionControlState::new(status(), None);
+    state.apply_event(BrokerEvent::AgentActivity {
+        op_id: 1,
+        agent_name: "fixture".into(),
+        tool: "fixture".into(),
+        summary: String::new(),
+        phase: "completed".into(),
+    });
+    let at = state.last_agent_activity.unwrap();
+    assert!(state.recent_agent_activity(at));
+    state.apply_event(BrokerEvent::ApprovalResolved {
+        req_id: 1,
+        resolution: ApprovalResolution::TimedOut,
+    });
+    assert!(!state.recent_agent_activity(at + Duration::from_secs(31)));
+    state.replace_daemon(status(), None);
+    assert!(!state.recent_agent_activity(at));
+}
+
+#[test]
+fn ai_box_failed_tool_event_does_not_report_success() {
+    let mut state = MissionControlState::new(status(), None);
+    for phase in ["started", "completed", "failed"] {
+        state.apply_event(BrokerEvent::AgentActivity {
+            op_id: 3,
+            agent_name: "fixture".into(),
+            tool: "mock".into(),
+            summary: "fixture status".into(),
+            phase: phase.into(),
+        });
+        let last = state.activity.back().unwrap();
+        assert_eq!(last.ok, phase != "failed");
+        assert_eq!(last.kind, format!("agent:3:{phase}"));
+    }
+}

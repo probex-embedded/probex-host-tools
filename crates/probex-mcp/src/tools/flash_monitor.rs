@@ -19,7 +19,11 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "probex_flash",
-            description: "Flash operations on HPMicro/WCH RISC-V or Cortex-M DFP targets (geometry, read, verify, erase, program).",
+            description: if crate::CORTEX_M_FLASH_ENABLED {
+                "Flash operations on HPMicro/WCH RISC-V targets. Cortex-M DFP targets support program only."
+            } else {
+                "Flash operations on HPMicro/WCH RISC-V targets. Cortex-M Flash programming is not included in this MCP build."
+            },
             input_schema: json!({
                 "type": "object",
                 "properties": {

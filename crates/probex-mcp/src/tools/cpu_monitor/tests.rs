@@ -3,6 +3,20 @@
 use super::*;
 use crate::cpu_trace::{CpuTraceEvent, CpuTraceEventKind, CPU_TRACE_TASK_NONE};
 
+#[test]
+fn desktop_delivery_tracks_the_last_broker_reply_not_sampling_activity() {
+    let mut status = CpuMonitorStatus::default();
+    assert_eq!(status.desktop_delivery(false), "unavailable");
+    assert_eq!(status.desktop_delivery(true), "pending");
+    status.events = 42;
+    assert_eq!(status.desktop_delivery(true), "pending");
+    status.samples = 1;
+    assert_eq!(status.desktop_delivery(true), "broker_accepted");
+    status.publish_failed = true;
+    assert_eq!(status.desktop_delivery(true), "unconfirmed");
+    assert_eq!(status.desktop_delivery(false), "unavailable");
+}
+
 fn spec() -> CpuSpec {
     build_spec(
         &json!({

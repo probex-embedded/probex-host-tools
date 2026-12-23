@@ -63,11 +63,27 @@ pub(crate) struct CpuMonitorStatus {
     pub buffered_bytes: usize,
     pub last_stats: Option<Value>,
     pub last_error: Option<String>,
+    publish_failed: bool,
+}
+
+impl CpuMonitorStatus {
+    fn desktop_delivery(&self, daemon_connected: bool) -> &'static str {
+        if !daemon_connected {
+            "unavailable"
+        } else if self.publish_failed {
+            "unconfirmed"
+        } else if self.samples > 0 {
+            "broker_accepted"
+        } else {
+            "pending"
+        }
+    }
 }
 
 pub(crate) struct CpuMonitor {
     source_session: u64,
     view_id: u64,
+    daemon_connected: bool,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<CpuMonitorStatus>>,
     worker: Option<JoinHandle<()>>,
@@ -86,6 +102,7 @@ impl CpuMonitor {
             "session_id": self.source_session,
             "view_id": self.view_id,
             "state": if self.running() { "running" } else { "stopped" },
+            "desktop_delivery": status.desktop_delivery(self.daemon_connected),
             "polls": status.polls,
             "bytes": status.bytes,
             "events": status.events,
@@ -351,7 +368,7 @@ fn source_from_args(ctx: &mut McpContext, args: &Value) -> Result<Source, ToolEr
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "probex_cpu_monitor",
-        description: "Consume ProbeX CPU trace records from an RTT up-channel, aggregate CPU/ISR/task utilization, and publish a CPU Resource ViewBatch to probexd/Desktop.",
+        description: "Consume ProbeX CPU trace records from an RTT up-channel, aggregate CPU/ISR/task utilization, and report CPU resource samples. Desktop publication requires a daemon connection.",
         input_schema: json!({
             "type": "object",
             "required": ["action"],
@@ -490,12 +507,16 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
                     if let Some((layout, payload)) =
                         aggregator.emit(&worker_spec, force, stats.as_ref())
                     {
-                        match client.request(&IpcRequest::PublishView {
+                        let published = client.request(&IpcRequest::PublishView {
                             view_id,
                             layout,
                             signals: worker_spec.signals.clone(),
                             samples: payload,
-                        }) {
+                        });
+                        if !matches!(&published, Ok(IpcResponse::Ok)) {
+                            worker_status.lock().unwrap().publish_failed = true;
+                        }
+                        match published {
                             Ok(IpcResponse::Ok) => {
                                 worker_status.lock().unwrap().samples += 1;
                                 last_publish = Instant::now();
@@ -526,6 +547,7 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
     ctx.cpu_monitor = Some(CpuMonitor {
         source_session,
         view_id,
+        daemon_connected: ctx.client.is_daemon(),
         stop,
         status,
         worker: Some(worker),

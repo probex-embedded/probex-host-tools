@@ -325,9 +325,11 @@ impl App {
                                         ui.close();
                                     }
                                     ui.separator();
+                                    let discovered = self.discovered_probes();
                                     let mut visible = self
                                         .devices
                                         .iter()
+                                        .chain(&discovered)
                                         .filter(|d| d.id.starts_with("tcp://") == self.tcp_mode)
                                         .peekable();
                                     if !tcp && visible.peek().is_none() {

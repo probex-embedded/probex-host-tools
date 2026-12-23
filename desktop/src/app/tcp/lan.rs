@@ -15,11 +15,11 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Ord, PartialOrd)]
 pub(crate) struct Interface {
     name: String,
-    local: Ipv4Net,
+    pub(in crate::app) local: Ipv4Net,
 }
 
 impl Interface {
-    pub(super) fn label(&self) -> String {
+    pub(in crate::app) fn label(&self) -> String {
         format!(
             "{} · {} · {}",
             self.name,
@@ -106,10 +106,10 @@ pub(super) fn interfaces() -> Result<Vec<Interface>, String> {
 
 #[derive(Default)]
 pub(crate) struct Lan {
-    pub(super) interfaces: Vec<Interface>,
-    pub(super) selected: Option<Interface>,
+    pub(in crate::app) interfaces: Vec<Interface>,
+    pub(in crate::app) selected: Option<Interface>,
     pub(super) error: Option<String>,
-    pub(super) scan: Option<Arc<Scan>>,
+    pub(in crate::app) scan: Option<Arc<Scan>>,
 }
 
 impl Lan {
@@ -174,7 +174,7 @@ fn responds(socket: Socket, ip: Ipv4Addr) -> bool {
 pub(crate) struct Scan {
     stop: AtomicBool,
     done: AtomicUsize,
-    pub(super) found: Mutex<Vec<Ipv4Addr>>,
+    pub(in crate::app) found: Mutex<Vec<Ipv4Addr>>,
 }
 
 impl Scan {

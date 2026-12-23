@@ -6,7 +6,7 @@ pub(super) mod lan;
 
 const PREFIX: &str = "tcp://";
 
-fn endpoint(input: &str) -> Option<ProbeInfo> {
+pub(super) fn endpoint(input: &str) -> Option<ProbeInfo> {
     let input = input.trim();
     let addr = input.strip_prefix(PREFIX).unwrap_or(input);
     let (host, port) = addr.rsplit_once(':').unwrap_or((addr, "7799"));
@@ -76,6 +76,20 @@ impl App {
         self.run_async(Operation::Interfaces, lan::interfaces, |app, result| {
             app.lan.install(result);
         });
+    }
+
+    // Scan results belong to the current interface. Only keep a device in
+    // the regular inventory once the user has chosen it.
+    pub(super) fn discovered_probes(&self) -> Vec<ProbeInfo> {
+        let Some(scan) = self.lan.scan.as_ref().filter(|_| self.tcp_mode) else {
+            return Vec::new();
+        };
+        let mut ips = scan.found.lock().unwrap().clone();
+        ips.sort_unstable();
+        ips.into_iter()
+            .filter_map(|ip| endpoint(&ip.to_string()))
+            .filter(|probe| !self.devices.iter().any(|p| p.id == probe.id))
+            .collect()
     }
 
     fn lan_controls(&mut self, ui: &mut egui::Ui, enabled: bool) {
@@ -175,6 +189,12 @@ impl App {
                         "未发现响应 7799 端口的 ProbeX。自定义端口请在上方输入地址和端口。",
                     ));
                 }
+            } else if self.hardware.is_none() {
+                ui.strong(format!(
+                    "{} · {}",
+                    l.t("ProbeX devices found", "已发现 ProbeX 探针"),
+                    found.len()
+                ));
             } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(l.t("LAN probes", "局域网探针"));
@@ -272,9 +292,6 @@ impl App {
         if self.selected == id {
             self.inspect();
             return;
-        }
-        if !self.devices.iter().any(|p| p.id == id) {
-            self.devices.push(probe);
         }
         self.select_probe(id);
     }

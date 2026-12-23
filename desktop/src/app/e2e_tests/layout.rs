@@ -810,3 +810,115 @@ fn debugger_shows_address_and_lan_discovery_only_in_tcp_mode() {
         }
     }
 }
+
+#[test]
+fn discovered_probe_is_listed_without_a_previous_connection() {
+    let ctx = test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.page = Page::Debugger;
+    app.tcp_mode = true;
+    let scan = Arc::new(crate::app::tcp::lan::Scan::default());
+    scan.found
+        .lock()
+        .unwrap()
+        .push("192.0.2.7".parse().unwrap());
+    app.lan.scan = Some(scan);
+    let shapes = render_settled(&mut app, &ctx, [1024., 768.]);
+    let texts = text_shapes(&shapes);
+    assert!(texts
+        .iter()
+        .any(|(text, _, _)| text == "tcp://192.0.2.7:7799"));
+    assert!(app.selected.is_empty());
+    assert!(app.devices.is_empty());
+    app.select_probe("tcp://192.0.2.7:7799".into());
+    assert!(app.discovered_probes().is_empty());
+    assert_eq!(app.selected_debugger().unwrap().id, app.selected);
+}
+
+#[test]
+#[ignore = "requires PROBEX_TCP_HIL on a connected ProbeX lab LAN"]
+fn desktop_lan_discovery_renders_real_probe() {
+    let target = std::env::var("PROBEX_TCP_HIL").unwrap();
+    let addr: std::net::SocketAddrV4 = target.trim_start_matches("tcp://").parse().unwrap();
+    let ctx = test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.prefs.language = Language::Chinese;
+    app.page = Page::Debugger;
+    app.switch_transport(true);
+    await_frame(&mut app, &ctx, |app| {
+        !app.async_ops
+            .in_flight(crate::app::async_ops::Operation::Interfaces)
+    });
+    app.lan.selected = app
+        .lan
+        .interfaces
+        .iter()
+        .find(|i| i.local.contains(addr.ip()))
+        .cloned();
+    println!("selected {}", app.lan.selected.as_ref().unwrap().label());
+    let render = |app: &mut App| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280., 800.),
+            )),
+            ..Default::default()
+        };
+        text_shapes(&ctx.run(input, |ctx| app.update_frame(ctx)).shapes)
+    };
+    let click = |app: &mut App, pos: egui::Pos2| {
+        for pressed in [true, false] {
+            run_events(
+                app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    render(&mut app);
+    let pos = render(&mut app)
+        .into_iter()
+        .find(|(s, _, _)| s == "扫描局域网")
+        .unwrap()
+        .1
+        .center();
+    click(&mut app, pos);
+    assert!(app.lan.scan.is_some());
+    await_frame(&mut app, &ctx, |app| {
+        !app.async_ops
+            .in_flight(crate::app::async_ops::Operation::LanDiscovery)
+    });
+    render(&mut app);
+    let labels = render(&mut app);
+    let row = labels
+        .iter()
+        .find(|(text, rect, clip)| text == &target && clip.intersects(*rect))
+        .expect("missing probe row")
+        .1;
+    let button = labels
+        .iter()
+        .filter(|(s, _, _)| s == "连接")
+        .min_by_key(|(_, r, _)| (r.center().y - row.center().y).abs() as u32)
+        .unwrap()
+        .1;
+    app.runtime = RuntimeClient::open();
+    click(&mut app, button.center());
+    assert_eq!(app.selected, target);
+    await_frame(&mut app, &ctx, |app| app.inspection_task.is_none());
+    let hw = app
+        .hardware
+        .as_ref()
+        .unwrap_or_else(|| panic!("{:?}", app.error));
+    println!("{} {:?}", app.selected, hw.build);
+    assert_eq!(hw.build.as_ref().unwrap().profile_name, "hpm5e00evk");
+}

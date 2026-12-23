@@ -58,6 +58,7 @@ impl App {
                 l,
                 &mut self.prefs.theme,
                 &mut self.prefs.use_native_decorations,
+                crate::shared::prefs::desktop_sidebar_colors,
             );
         });
         if old_native != self.prefs.use_native_decorations {

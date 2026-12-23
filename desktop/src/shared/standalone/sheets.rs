@@ -90,7 +90,10 @@ impl<T: StandaloneTool> StandaloneShell<T> {
         kit::card(ui, l.t("Appearance", "外观"), |ui| {
             let (lang_val, theme, native) = self.tool.prefs_mut();
             let current_lang = *lang_val;
-            draw_appearance_controls(ui, current_lang, theme, native);
+            draw_appearance_controls(ui, current_lang, theme, native, |theme, _| {
+                let (surface, _, _, accent) = chrome_palette(theme);
+                (surface, accent)
+            });
         });
         let (new_lang, new_theme, new_native) = (
             self.tool.language(),

@@ -1,37 +1,55 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 use super::*;
-pub(crate) use crate::shared::prefs::chrome_palette;
-use kit::icons::{nav_button, Icon};
+use crate::shared::prefs::desktop_sidebar_colors;
+use kit::icons::{nav_button, Icon, NavInk};
 
-fn apply_chrome_visuals(
-    ui: &mut egui::Ui,
-    chrome: Color32,
-    text: Color32,
-    muted: Color32,
-    accent: Color32,
-) {
-    let visuals = ui.visuals_mut();
-    visuals.dark_mode = true;
-    visuals.override_text_color = Some(text);
-    visuals.weak_text_color = Some(muted);
-    visuals.hyperlink_color = accent;
-    visuals.window_fill = chrome;
-    visuals.window_stroke = egui::Stroke::new(1_f32, chrome.lerp_to_gamma(text, 0.22));
-    visuals.selection.bg_fill = chrome.lerp_to_gamma(text, 0.13);
-    visuals.selection.stroke = egui::Stroke::NONE;
-    for (widget, mix) in [
-        (&mut visuals.widgets.inactive, 0.),
-        (&mut visuals.widgets.hovered, 0.09),
-        (&mut visuals.widgets.active, 0.16),
-        (&mut visuals.widgets.open, 0.12),
-    ] {
-        let fill = chrome.lerp_to_gamma(text, mix);
-        widget.weak_bg_fill = fill;
-        widget.bg_fill = fill;
-        widget.bg_stroke = egui::Stroke::NONE;
-        widget.fg_stroke.color = text;
-    }
+fn paint_brand(ui: &egui::Ui, rect: egui::Rect) {
+    let key = egui::Id::new("probex-brand-texture");
+    let texture: egui::TextureHandle = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_else(|| {
+        let icon = crate::brand_icon();
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        );
+        let texture = ui
+            .ctx()
+            .load_texture("ProbeX", image, egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(key, texture.clone()));
+        texture
+    });
+    ui.painter().image(
+        texture.id(),
+        rect,
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        Color32::WHITE,
+    );
+}
+
+// Color only the navigation taxonomy; activity/approval dots keep their status colors.
+fn navigation_inks(v: &egui::Visuals, marker: Color32) -> [NavInk; 3] {
+    let (text, muted) = (v.text_color(), v.weak_text_color());
+    let (blue, teal) = if v.dark_mode {
+        (
+            Color32::from_rgb(134, 179, 239),
+            Color32::from_rgb(116, 202, 187),
+        )
+    } else {
+        (
+            Color32::from_rgb(45, 86, 138),
+            Color32::from_rgb(27, 104, 94),
+        )
+    };
+    let ink = |glyph, label| NavInk {
+        glyph,
+        label,
+        marker,
+    };
+    [
+        ink(muted.lerp_to_gamma(blue, 0.83), text),
+        ink(muted.lerp_to_gamma(teal, 0.83), text),
+        ink(muted, muted.lerp_to_gamma(text, 0.20)),
+    ]
 }
 
 fn toolbar_divider(ui: &mut egui::Ui) {
@@ -44,9 +62,12 @@ impl App {
     pub(crate) fn navigation(&mut self, ctx: &egui::Context, radius: u8) {
         let l = self.prefs.language;
         let compact = self.prefs.nav_collapsed || ctx.screen_rect().width() < 600.;
-        let (chrome, text, muted, accent) = chrome_palette(self.prefs.theme);
+        let style = ctx.style();
+        let v = &style.visuals;
+        let (chrome, marker) = desktop_sidebar_colors(self.prefs.theme, v);
+        let (text, muted) = (v.text_color(), v.weak_text_color());
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let hairline = egui::Stroke::new(1_f32, chrome.lerp_to_gamma(text, 0.14));
+        let hairline = v.window_stroke;
         egui::SidePanel::left("main-navigation")
             .show_separator_line(false)
             .frame(
@@ -67,7 +88,7 @@ impl App {
             .exact_width(if compact { 48. } else { 172. })
             .resizable(false)
             .show(ctx, |ui| {
-                apply_chrome_visuals(ui, chrome, text, muted, accent);
+                ui.visuals_mut().window_fill = chrome;
                 ui.spacing_mut().item_spacing.y = 3.;
                 let panel_rect = ui.max_rect();
                 let full_x = (panel_rect.left() - 8.)..=(panel_rect.right() + 8.);
@@ -85,20 +106,6 @@ impl App {
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             let tile_size = egui::vec2(26., 26.);
-                            let paint_brand_tile = |ui: &mut egui::Ui, rect: egui::Rect| {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    6.,
-                                    chrome.lerp_to_gamma(accent, 0.16),
-                                );
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    6.,
-                                    egui::Stroke::new(1_f32, accent.linear_multiply(0.36)),
-                                    egui::StrokeKind::Inside,
-                                );
-                                kit::draw_chip(ui, rect.center(), accent);
-                            };
                             if compact {
                                 ui.with_layout(
                                     egui::Layout::centered_and_justified(
@@ -109,7 +116,7 @@ impl App {
                                             tile_size,
                                             egui::Sense::click_and_drag(),
                                         );
-                                        paint_brand_tile(ui, rect);
+                                        paint_brand(ui, rect);
                                         if !self.prefs.use_native_decorations {
                                             kit::handle_window_drag(ui, &response, maximized);
                                         }
@@ -126,7 +133,7 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 6.;
                                 let (tile_rect, tile_resp) = ui
                                     .allocate_exact_size(tile_size, egui::Sense::click_and_drag());
-                                paint_brand_tile(ui, tile_rect);
+                                paint_brand(ui, tile_rect);
                                 if !self.prefs.use_native_decorations {
                                     kit::handle_window_drag(ui, &tile_resp, maximized);
                                 }
@@ -141,7 +148,7 @@ impl App {
                                     egui::Align2::LEFT_CENTER,
                                     "ProbeX",
                                     egui::FontId::proportional(15.5),
-                                    Color32::WHITE,
+                                    text,
                                 );
                                 if !self.prefs.use_native_decorations {
                                     kit::handle_window_drag(ui, &drag_resp, maximized);
@@ -172,34 +179,42 @@ impl App {
                     .hline(full_x.clone(), header_rect.bottom() - 0.5, hairline);
                 ui.add_space(5.);
 
-                let groups: &[(&str, &[Page])] = &[
+                let [debug, observe, utilities] = navigation_inks(v, marker);
+                let groups: &[(&str, NavInk, &[Page])] = &[
                     (
                         l.t("DEBUG", "核心调试"),
+                        debug,
                         &[Page::Debugger, Page::Programmer, Page::Gdb, Page::Rtt],
                     ),
                     (
                         l.t("OBSERVE", "观测与协同"),
+                        observe,
                         &[Page::View, Page::Inspector, Page::MissionControl],
                     ),
                 ];
-                for (index, &(group, pages)) in groups.iter().enumerate() {
+                for (index, &(group, ink, pages)) in groups.iter().enumerate() {
                     if index != 0 {
                         ui.add_space(6.);
                     }
                     if !compact {
                         ui.horizontal(|ui| {
                             ui.add_space(6.);
-                            ui.label(egui::RichText::new(group).size(10.).strong().color(muted));
+                            ui.label(
+                                egui::RichText::new(group)
+                                    .size(10.)
+                                    .strong()
+                                    .color(ink.glyph),
+                            );
                         });
                     }
                     for &page in pages {
-                        self.nav_item(ui, page, compact);
+                        self.nav_item(ui, page, compact, ink);
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    self.nav_item(ui, Page::About, compact);
-                    self.nav_item(ui, Page::Help, compact);
-                    self.nav_item(ui, Page::Settings, compact);
+                    self.nav_item(ui, Page::About, compact, utilities);
+                    self.nav_item(ui, Page::Help, compact, utilities);
+                    self.nav_item(ui, Page::Settings, compact, utilities);
                     ui.add_space(4.);
                     let sep_y = ui.cursor().bottom() - 2.;
                     ui.painter().hline(full_x, sep_y, hairline);
@@ -208,7 +223,7 @@ impl App {
             });
     }
 
-    fn nav_item(&mut self, ui: &mut egui::Ui, page: Page, compact: bool) {
+    fn nav_item(&mut self, ui: &mut egui::Ui, page: Page, compact: bool, ink: NavInk) {
         let palette = kit::SemanticPalette::from_visuals(ui.visuals());
         let approvals =
             (!self.mission.pending_approvals.is_empty()).then(|| self.mission.approvals_allowed());
@@ -228,6 +243,7 @@ impl App {
             compact,
             self.page == page,
             badge,
+            ink,
         )
         .clicked()
         {
@@ -618,6 +634,178 @@ fn sidebar_badge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_uses_the_original_window_logo_at_every_size_and_theme() {
+        use crate::shared::prefs::Theme;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::e2e_tests::mock_app(&ctx);
+        let mut seen = std::collections::HashSet::new();
+        let contrast = |a: Color32, b: Color32| {
+            let lum = |c: Color32| {
+                let c = egui::Rgba::from(c);
+                c.r() * 0.2126 + c.g() * 0.7152 + c.b() * 0.0722
+            };
+            let (a, b) = (lum(a), lum(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let mut cached = None;
+        for theme in [
+            Theme::Warm,
+            Theme::Graphite,
+            Theme::Navy,
+            Theme::Forest,
+            Theme::Contrast,
+        ] {
+            app.prefs.theme = theme;
+            ctx.set_visuals(theme.visuals());
+            for (width, collapsed) in [(900., false), (900., true), (380., false)] {
+                app.prefs.nav_collapsed = collapsed;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 650.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| app.navigation(ctx, 0),
+                );
+                let v = theme.visuals();
+                let (surface, marker) = desktop_sidebar_colors(theme, &v);
+                let [debug, observe, tools] = navigation_inks(&v, marker);
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.fill == surface && r.rect.height() >= 640. && r.rect.width() >= 47.)),
+                    "active sidebar has a stale background: {theme:?}"
+                );
+                let light = matches!(theme, Theme::Warm | Theme::Forest);
+                assert_eq!(egui::Rgba::from(surface).r() > 0.6, light);
+                for color in [
+                    debug.glyph,
+                    observe.glyph,
+                    tools.glyph,
+                    debug.label,
+                    tools.label,
+                ] {
+                    assert!(
+                        contrast(color, surface) >= 4.5,
+                        "sidebar ink {color:?} against {theme:?}"
+                    );
+                }
+                let strongest_fill = surface.lerp_to_gamma(debug.glyph, 0.23);
+                assert!(contrast(marker, strongest_fill) >= 3.);
+                if width == 900. && !collapsed {
+                    assert!(
+                        seen.insert(surface),
+                        "themes must have distinct sidebar surfaces"
+                    );
+                }
+                assert_ne!(debug.glyph, observe.glyph);
+                assert_ne!(tools.glyph, observe.glyph);
+                let rails = output.shapes.iter().filter(|s| matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.fill == debug.marker && r.rect.size() == egui::vec2(3., 16.)
+                )).count();
+                assert_eq!(
+                    rails, 1,
+                    "selection must be identifiable with or without text"
+                );
+                let texture: egui::TextureHandle = ctx
+                    .data(|d| d.get_temp(egui::Id::new("probex-brand-texture")))
+                    .unwrap();
+                let id = texture.id();
+                let upload = output.textures_delta.set.iter().find(|(t, _)| *t == id);
+                if let Some(previous) = cached {
+                    assert_eq!(id, previous);
+                    assert!(upload.is_none(), "brand texture was uploaded again");
+                } else {
+                    let egui::ImageData::Color(uploaded) = &upload.unwrap().1.image;
+                    let icon = crate::brand_icon();
+                    assert_eq!(
+                        uploaded.as_ref(),
+                        &egui::ColorImage::from_rgba_unmultiplied([128, 128], &icon.rgba)
+                    );
+                    cached = Some(id);
+                }
+                let mut matching = output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(m) if m.texture_id == id => Some(m),
+                    _ => None,
+                });
+                let mesh = matching.next().expect("brand not painted in this sidebar");
+                assert!(matching.next().is_none());
+                let bounds = mesh.calc_bounds();
+                assert_eq!(bounds.size(), egui::vec2(26., 26.));
+                assert!(bounds.max.x <= 48. && bounds.max.y <= 41.);
+                assert!(
+                    mesh.vertices.iter().all(|v| v.color == Color32::WHITE),
+                    "brand was tinted"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn changing_theme_in_appearance_repaints_sidebar_next_frame() {
+        use crate::shared::prefs::Theme;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::e2e_tests::mock_app(&ctx);
+        app.prefs.language = Language::English;
+        let draw = |app: &mut App, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1300., 1200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.navigation(ctx, 0);
+                    egui::CentralPanel::default().show(ctx, |ui| app.settings(ui));
+                },
+            )
+        };
+        for theme in [Theme::Graphite, Theme::Forest, Theme::Warm] {
+            let output = draw(&mut app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == theme.name(Language::English) => {
+                        Some(t.pos + egui::vec2(3., 5.))
+                    }
+                    _ => None,
+                })
+                .expect("appearance control");
+            for pressed in [true, false] {
+                draw(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.prefs.theme, theme);
+            let v = theme.visuals();
+            let (surface, _) = desktop_sidebar_colors(theme, &v);
+            let output = draw(&mut app, vec![]);
+            assert!(output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                if r.rect.height() >= 1190. && r.rect.width() < 200. && r.fill == surface)));
+        }
+    }
 
     #[test]
     fn sidebar_badges_reflect_active_gdb_console_watch_and_approvals() {

@@ -187,6 +187,14 @@ impl Icon {
     }
 }
 
+/// Navigation accent, independent of the operational status dot.
+#[derive(Clone, Copy)]
+pub struct NavInk {
+    pub glyph: Color32,
+    pub label: Color32,
+    pub marker: Color32,
+}
+
 pub fn nav_button(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -194,6 +202,7 @@ pub fn nav_button(
     compact: bool,
     selected: bool,
     badge: Option<Color32>,
+    ink: NavInk,
 ) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.), egui::Sense::click());
@@ -208,13 +217,16 @@ pub fn nav_button(
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, selected);
         let painter = ui.painter();
-        let accent = ui.visuals().hyperlink_color;
+        let surface = ui.visuals().window_fill;
+        let focused = response.has_focus();
+        let over = response.hovered();
         if selected {
-            painter.rect_filled(rect, 6., ui.visuals().selection.bg_fill);
+            let fill = surface.lerp_to_gamma(ink.glyph, if over { 0.23 } else { 0.16 });
+            painter.rect_filled(rect, 6., fill);
             painter.rect_stroke(
                 rect,
                 6.,
-                Stroke::new(1_f32, accent.linear_multiply(0.28)),
+                Stroke::new(1_f32, surface.lerp_to_gamma(ink.glyph, 0.35)),
                 egui::StrokeKind::Inside,
             );
             painter.rect_filled(
@@ -223,27 +235,33 @@ pub fn nav_button(
                     egui::vec2(3., rect.height() - 12.),
                 ),
                 1.5,
-                accent,
+                ink.marker,
             );
-        } else if response.hovered() || response.has_focus() {
+        } else if over || focused {
             painter.rect_filled(rect, 6., visuals.weak_bg_fill);
+        }
+        if focused {
+            painter.rect_stroke(
+                rect,
+                6.,
+                Stroke::new(1_f32, ink.glyph),
+                egui::StrokeKind::Inside,
+            );
         }
         let center = if compact {
             rect.center()
         } else {
             Pos2::new(rect.left() + 17., rect.center().y)
         };
-        let icon_color = if selected {
-            accent
-        } else if response.hovered() {
-            Color32::WHITE
+        let icon_color = if selected || over || focused {
+            ink.glyph.lerp_to_gamma(ui.visuals().text_color(), 0.22)
         } else {
-            visuals.text_color().linear_multiply(0.84)
+            ink.glyph
         };
-        let text_color = if selected || response.hovered() {
-            Color32::WHITE
+        let text_color = if selected || over || focused {
+            ui.visuals().text_color()
         } else {
-            visuals.text_color()
+            ink.label
         };
         icon.paint(
             painter,

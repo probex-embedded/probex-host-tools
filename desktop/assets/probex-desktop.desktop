@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ProbeX Desktop
+Comment=Embedded debugging and programming workbench
+Comment[zh_CN]=嵌入式调试与烧录工作台
+Exec=probex-desktop
+Icon=probex-desktop
+Terminal=false
+Categories=Development;Debugger;
+StartupWMClass=probex-desktop

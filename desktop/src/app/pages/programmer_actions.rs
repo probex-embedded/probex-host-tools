@@ -220,7 +220,10 @@ impl App {
 
     pub(crate) fn validate_program_image(&mut self) {
         if self.can_validate_program_image() {
-            self.workbench.image_check = None;
+            // A rebuild can replace an image at the same path without file watch.
+            // Refresh the map and checksum alongside the explicit image check.
+            self.workbench.invalidate_image();
+            self.sync_programmer_image_inspection();
             if self.program_mode == ProgrammerMode::Hpm {
                 self.validate_hpm();
             } else {

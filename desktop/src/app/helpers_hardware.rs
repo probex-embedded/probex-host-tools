@@ -6,9 +6,10 @@ pub(crate) fn inspect(
     runtime: &probex_runtime::RuntimeClient,
     id: &str,
 ) -> Result<Hardware, String> {
-    let probe = runtime
-        .probe_status(id)
+    let inspection = runtime
+        .inspect_probe(id)
         .map_err(|error| error.to_string())?;
+    let probe = inspection.status;
     let capabilities = probe.capabilities;
     let support = JtagFrequencySupport {
         maximum_hz: capabilities.maximum_hz,
@@ -27,13 +28,11 @@ pub(crate) fn inspect(
             .collect(),
     };
     let native_debug = capabilities.native_debug;
-    let tunnels = runtime
-        .probe_tunnels(id)
-        .map_err(|error| error.to_string())?;
-    // A failed optional SPI query must not hide the debugger or its other tunnels.
-    let spi = crate::shared::probe_host::inspect_spi(runtime, id, &tunnels)
-        .ok()
-        .flatten();
+    let tunnels = inspection.tunnels;
+    let spi = inspection
+        .spi
+        .into_iter()
+        .find_map(probex_devices::spi::Capabilities::from_probe);
     let build = probe.firmware.clone();
     let version = build
         .as_ref()
@@ -45,16 +44,11 @@ pub(crate) fn inspect(
         .as_ref()
         .filter(|cap| cap.supports_status_read)
         .and(probe.electrical);
-    let led_brightness = runtime
-        .status_led_brightness(id)
-        .map_err(|error| error.to_string())?
-        .map(|percent| LedBrightness {
-            current: percent,
-            requested: percent,
-        });
-    let led_state = runtime
-        .status_led_state(id)
-        .map_err(|error| error.to_string())?;
+    let led_brightness = inspection.brightness.map(|percent| LedBrightness {
+        current: percent,
+        requested: percent,
+    });
+    let led_state = inspection.led;
     Ok(Hardware {
         version,
         build,

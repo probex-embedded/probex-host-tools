@@ -294,7 +294,7 @@ impl App {
                         ui.set_height(kit::CONTROL_HEIGHT);
                         let name = self.selected_debugger().map_or_else(
                             || l.t("Select probe", "选择探针").to_owned(),
-                            |dev| format!("{} · {}", dev.label, dev.id),
+                            super::tcp::label,
                         );
                         ui.add_enabled_ui(!inactive, |ui| {
                             ComboBox::from_id_salt("device")
@@ -309,8 +309,17 @@ impl App {
                                         ui.selectable_value(
                                             &mut selection,
                                             device.id.clone(),
-                                            format!("{} · {}", device.label, device.id),
+                                            super::tcp::label(device),
                                         );
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .button(l.t("Connect via TCP…", "通过 TCP 连接…"))
+                                        .clicked()
+                                    {
+                                        self.page = Page::Debugger;
+                                        self.focus_tcp = true;
+                                        ui.close();
                                     }
                                 })
                                 .response
@@ -321,7 +330,7 @@ impl App {
                                 icon_button(
                                     ui,
                                     Icon::Refresh,
-                                    l.t("Refresh USB", "刷新 USB"),
+                                    l.t("Refresh probes", "刷新探针"),
                                     false,
                                 )
                             })

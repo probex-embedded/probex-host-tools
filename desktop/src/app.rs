@@ -37,6 +37,7 @@ mod project;
 pub(crate) use persistence::{read_preferences, Preferences};
 mod shell;
 mod tasks;
+mod tcp;
 mod update;
 mod workspace_import;
 

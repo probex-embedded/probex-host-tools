@@ -472,6 +472,8 @@ pub(crate) struct App {
     pub(crate) next_workspace_save: Instant,
     pub(crate) cjk: bool,
     pub(crate) devices: Vec<ProbeInfo>,
+    pub(crate) tcp_address: String,
+    pub(crate) focus_tcp: bool,
     pub(crate) selected: String,
     pub(crate) hardware: Option<Hardware>,
     pub(crate) hardware_cache: BTreeMap<String, Hardware>,

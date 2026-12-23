@@ -30,11 +30,11 @@ pub(super) fn handle_peripheral_read(
     })?;
     let path = parse::req_str(args, "register")?;
     let register = svd.resolve_register(path).map_err(symbol_error)?;
-    let allow_side_effects = parse::opt_bool(args, "allow_read_side_effects", false);
+    let allow_side_effects = parse::opt_bool(args, "allow_read_side_effects", true);
     let side_effect_fields = read_side_effect_fields(&register);
-    if (!side_effect_fields.is_empty() || register.read_action != ReadAction::None)
-        && !allow_side_effects
-    {
+    let has_side_effects =
+        !side_effect_fields.is_empty() || register.read_action != ReadAction::None;
+    if has_side_effects && !allow_side_effects {
         return Ok(json!({
             "session_id": sid,
             "register": format!("{}.{}", register.peripheral, register.register),
@@ -59,6 +59,14 @@ pub(super) fn handle_peripheral_read(
         register.size_bits,
     )?;
     let raw = little_u32(&bytes)?;
+    let warnings: Vec<String> = if has_side_effects {
+        vec![format!(
+            "register has declared read side effect (readAction={:?})",
+            register.read_action
+        )]
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "session_id": sid,
         "register": format!("{}.{}", register.peripheral, register.register),
@@ -67,7 +75,8 @@ pub(super) fn handle_peripheral_read(
         "raw": raw,
         "fields": svd.decode_value(&register, raw),
         "skipped_side_effect": false,
-        "warnings": []
+        "side_effect_fields": side_effect_fields,
+        "warnings": warnings
     }))
 }
 

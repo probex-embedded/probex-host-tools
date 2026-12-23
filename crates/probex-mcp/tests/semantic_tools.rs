@@ -145,19 +145,34 @@ fn semantic_tools_declare_output_schemas() {
     let tools = listed["result"]["tools"].as_array().unwrap();
     let profile = &listed["result"]["_meta"]["io.github.probex-embedded/capabilities"];
     assert_eq!(*profile, probex_mcp::tools::surface_profile(Toolset::Full));
-    assert_eq!(profile["cortex_m_flash_programming_compiled"], probex_mcp::CORTEX_M_FLASH_ENABLED);
+    assert_eq!(
+        profile["cortex_m_flash_programming_compiled"],
+        probex_mcp::CORTEX_M_FLASH_ENABLED
+    );
     for group in ["analysis", "monitoring"] {
         for tool in profile[group].as_array().unwrap() {
-            assert!(tools.iter().any(|entry| entry["name"] == *tool), "{tool} not in tools/list");
+            assert!(
+                tools.iter().any(|entry| entry["name"] == *tool),
+                "{tool} not in tools/list"
+            );
         }
     }
     let debug = probex_mcp::tools::surface_profile(Toolset::Debug);
     assert_eq!(debug["analysis"], profile["analysis"]);
     assert_eq!(debug["monitoring"], json!(["probex_rtt"]));
-    let flash = tools.iter().find(|tool| tool["name"] == "probex_flash").unwrap();
+    let flash = tools
+        .iter()
+        .find(|tool| tool["name"] == "probex_flash")
+        .unwrap();
     let description = flash["description"].as_str().unwrap();
-    assert_eq!(description.contains("is not included"), !probex_mcp::CORTEX_M_FLASH_ENABLED);
-    assert_eq!(description.contains("program only"), probex_mcp::CORTEX_M_FLASH_ENABLED);
+    assert_eq!(
+        description.contains("is not included"),
+        !probex_mcp::CORTEX_M_FLASH_ENABLED
+    );
+    assert_eq!(
+        description.contains("program only"),
+        probex_mcp::CORTEX_M_FLASH_ENABLED
+    );
     for name in [
         "probex_symbols_load",
         "probex_diagnose_fault",
@@ -247,18 +262,19 @@ fn peripheral_read_action_and_write_only_rmw_are_rejected() {
         "probex_symbols_load",
         json!({"session_id":1,"elf_path":elf,"svd_path":svd}),
     );
-    let read = call(
+    // Explicit opt-out skips side-effect reads cleanly without touching target memory.
+    let read_skip = call(
         &mut server,
         3,
         "probex_peripheral_read",
-        json!({"session_id":1,"register":"IRQ.CLEAR_ON_READ"}),
+        json!({"session_id":1,"register":"IRQ.CLEAR_ON_READ","allow_read_side_effects":false}),
     );
-    assert_eq!(structured(&read)["skipped_side_effect"], true);
+    assert_eq!(structured(&read_skip)["skipped_side_effect"], true);
     let field_read = call(
         &mut server,
         30,
         "probex_peripheral_read",
-        json!({"session_id":1,"register":"IRQ.FIELD_CLEAR"}),
+        json!({"session_id":1,"register":"IRQ.FIELD_CLEAR","allow_read_side_effects":false}),
     );
     assert_eq!(structured(&field_read)["skipped_side_effect"], true);
     assert!(structured(&field_read)["side_effect_fields"]
@@ -267,6 +283,21 @@ fn peripheral_read_action_and_write_only_rmw_are_rejected() {
         .iter()
         .any(|field| field == "STATUS"));
     assert!(reads.lock().unwrap().is_empty());
+
+    // By default, explicitly naming a single register reads it and reports a warning.
+    let read_default = call(
+        &mut server,
+        32,
+        "probex_peripheral_read",
+        json!({"session_id":1,"register":"IRQ.CLEAR_ON_READ"}),
+    );
+    assert_eq!(structured(&read_default)["skipped_side_effect"], false);
+    assert_eq!(structured(&read_default)["raw"], 3);
+    assert!(!structured(&read_default)["warnings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(reads.lock().unwrap().len(), 1);
 
     let field_rmw = call(
         &mut server,

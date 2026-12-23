@@ -79,7 +79,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "session_id": { "type": "integer" },
                     "core": { "type": "object" },
                     "register": { "type": "string", "description": "PERIPHERAL.REGISTER" },
-                    "allow_read_side_effects": { "type": "boolean", "default": false }
+                    "allow_read_side_effects": { "type": "boolean", "default": true }
                 },
                 "required": ["register"],
                 "additionalProperties": false

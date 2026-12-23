@@ -249,10 +249,20 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
             meta.transport,
         )
     };
-    let board = parse::opt_str(args, "board")
-        .map(str::to_string)
-        .or(default_board.clone());
-    if matches!(arch, TargetArch::ArmSwd | TargetArch::ArmJtag) && action == "program" {
+    let explicit_board = parse::opt_str(args, "board").map(str::to_string);
+    // Metadata must describe the selected target, not silently reuse another board's result.
+    let selection = if matches!(action, "geometry" | "sfdp") && arch == TargetArch::Riscv {
+        metadata_selection(default_board.as_deref(), explicit_board.as_deref())?
+    } else {
+        None
+    };
+    let board = explicit_board.clone().or_else(|| default_board.clone());
+    if matches!(arch, TargetArch::ArmSwd | TargetArch::ArmJtag) {
+        if action != "program" {
+            return Err(ToolError::invalid_params(format!(
+                "probex_flash action '{action}' is only supported on RISC-V flashloader sessions; on ARM Cortex-M use action='program' to flash or probex_memory_read to inspect memory-mapped flash"
+            )));
+        }
         #[cfg(feature = "cortex-m")]
         {
             return cortex_flash::handle_cortex_flash(
@@ -279,6 +289,18 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
     match action {
         "geometry" => {
             let preserve = parse::opt_bool(args, "preserve_running", false);
+            if !preserve {
+                let explicit_addr = parse::opt_u64(args, "address")?;
+                maybe_configure_flash(
+                    ctx,
+                    session_id,
+                    explicit_board.as_deref(),
+                    board.as_deref(),
+                    explicit_addr,
+                    explicit_addr.map(|_| 1),
+                    false,
+                )?;
+            }
             let req = if preserve {
                 IpcRequest::FlashGeometryPreserveRunState {
                     session: session_id,
@@ -289,25 +311,58 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
                 }
             };
             match ctx.client.request(&req).map_err(ToolError::from_client)? {
-                IpcResponse::Geometry { geometry } => Ok(json!({ "geometry": geometry })),
+                IpcResponse::Geometry { geometry } => {
+                    let mut result = json!({ "geometry": geometry });
+                    if let Some(selection) = selection {
+                        result["catalog_selection"] = selection;
+                    }
+                    Ok(result)
+                }
                 IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
                 other => Err(ToolError::runtime("unexpected", format!("{other:?}"), None)),
             }
         }
-        "sfdp" => match ctx
-            .client
-            .request(&IpcRequest::FlashSfdp {
-                session: session_id,
-            })
-            .map_err(ToolError::from_client)?
-        {
-            IpcResponse::FlashSfdp { data } => Ok(json!({ "sfdp": data })),
-            IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
-            other => Err(ToolError::runtime("unexpected", format!("{other:?}"), None)),
-        },
+        "sfdp" => {
+            let explicit_addr = parse::opt_u64(args, "address")?;
+            maybe_configure_flash(
+                ctx,
+                session_id,
+                explicit_board.as_deref(),
+                board.as_deref(),
+                explicit_addr,
+                explicit_addr.map(|_| 1),
+                false,
+            )?;
+            match ctx
+                .client
+                .request(&IpcRequest::FlashSfdp {
+                    session: session_id,
+                })
+                .map_err(ToolError::from_client)?
+            {
+                IpcResponse::FlashSfdp { data } => {
+                    let mut result = json!({ "sfdp": data });
+                    if let Some(selection) = selection {
+                        result["catalog_selection"] = selection;
+                    }
+                    Ok(result)
+                }
+                IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
+                other => Err(ToolError::runtime("unexpected", format!("{other:?}"), None)),
+            }
+        }
         "read" => {
             let addr = parse::opt_u32(args, "address")?.unwrap_or(0x8000_0000);
             let len = parse::req_u32(args, "length")?;
+            maybe_configure_flash(
+                ctx,
+                session_id,
+                explicit_board.as_deref(),
+                board.as_deref(),
+                Some(u64::from(addr)),
+                Some(len.max(1) as usize),
+                false,
+            )?;
             let data = match ctx
                 .client
                 .request(&IpcRequest::FlashRead {
@@ -345,6 +400,15 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
         "checksums" => {
             let addr = parse::opt_u32(args, "address")?.unwrap_or(0x8000_0000);
             let len = parse::req_u32(args, "length")?;
+            maybe_configure_flash(
+                ctx,
+                session_id,
+                explicit_board.as_deref(),
+                board.as_deref(),
+                Some(u64::from(addr)),
+                Some(len.max(1) as usize),
+                false,
+            )?;
             match ctx
                 .client
                 .request(&IpcRequest::FlashChecksums {
@@ -366,6 +430,15 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
         "verify_blank" => {
             let addr = parse::opt_u32(args, "address")?.unwrap_or(0x8000_0000);
             let len = parse::req_u32(args, "length")?;
+            maybe_configure_flash(
+                ctx,
+                session_id,
+                explicit_board.as_deref(),
+                board.as_deref(),
+                Some(u64::from(addr)),
+                Some(len.max(1) as usize),
+                false,
+            )?;
             match ctx
                 .client
                 .request(&IpcRequest::FlashVerifyBlank {
@@ -387,12 +460,14 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
         "erase_range" => {
             let addr = parse::opt_u32(args, "address")?.unwrap_or(0x8000_0000);
             let len = parse::req_u32(args, "length")?;
-            configure_flash_for_range(
+            maybe_configure_flash(
                 ctx,
                 session_id,
+                explicit_board.as_deref(),
                 board.as_deref(),
-                u64::from(addr),
-                len as usize,
+                Some(u64::from(addr)),
+                Some(len.max(1) as usize),
+                true,
             )?;
             match ctx
                 .client
@@ -425,9 +500,16 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
                     ));
                 }
             }
-            if let Some(ref b) = board {
-                configure_flash_for_range(ctx, session_id, Some(b), 0x8000_0000, 4096)?;
-            }
+            let explicit_addr = parse::opt_u64(args, "address")?;
+            maybe_configure_flash(
+                ctx,
+                session_id,
+                explicit_board.as_deref(),
+                board.as_deref(),
+                explicit_addr,
+                explicit_addr.map(|_| 1),
+                true,
+            )?;
             match ctx
                 .client
                 .request(&IpcRequest::FlashEraseChip {
@@ -442,18 +524,8 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
         }
         "configure_manifest" => {
             let manifest = parse::req_str(args, "manifest")?.to_string();
-            match ctx
-                .client
-                .request(&IpcRequest::ConfigureFlash {
-                    session: session_id,
-                    manifest,
-                })
-                .map_err(ToolError::from_client)?
-            {
-                IpcResponse::Ok => Ok(json!({ "configured": true })),
-                IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
-                other => Err(ToolError::runtime("unexpected", format!("{other:?}"), None)),
-            }
+            configure_manifest(ctx, session_id, manifest, true)?;
+            Ok(json!({ "configured": true }))
         }
         "program" => {
             let base = parse::opt_u64(args, "address")?.unwrap_or(0x8000_0000);
@@ -468,27 +540,44 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
                     super::paths::validate_artifact(ctx, path, 64 * 1024 * 1024, "flash image")
                 })
                 .transpose()?;
+            let resolved_board = match board.as_deref() {
+                Some(raw) => Some(resolve_board_or_raw(raw)?),
+                None => None,
+            };
             let wch = probex_targets::Boards::bundled()
                 .wch_program(
-                    board.as_deref().unwrap_or_default(),
+                    resolved_board.as_deref().unwrap_or_default(),
                     session_transport,
                     base,
                     image.len(),
                 )
                 .map_err(ToolError::invalid_params)?;
-            let base = if let Some((profile, address)) = wch {
-                configure_manifest(ctx, session_id, profile.manifest_reference().to_owned())?;
-                address
+            let (base, xpi_manifest) = if let Some((profile, address)) = wch {
+                configure_manifest(
+                    ctx,
+                    session_id,
+                    profile.manifest_reference().to_owned(),
+                    false,
+                )?;
+                (address, None)
             } else {
-                configure_flash_for_range(ctx, session_id, board.as_deref(), base, image.len())?;
-                base
+                let manifest = maybe_configure_flash(
+                    ctx,
+                    session_id,
+                    explicit_board.as_deref(),
+                    resolved_board.as_deref(),
+                    Some(base),
+                    Some(image.len()),
+                    true,
+                )?;
+                (base, manifest)
             };
             if ctx.client.is_daemon() {
                 return flash_daemon_transaction(
                     ctx,
                     sid,
                     session_id,
-                    board.as_deref(),
+                    xpi_manifest.as_deref(),
                     wch.map(|(profile, _)| profile.name()),
                     base,
                     erase,
@@ -562,7 +651,7 @@ fn flash_daemon_transaction(
     ctx: &mut McpContext,
     sid: u64,
     session: SessionId,
-    board: Option<&str>,
+    xpi_manifest: Option<&str>,
     wch_part: Option<&str>,
     base: u64,
     erase: bool,
@@ -583,9 +672,13 @@ fn flash_daemon_transaction(
             segments,
         }
     } else {
-        let manifest = board
-            .and_then(|name| probex_targets::xpi::bank_for_range(name, base, image.len()).ok())
-            .and_then(|bank| bank.config.manifest(board.unwrap_or_default()).ok())
+        let manifest = xpi_manifest
+            .map(str::to_owned)
+            .or_else(|| {
+                ctx.flash_manifests
+                    .get(&session.0)
+                    .map(|state| state.manifest.clone())
+            })
             .unwrap_or_else(|| "{}".into());
         FlashPlan::RiscvXpi { manifest, segments }
     };
@@ -734,40 +827,323 @@ fn load_payload_checked(ctx: &McpContext, args: &Value) -> Result<Vec<u8>, ToolE
     super::paths::load_payload_bytes(ctx, args, 64 * 1024 * 1024, "flash image")
 }
 
-fn configure_flash_for_range(
-    ctx: &mut McpContext,
-    session_id: SessionId,
-    board: Option<&str>,
-    base: u64,
-    len: usize,
-) -> Result<(), ToolError> {
-    let Some(board_name) = board else {
-        return Ok(());
+/// Identify the catalog match, not the physical board or the loader running on it.
+fn metadata_selection(
+    session: Option<&str>,
+    requested: Option<&str>,
+) -> Result<Option<Value>, ToolError> {
+    let Some(name) = requested.or(session) else {
+        return Ok(None);
     };
-    let bank = probex_targets::xpi::bank_for_range(board_name, base, len)
-        .map_err(|e| ToolError::invalid_params(format!("flash bank lookup failed: {e}")))?;
+    static BOARDS: std::sync::OnceLock<probex_targets::Boards> = std::sync::OnceLock::new();
+    let boards = BOARDS.get_or_init(probex_targets::Boards::bundled);
+    let resolve = |name: &str| match boards.resolve_device(name) {
+        Ok(profile) => Ok(profile.to_owned()),
+        Err(probex_targets::BoardError::UnknownBoard { .. })
+            if probex_proto::WchTarget::from_board(name).is_some() =>
+        {
+            Ok(name.to_ascii_lowercase())
+        }
+        Err(err) => Err(err),
+    };
+    let profile = resolve(name).map_err(|err| ToolError::invalid_params(err.to_string()))?;
+    if let Some(previous) = session.filter(|s| !s.eq_ignore_ascii_case(name)) {
+        let same = match resolve(previous) {
+            Ok(existing) => existing == profile,
+            // A specific board can disambiguate the chip already in the session.
+            Err(probex_targets::BoardError::AmbiguousPart { boards, .. }) => {
+                boards.contains(&profile)
+            }
+            Err(err) => return Err(ToolError::invalid_params(err.to_string())),
+        };
+        if !same {
+            return Err(ToolError::invalid_params(format!(
+                "Requested target '{name}' does not match session target '{previous}'"
+            )));
+        }
+    }
+    Ok(Some(json!({
+        "selected": name,
+        "profile": profile,
+        "reference_board": !name.eq_ignore_ascii_case(&profile),
+    })))
+}
+
+fn resolve_board_or_raw(raw: &str) -> Result<String, ToolError> {
+    match probex_targets::Boards::bundled().resolve_device(raw) {
+        Ok(canonical) => Ok(canonical.to_owned()),
+        Err(probex_targets::BoardError::AmbiguousPart { part, boards }) => {
+            Err(ToolError::invalid_params(format!(
+                "chip/part '{part}' matches multiple boards ({}); pass an explicit 'board'",
+                boards.join(", ")
+            )))
+        }
+        Err(_) => Ok(raw.to_owned()),
+    }
+}
+
+fn is_non_xpi_board(name: &str) -> bool {
+    let boards = probex_targets::Boards::bundled();
+    boards.wch_flash(name).is_some()
+        || boards.riscv_code_flash(name).is_some()
+        || probex_proto::WchTarget::from_board(name).is_some()
+}
+
+fn resolve_xpi_manifest(
+    board: &str,
+    base: Option<u64>,
+    len: Option<usize>,
+    strict: bool,
+) -> Result<Option<String>, ToolError> {
+    let canonical = resolve_board_or_raw(board)?;
+    if is_non_xpi_board(&canonical) {
+        return Ok(None);
+    }
+    if probex_targets::xpi::banks(&canonical).is_err() {
+        if strict {
+            return Err(ToolError::invalid_params(format!(
+                "No XPI flash configuration for '{board}'"
+            )));
+        }
+        return Ok(None);
+    }
+    let bank = match (base, len) {
+        (Some(addr), Some(size)) => probex_targets::xpi::bank_for_range(&canonical, addr, size),
+        _ => probex_targets::xpi::default_bank(&canonical),
+    }
+    .map_err(|e| ToolError::invalid_params(format!("flash bank lookup failed: {e}")))?;
     let manifest = bank
         .config
-        .manifest(board_name)
+        .manifest(&canonical)
         .map_err(|e| ToolError::invalid_params(format!("flash manifest lookup failed: {e}")))?;
-    configure_manifest(ctx, session_id, manifest)
+    Ok(Some(manifest))
+}
+
+fn maybe_configure_flash(
+    ctx: &mut McpContext,
+    session_id: SessionId,
+    explicit_board: Option<&str>,
+    effective_board: Option<&str>,
+    base: Option<u64>,
+    len: Option<usize>,
+    strict: bool,
+) -> Result<Option<String>, ToolError> {
+    // Preserve an explicit configure_manifest unless the caller explicitly
+    // specifies a board override on this request.
+    if explicit_board.is_none() {
+        if let Some(existing) = ctx.flash_manifests.get(&session_id.0) {
+            if existing.custom {
+                return Ok(Some(existing.manifest.clone()));
+            }
+        }
+    }
+    let Some(board_name) = effective_board else {
+        return Ok(ctx
+            .flash_manifests
+            .get(&session_id.0)
+            .map(|state| state.manifest.clone()));
+    };
+    let Some(manifest) = resolve_xpi_manifest(board_name, base, len, strict)? else {
+        return Ok(None);
+    };
+    if !strict
+        && ctx
+            .flash_manifests
+            .get(&session_id.0)
+            .is_some_and(|state| !state.custom && state.manifest == manifest)
+    {
+        return Ok(Some(manifest));
+    }
+    configure_manifest(ctx, session_id, manifest.clone(), false)?;
+    Ok(Some(manifest))
 }
 
 fn configure_manifest(
     ctx: &mut McpContext,
     session_id: SessionId,
     manifest: String,
+    custom: bool,
 ) -> Result<(), ToolError> {
     match ctx
         .client
         .request(&IpcRequest::ConfigureFlash {
             session: session_id,
-            manifest,
+            manifest: manifest.clone(),
         })
         .map_err(ToolError::from_client)?
     {
-        IpcResponse::Ok => Ok(()),
+        IpcResponse::Ok => {
+            ctx.flash_manifests.insert(
+                session_id.0,
+                crate::state::FlashManifestState { custom, manifest },
+            );
+            Ok(())
+        }
         IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
         other => Err(ToolError::runtime("unexpected", format!("{other:?}"), None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ManagedSession, TargetArch};
+    use probex_proto::TransportType;
+    use probex_runtime::RuntimeClient;
+    use std::sync::{Arc, Mutex};
+
+    fn test_ctx(board: Option<&str>) -> (McpContext, Arc<Mutex<Vec<String>>>) {
+        let configured = Arc::new(Mutex::new(Vec::new()));
+        let recorded = configured.clone();
+        let client = RuntimeClient::with_responder(move |req, _| match req {
+            IpcRequest::ConfigureFlash { manifest, .. } => {
+                recorded.lock().unwrap().push(manifest.clone());
+                IpcResponse::Ok
+            }
+            IpcRequest::FlashGeometry { .. } => IpcResponse::Geometry {
+                geometry: probex_core::FlashGeometry {
+                    total_size: 1024 * 1024,
+                    sector_size: 4096,
+                    block_size: 65536,
+                    page_size: 256,
+                    jedec_id: Some([0x20, 0x40, 0x14]),
+                    legacy_id: Some([0x20, 0x13]),
+                    jedec_continuations: Some(0),
+                    uid_read_valid: Some(false),
+                    sfdp: None,
+                },
+            },
+            _ => IpcResponse::Ok,
+        });
+        let mut ctx = McpContext::new(client, "PX-TEST");
+        ctx.register_session(ManagedSession {
+            wch: None,
+            id: SessionId(1),
+            probe: "PX-TEST".into(),
+            arch: TargetArch::Riscv,
+            transport: TransportType::Jtag4Wire,
+            clock_hz: 10_000_000,
+            board: board.map(str::to_owned),
+            default_hart: 0,
+            harts: vec![0],
+            arm_ap: 0,
+            arm_dpidr: None,
+            arm_jtag_idcode: None,
+            rtt_control_addr: None,
+            arm_rtt_control_by_ap: Default::default(),
+            events: None,
+            recent_events: Default::default(),
+        });
+        (ctx, configured)
+    }
+
+    #[test]
+    fn resolves_chip_part_and_case_insensitive_board_names() {
+        let by_case = resolve_xpi_manifest("HPM5100EVK", None, None, true)
+            .unwrap()
+            .expect("expected manifest");
+        let by_part = resolve_xpi_manifest("HPM5151", None, None, true)
+            .unwrap()
+            .expect("expected manifest");
+        assert_eq!(by_case, by_part);
+        let parsed: Value = serde_json::from_str(&by_part).unwrap();
+        assert_eq!(parsed["board"], "hpm5100evk");
+    }
+
+    #[test]
+    fn catalog_selection_does_not_identify_a_physical_board() {
+        let part = metadata_selection(None, Some("HPM5151")).unwrap().unwrap();
+        assert_eq!(part["selected"], "HPM5151");
+        assert_eq!(part["profile"], "hpm5100evk");
+        assert_eq!(part["reference_board"], true);
+        let board = metadata_selection(Some("HPM5151"), Some("HPM5100EVK"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(board["reference_board"], false);
+        assert_eq!(metadata_selection(None, None).unwrap(), None);
+        let explicit = metadata_selection(Some("HPM6750"), Some("hpm6750evk2"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit["profile"], "hpm6750evk2");
+        assert_eq!(explicit["reference_board"], false);
+    }
+
+    #[test]
+    fn metadata_rejects_unknown_ambiguous_or_mismatched_selection_before_query() {
+        for action in ["geometry", "sfdp"] {
+            for (requested, expected) in [
+                ("UNKNOWN_BOARD", "UNKNOWN_BOARD"),
+                ("HPM6750", "hpm6750evkmini"),
+                ("hpm6200evk", "does not match"),
+            ] {
+                let (mut ctx, _) = test_ctx(Some("hpm5100evk"));
+                ctx.client = RuntimeClient::with_responder(|_, _| panic!("unexpected query"));
+                let args = json!({"session_id": 1, "action": action, "board": requested});
+                assert!(handle_flash(&mut ctx, &args)
+                    .unwrap_err()
+                    .message
+                    .contains(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn wch_board_skips_xpi_auto_configuration() {
+        assert!(resolve_xpi_manifest("CH32X315", None, None, false)
+            .unwrap()
+            .is_none());
+        let (mut ctx, configured) = test_ctx(Some("CH32X315"));
+        let res = handle_flash(&mut ctx, &json!({"session_id": 1, "action": "geometry"}));
+        assert!(res.is_ok(), "{res:?}");
+        assert!(configured.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn custom_manifest_is_not_overwritten_by_read_actions() {
+        let (mut ctx, configured) = test_ctx(Some("hpm5100evk"));
+        handle_flash(
+            &mut ctx,
+            &json!({"session_id": 1, "action": "configure_manifest", "manifest": "{\"custom\":true}"}),
+        )
+        .unwrap();
+        handle_flash(&mut ctx, &json!({"session_id": 1, "action": "geometry"})).unwrap();
+        assert_eq!(*configured.lock().unwrap(), vec!["{\"custom\":true}"]);
+    }
+
+    #[test]
+    fn repeated_read_actions_reuse_matching_auto_manifest() {
+        let (mut ctx, configured) = test_ctx(Some("hpm5100evk"));
+        handle_flash(&mut ctx, &json!({"session_id": 1, "action": "geometry"})).unwrap();
+        handle_flash(&mut ctx, &json!({"session_id": 1, "action": "geometry"})).unwrap();
+        assert_eq!(configured.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn program_with_unknown_board_fails_clearly_instead_of_falling_back() {
+        let err = resolve_xpi_manifest("UNKNOWN_CHIP_9999", Some(0x8000_0000), Some(4096), true)
+            .unwrap_err();
+        assert!(err.invalid_params);
+        assert!(err.message.contains("UNKNOWN_CHIP_9999"));
+    }
+
+    #[test]
+    fn daemon_program_with_no_board_still_allows_daemon_default_manifest() {
+        let (mut ctx, _) = test_ctx(None);
+        let res = flash_daemon_transaction(
+            &mut ctx,
+            1,
+            SessionId(1),
+            None,
+            None,
+            0x8000_0000,
+            true,
+            &[1, 2, 3, 4],
+            &json!({}),
+            None,
+        );
+        // The mock responder replies Ok (not FlashUploadStarted), proving it
+        // reached BeginFlashUpload cleanly instead of failing before dispatch.
+        assert!(res.is_err());
+        assert!(!res.unwrap_err().invalid_params);
     }
 }

@@ -31,6 +31,8 @@ pub struct Transfer {
     pub bytes: Option<usize>,
     pub done: usize,
     pub total: usize,
+    /// Last data-phase sample in the current segment; cleanup has no byte counter.
+    pub last_flash_work: Option<(&'static str, usize, usize)>,
     pub events: Vec<String>,
     pub outcome: Option<Result<(), String>>,
     pub kind: TransferKind,
@@ -60,13 +62,30 @@ impl Transfer {
         )
     }
 
+    fn set_stage(&mut self, label: &'static str, done: usize, total: usize) {
+        match label {
+            "Compare" | "Erase" | "Program" | "Verify" if total != 0 => {
+                self.last_flash_work = Some((label, done, total));
+            }
+            "Cleanup" => {}
+            _ => self.last_flash_work = None,
+        }
+        self.step.clear();
+        self.step.push_str(label);
+        // The backend sends (0, image.len()) for Cleanup. It is a phase marker,
+        // not a count of either restored RAM or programmed Flash.
+        (self.done, self.total) = if label == "Cleanup" {
+            (0, 0)
+        } else {
+            (done, total)
+        };
+    }
+
     pub fn apply_progress(&mut self, event: probex_core::util::Progress) {
         use probex_core::util::Progress;
         match event {
             Progress::Stage(label, done, total) => {
-                self.step = label.to_owned();
-                self.done = done;
-                self.total = total;
+                self.set_stage(label, done, total);
             }
             Progress::TransferredBytes(bytes) => {
                 self.bytes = Some(self.bytes.unwrap_or(0) + bytes);
@@ -86,10 +105,19 @@ impl Transfer {
     }
 
     pub fn step_label(&self, l: Language) -> &str {
-        match self.step.as_str() {
+        self.label_for(&self.step, l)
+    }
+
+    fn label_for<'a>(&self, step: &'a str, l: Language) -> &'a str {
+        match step {
             "Attach" => l.t("Connect and initialize", "连接与初始化"),
             "Prepare" if self.is_fpga() => l.t("Check the image", "检查镜像"),
             "Prepare" => l.t("Prepare sectors", "准备扇区"),
+            "LoaderSetup" => l.t("Set up Flash loader", "初始化 Flash 加载器"),
+            "Execute" => l.t("Execute Flash operation", "执行 Flash 操作"),
+            "Compare" => l.t("Compare Flash contents", "比较 Flash 内容"),
+            "Cleanup" => l.t("Restore target RAM and registers", "恢复目标 RAM 和寄存器"),
+            "FlashDone" => l.t("End of Flash segment", "当前 Flash 段处理结束"),
             "Confirm" => l.t("Review the Flash write", "确认 Flash 写入"),
             "Detect" => l.t("Identify JTAG chain", "识别 JTAG 链"),
             "Load JTAG bridge" => l.t("Load JTAG bridge", "加载 JTAG 桥接镜像"),
@@ -98,8 +126,21 @@ impl Transfer {
             "Readback" => l.t("Readback", "回读"),
             "Program" => l.t("Program", "烧录"),
             "Verify" => l.t("Verify", "校验"),
-            _ => &self.step,
+            _ => step,
         }
+    }
+
+    fn cleanup_work_text(&self, l: Language) -> Option<String> {
+        if self.step != "Cleanup" {
+            return None;
+        }
+        let (stage, done, total) = self.last_flash_work?;
+        Some(format!(
+            "{}: {} {done}/{total} ({:.0}%)",
+            l.t("Last reported progress", "上一阶段已报告进度"),
+            self.label_for(stage, l),
+            100.0 * done as f64 / total as f64,
+        ))
     }
 
     pub fn report(&self, l: Language, outcome: &Result<(), String>) -> String {
@@ -108,10 +149,13 @@ impl Transfer {
             Err(error) => error.as_str(),
         };
         format!(
-            "{} · {result}\n{} · {}\n\n{}",
+            "{} · {result}\n{} · {}{}\n\n{}",
             l.t("Result", "结果"),
             l.t("Last stage", "最后阶段"),
             self.step_label(l),
+            self.cleanup_work_text(l)
+                .map(|s| format!("\n{s}"))
+                .unwrap_or_default(),
             self.events.join("\n"),
         )
     }
@@ -143,6 +187,9 @@ pub fn draw_transfer_modal(
             TransferKind::Programmer => l.t("Flash Program & Verify", "Flash 烧录与校验"),
         });
         ui.label(job.step_label(l));
+        if let Some(last) = job.cleanup_work_text(l) {
+            ui.weak(last);
+        }
         let started = job.started.get_or_insert_with(Instant::now);
         let elapsed = job
             .elapsed

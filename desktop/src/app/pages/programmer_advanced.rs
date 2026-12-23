@@ -62,6 +62,14 @@ impl App {
                     });
                 });
 
+                if self
+                    .workbench
+                    .last_identify
+                    .as_ref()
+                    .is_some_and(|(key, _)| *key != self.identify_key())
+                {
+                    self.workbench.last_identify = None;
+                }
                 // Optional compact diagnostic sub-row for last Read ID or last transfer metrics
                 let has_diag = self.workbench.last_identify.is_some()
                     || self.workbench.last_transfer.is_some();
@@ -69,12 +77,34 @@ impl App {
                     ui.add_space(4.);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.;
-                        if let Some(id_note) = &self.workbench.last_identify {
-                            kit::badge(ui, l.t("ID", "标识"), colors.success);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(id_note).monospace().small())
-                                    .truncate(),
-                            );
+                        if let Some((_, result)) = &self.workbench.last_identify {
+                            match result {
+                                Ok(id) => {
+                                    kit::badge(ui, "ID", colors.success);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(id).monospace().small(),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                }
+                                Err(reason) => {
+                                    kit::badge(
+                                        ui,
+                                        l.t("Read ID failed", "读取 ID 失败"),
+                                        colors.danger,
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(reason)
+                                                .color(ui.visuals().error_fg_color),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                }
+                            }
                         }
                         if let Some(summary) = &self.workbench.last_transfer {
                             let badge_color = if summary.ok {
@@ -82,18 +112,7 @@ impl App {
                             } else {
                                 colors.danger
                             };
-                            let label = match summary.kind {
-                                TransferKind::Programmer => l.t("Program", "烧录"),
-                                TransferKind::TargetErase => l.t("Erase", "擦除"),
-                                TransferKind::TargetReadback => l.t("Readback", "回读"),
-                                _ => l.t("Transfer", "传输"),
-                            };
-                            let rate = summary
-                                .throughput_kib_s()
-                                .map(|r| format!(" · {r:.1} KiB/s"))
-                                .unwrap_or_default();
-                            let badge_text =
-                                format!("{label} · {:.1}s{rate}", summary.elapsed.as_secs_f64());
+                            let badge_text = summary.badge_text(l);
                             if summary.detail.is_empty() {
                                 kit::badge(ui, &badge_text, badge_color);
                             } else {
@@ -105,6 +124,21 @@ impl App {
                             }
                         }
                     });
+                    if let Some(failure) = self
+                        .workbench
+                        .last_transfer
+                        .as_ref()
+                        .filter(|s| !s.ok && !s.detail.is_empty())
+                    {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&failure.detail)
+                                    .color(ui.visuals().error_fg_color),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    }
                 }
             });
         ui.add_space(4.);

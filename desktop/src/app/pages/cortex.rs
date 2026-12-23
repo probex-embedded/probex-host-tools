@@ -9,12 +9,12 @@ impl App {
     pub(crate) fn validate_cortex(&mut self) {
         self.cortex.prepared = None;
         let form = self.cortex.clone();
-        let target = self.program_target.selection();
+        let key = self.image_check_key();
         let path = form.firmware.clone();
-        let address = form.address.clone();
+
         let debugger = self.selected.clone();
         let board = self.program_target.development_board();
-        let language = self.prefs.language;
+        let checked_target = self.program_target.label().unwrap_or_default().to_owned();
         self.run_async(
             Operation::ValidateImage,
             move || {
@@ -26,27 +26,13 @@ impl App {
                     let (_, _, image) = form.prepare_arm_image(debugger, board)?;
                     image
                 };
-                Ok::<_, String>(format!(
-                    "{} B · {} {}",
-                    segments.iter().map(|s| s.region.size as u64).sum::<u64>(),
+                Ok((
                     segments.len(),
-                    language.t("segments", "个镜像段")
+                    segments.iter().map(|s| u64::from(s.region.size)).sum(),
                 ))
             },
             move |app, result| {
-                if app.program_target.selection() != target
-                    || app.cortex.firmware != path
-                    || app.cortex.address != address
-                {
-                    return;
-                }
-                match result {
-                    Ok(note) => {
-                        app.cortex.prepared = Some(note);
-                        app.error = None;
-                    }
-                    Err(error) => app.error = Some(error),
-                }
+                app.finish_image_check(key, PathBuf::from(path), checked_target, result);
             },
         );
     }
@@ -161,6 +147,7 @@ impl App {
             ..Default::default()
         });
         let form = self.cortex.clone();
+        let owner = self.flash_scope();
         thread::spawn(move || {
             let result = crate::task_manager::run_worker(|| {
                 let segments = form.load_code_flash_image(profile)?;
@@ -168,22 +155,33 @@ impl App {
                     probex_core::FlashLoader::with_bundled_image(&profile.manifest_reference())
                         .map_err(format_error)?;
                 cancel.check()?;
-                let mut session = runtime
-                    .open_riscv_flash(&id, transport, clock, 0)
-                    .map_err(format_error)?;
-                cancel.check()?;
-                session.select_loader(loader).map_err(format_error)?;
-                for segment in segments {
-                    cancel.check()?;
-                    let base = u64::from(segment.region.start);
-                    session
-                        .program_verified(&segment.bytes, base, false, |phase, done, total| {
-                            report_flash_progress(&tx, phase, done, total);
-                            cancel.check().map_err(probex_core::ProberError::Protocol)
-                        })
-                        .map_err(format_error)?;
-                }
-                session.finish().map_err(format_error)
+                owner.run(
+                    || {
+                        runtime
+                            .open_riscv_flash(&id, transport, clock, 0)
+                            .map_err(format_error)
+                    },
+                    |session| {
+                        cancel.check()?;
+                        session.select_loader(loader).map_err(format_error)?;
+                        for segment in segments {
+                            cancel.check()?;
+                            let base = u64::from(segment.region.start);
+                            session
+                                .program_verified(
+                                    &segment.bytes,
+                                    base,
+                                    false,
+                                    |phase, done, total| {
+                                        report_flash_progress(&tx, phase, done, total);
+                                        cancel.check().map_err(probex_core::ProberError::Protocol)
+                                    },
+                                )
+                                .map_err(format_error)?;
+                        }
+                        Ok(())
+                    },
+                )
             });
             let _ = tx.send(Message::ProgramDone(result));
         });

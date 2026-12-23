@@ -14,8 +14,8 @@ impl App {
         kit::card(ui, l.t("Program a target", "烧录目标设备"), |ui| {
             ui.label(l.t("Choose a device definition, a Flash bank and an image. Add a target script if the device needs additional initialization.",
                 "选择设备定义、Flash 区域和镜像。目标需要额外初始化时，选择对应的脚本。"));
-            ui.label(l.t("Validate checks the image, RAM layout and script. Program & Verify runs the loader and shows progress.",
-                "校验配置会检查镜像、RAM 布局和脚本。烧录并校验会运行算法并显示进度。"));
+            ui.label(l.t("Check image validates the file and its Flash address ranges locally. Program & Verify writes the target and verifies the programmed data.",
+                "检查镜像会在本地检查文件与 Flash 地址范围。烧录并校验会写入目标 Flash，并校验写入的数据。"));
             ui.label(l.t("Watch file reports changes. Select Automatically program changed image only when the chosen probe and target are ready.",
                 "勾选“监视固件文件”后，镜像变化时会收到提示。确认探针与目标就绪后，再按需勾选“镜像变更后自动烧录”。"));
         });

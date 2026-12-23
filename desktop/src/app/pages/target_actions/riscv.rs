@@ -8,6 +8,7 @@ pub(super) fn riscv_operation(
     config: RiscvBackend,
     action: TargetAction,
     work: &Work<'_>,
+    owner: &crate::app::flash_owner::FlashScope,
 ) -> Result<String, String> {
     let l = work.language;
     let RiscvBackend {
@@ -38,20 +39,26 @@ pub(super) fn riscv_operation(
         let start = range.map_or_else(|| flash.base(), |range| Ok(range.start))?;
         let len = range.map_or(1, |range| range.size);
         let (base, loader) = flash.loader(start, len)?;
-        let mut session = runtime
-            .open_riscv_flash(probe, transport, clock, hart)
-            .map_err(format_error)?;
-        work.cancel.check()?;
-        session.select_loader(loader).map_err(format_error)?;
-        session
-            .erase(base, range.map(|range| range.size), |done, total| {
-                work.report(programmer::Progress::Stage("Erase", done, total));
-                work.cancel
-                    .check()
-                    .map_err(probex_core::ProberError::Protocol)
-            })
-            .map_err(format_error)?;
-        session.finish().map_err(format_error)?;
+        owner.run(
+            || {
+                runtime
+                    .open_riscv_flash(probe, transport, clock, hart)
+                    .map_err(format_error)
+            },
+            |session| {
+                work.cancel.check()?;
+                session.select_loader(loader).map_err(format_error)?;
+                session
+                    .erase(base, range.map(|range| range.size), |done, total| {
+                        work.report(programmer::Progress::Stage("Erase", done, total));
+                        work.cancel
+                            .check()
+                            .map_err(probex_core::ProberError::Protocol)
+                    })
+                    .map_err(format_error)?;
+                Ok(())
+            },
+        )?;
         return Ok(l.t("Erase complete.", "擦除完成。").into());
     }
     let wch_target = match &flash {

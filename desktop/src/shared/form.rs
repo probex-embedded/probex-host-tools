@@ -196,6 +196,18 @@ pub fn file_field(
     extensions: &[&str],
 ) -> bool {
     kit::caption(ui, label);
+    file_input(ui, lang, label, path, hint, extensions)
+}
+
+/// Input and browse button for callers that draw their own caption.
+pub fn file_input(
+    ui: &mut egui::Ui,
+    lang: Language,
+    label: &str,
+    path: &mut String,
+    hint: &str,
+    extensions: &[&str],
+) -> bool {
     ui.horizontal(|ui| {
         let button_width = 88.;
         let height = ui.spacing().interact_size.y;

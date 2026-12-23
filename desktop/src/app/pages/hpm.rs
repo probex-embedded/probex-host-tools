@@ -19,18 +19,12 @@ pub(super) fn hpm_flash_size(board: &str, bank: &probex_targets::xpi::FlashBank)
 impl App {
     pub(crate) fn hpm(&mut self, ui: &mut egui::Ui, bank: Option<&FlashBankGeometry>) {
         let l = self.prefs.language;
-        ui.add_enabled_ui(!self.transfer_busy(), |ui| {
+        let target_busy = self.transfer_busy();
+        ui.add_enabled_ui(self.can_edit_programmer(), |ui| {
             kit::columns(ui, 0.52, 860., |index, ui| {
                 if index == 0 {
                     kit::card(ui, l.t("Firmware image", "固件镜像"), |ui| {
-                        file_field(
-                            ui,
-                            l,
-                            l.t("Image file", "镜像文件"),
-                            &mut self.hpm_image,
-                            ".bin / .hex / .elf",
-                            &["bin", "hex", "elf", "axf"],
-                        );
+                        self.image_file_field(ui, &["bin", "hex", "elf", "axf"]);
                         let colors = kit::SemanticPalette::from_visuals(ui.visuals());
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.;
@@ -87,12 +81,15 @@ impl App {
                         }
 
                         ui.separator();
-                        self.file_watch_controls(ui);
+                        ui.add_enabled_ui(!target_busy, |ui| self.file_watch_controls(ui));
                     });
 
                     self.programmer_memory_and_range_card(ui, bank);
                 } else {
                     kit::card(ui, l.t("Debug connection", "调试连接"), |ui| {
+                        if target_busy && ui.is_enabled() {
+                            ui.label(l.t("Settings below apply to the next session only. The retained session is unchanged.", "以下设置仅用于下一次连接，不会更改当前保留的会话。"));
+                        }
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.;
                             ui.vertical(|ui| {
@@ -140,25 +137,19 @@ impl App {
         let address = self.hpm_address.clone();
         let board = self.hpm_board.clone();
         let params = self.hpm_params.clone();
-        let l = self.prefs.language;
+        let key = self.image_check_key();
+        let file = path.clone();
+        let target = board.clone();
         self.run_async(
             crate::app::async_ops::Operation::ValidateImage,
             move || {
                 let segments = prepare_image(&path, &address, &board, params.as_ref())?;
-                Ok::<_, String>(format!(
-                    "{} B · {} {}",
-                    segments
-                        .iter()
-                        .map(|(segment, _)| segment.bytes.len())
-                        .sum::<usize>(),
+                Ok((
                     segments.len(),
-                    l.t("segments", "个镜像段")
+                    segments.iter().map(|(s, _)| u64::from(s.region.size)).sum(),
                 ))
             },
-            |app, result| match result {
-                Ok(note) => app.note = note,
-                Err(error) => app.error = Some(error),
-            },
+            move |app, result| app.finish_image_check(key, file, target, result),
         );
     }
 
@@ -177,6 +168,7 @@ impl App {
             .ok_or("Select a debugger with a supported JTAG clock")?;
         let tx = self.tx.clone();
         let runtime = self.runtime.clone();
+        let owner = self.flash_scope();
         let (task_id, cancel) = self
             .begin_probe_task(
                 crate::task_manager::TaskKind::HpmFlash,
@@ -194,26 +186,37 @@ impl App {
             let result = crate::task_manager::run_worker(|| {
                 let prepared = prepare_image(&path, &address, &board, params.as_ref())?;
                 cancel.check()?;
-                let mut session = runtime
-                    .open_riscv_flash(&id, TransportType::Jtag4Wire, rate, hart)
-                    .map_err(format_error)?;
-                let mut last_progress = None;
-                for (segment, loader) in prepared {
-                    cancel.check()?;
-                    session.select_loader(loader).map_err(format_error)?;
-                    let address = u64::from(segment.region.start);
-                    session
-                        .program_verified(&segment.bytes, address, true, |phase, done, total| {
-                            let sample = (phase, done, total);
-                            if last_progress != Some(sample) {
-                                report_flash_progress(&tx, phase, done, total);
-                                last_progress = Some(sample);
-                            }
-                            cancel.check().map_err(probex_core::ProberError::Protocol)
-                        })
-                        .map_err(format_error)?;
-                }
-                session.finish().map_err(format_error)
+                owner.run(
+                    || {
+                        runtime
+                            .open_riscv_flash(&id, TransportType::Jtag4Wire, rate, hart)
+                            .map_err(format_error)
+                    },
+                    |session| {
+                        let mut last_progress = None;
+                        for (segment, loader) in prepared {
+                            cancel.check()?;
+                            session.select_loader(loader).map_err(format_error)?;
+                            let address = u64::from(segment.region.start);
+                            session
+                                .program_verified(
+                                    &segment.bytes,
+                                    address,
+                                    true,
+                                    |phase, done, total| {
+                                        let sample = (phase, done, total);
+                                        if last_progress != Some(sample) {
+                                            report_flash_progress(&tx, phase, done, total);
+                                            last_progress = Some(sample);
+                                        }
+                                        cancel.check().map_err(probex_core::ProberError::Protocol)
+                                    },
+                                )
+                                .map_err(format_error)?;
+                        }
+                        Ok(())
+                    },
+                )
             });
             let _ = tx.send(Message::ProgramDone(result));
         });

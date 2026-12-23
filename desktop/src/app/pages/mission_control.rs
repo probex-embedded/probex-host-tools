@@ -2,6 +2,8 @@
 
 use super::super::*;
 
+type PolicyChange = Box<dyn FnOnce(&mut AgentSafetyPolicy)>;
+
 impl App {
     pub(crate) fn mission_control(&mut self, ui: &mut egui::Ui) {
         let l = self.prefs.language;
@@ -246,7 +248,7 @@ impl App {
                     }
                 });
                 ui.add_space(6.);
-                let mut policy_change: Option<Box<dyn FnOnce(&mut AgentSafetyPolicy)>> = None;
+                let mut policy_change: Option<PolicyChange> = None;
                 if self.runtime.is_daemon() && self.mission.approvals_allowed() {
                     let current = self.mission.policy.clone().unwrap_or_default();
                     let busy = self

@@ -368,49 +368,4 @@ mod tests {
         assert!(app.devices.is_empty());
         assert!(app.selected.is_empty());
     }
-
-    #[test]
-    #[ignore = "requires PROBEX_TCP_HIL and a connected ProbeX Ethernet"]
-    fn desktop_tcp_inspect() {
-        let id = std::env::var("PROBEX_TCP_HIL").unwrap();
-        let ctx = egui::Context::default();
-        let mut app = App::with_daemon(
-            &ctx,
-            Preferences::default(),
-            crate::daemon_control::DaemonSession::for_test(probex_runtime::RuntimeClient::open()),
-            None,
-        );
-        let wait = |app: &mut App| {
-            let start = Instant::now();
-            while app.discovery_task.is_some() || app.inspection_task.is_some() {
-                app.poll();
-                assert!(start.elapsed() < Duration::from_secs(12), "desktop timeout");
-                thread::sleep(Duration::from_millis(2));
-            }
-        };
-        wait(&mut app);
-        let probe = endpoint(&id).unwrap();
-        app.connect_tcp(probe.clone());
-        wait(&mut app);
-        for _ in 0..3 {
-            let hw = app
-                .hardware
-                .as_ref()
-                .unwrap_or_else(|| panic!("{:?}", app.error));
-            let build = hw.build.as_ref().unwrap();
-            println!(
-                "{} {} {} {} {:?}",
-                app.selected, build.profile_name, build.version, build.build_utc, hw.tunnels
-            );
-            assert_eq!(build.profile_name, "hpm5e00evk");
-            assert!(!hw.tunnels.is_empty());
-            assert_eq!(app.selected, probe.id);
-            assert_eq!(app.devices.iter().filter(|d| d.id == probe.id).count(), 1);
-            app.refresh();
-            wait(&mut app);
-        }
-        assert!(app.hardware.is_some(), "{:?}", app.error);
-        app.probe_disappeared(&probe.id);
-        assert!(app.selected.is_empty() && app.hardware.is_none());
-    }
 }

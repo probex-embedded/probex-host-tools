@@ -250,8 +250,5 @@ fn retained_flash_owner_allows_next_clock_and_local_image_check_not_target_io() 
         thread::yield_now();
     }
     let checked = draw(&mut app, vec![]);
-    assert!(
-        checked.iter().any(|(s, _, _)| s == "Valid"),
-        "{checked:?}"
-    );
+    assert!(checked.iter().any(|(s, _, _)| s == "Valid"), "{checked:?}");
 }

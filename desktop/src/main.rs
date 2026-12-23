@@ -187,3 +187,17 @@ fn inspect(path: &Path, device: Option<&str>, bank: Option<&str>) -> Result<(), 
 fn desktop_plus_wch_hil() {
     app::e2e_tests::plus_wch_hil(probex_runtime::RuntimeClient::open());
 }
+
+#[test]
+#[ignore = "requires PROBEX_TCP_HIL and a connected ProbeX Ethernet"]
+fn desktop_tcp_inspect() {
+    app::e2e_tests::tcp::desktop_tcp_inspect(probex_runtime::RuntimeClient::open());
+}
+
+#[test]
+#[ignore = "requires PROBEX_TCP_HIL and a connected ProbeX Ethernet"]
+fn desktop_lan_discovery_renders_real_probe() {
+    app::e2e_tests::tcp::desktop_lan_discovery_renders_real_probe(
+        probex_runtime::RuntimeClient::open(),
+    );
+}

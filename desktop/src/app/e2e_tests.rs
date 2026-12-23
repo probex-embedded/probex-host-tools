@@ -7,6 +7,7 @@ use probex_runtime::RuntimeClient;
 mod fixtures;
 mod layout;
 mod safety;
+pub(crate) mod tcp;
 
 pub(super) fn mock_app(ctx: &egui::Context) -> App {
     App::with_daemon(

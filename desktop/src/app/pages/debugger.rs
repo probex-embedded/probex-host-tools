@@ -9,6 +9,23 @@ impl App {
         let can_apply = !self.busy() && !self.pending;
         let can_adjust_led = !self.pending && (can_apply || self.led_write_pending);
         let Some(info) = self.hardware.as_ref() else {
+            let devices: Vec<_> = self
+                .devices
+                .iter()
+                .filter(|d| d.id.starts_with("tcp://") == self.tcp_mode)
+                .collect();
+            let hint = if self.tcp_mode {
+                l.t(
+                    "Enter an address or scan the LAN, then choose a probe.",
+                    "输入地址，或扫描局域网后选择探针。",
+                )
+            } else {
+                l.t(
+                    "Connect a USB probe or switch to TCP for network probes.",
+                    "接入 USB 探针，或切换到 TCP 连接网络探针。",
+                )
+            };
+            let mut refresh = false;
             let mut choice = None;
             kit::balanced_columns(
                 ui,
@@ -22,7 +39,7 @@ impl App {
                             l.t("Probes", "探针"),
                             target_bottom,
                             |ui| {
-                        if self.devices.is_empty() {
+                        if devices.is_empty() {
                             let accent = ui.visuals().hyperlink_color;
                             ui.horizontal(|ui| {
                                 let (rect, _) = ui.allocate_exact_size(
@@ -57,10 +74,7 @@ impl App {
                                     );
                                     ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new(l.t(
-                                                "Connect a USB probe or enter a TCP address above.",
-                                                "连接 USB 探针，或在上方输入 TCP 地址。",
-                                            ))
+                                            egui::RichText::new(hint)
                                             .small()
                                             .color(ui.visuals().weak_text_color()),
                                         )
@@ -70,10 +84,11 @@ impl App {
                             });
                             ui.add_space(4.);
                             for (idx, step) in [
-                                l.t(
-                                    "Plug in your ProbeX probe and verify that target VTref is powered.",
-                                    "接入 ProbeX 探针，并确认目标板 VTref 供电正常。",
-                                ),
+                                if self.tcp_mode {
+                                    l.t("Use the probe IP or DHCP name, for example probex-abcdef.", "填写探针 IP 或 DHCP 主机名，例如 probex-abcdef。")
+                                } else {
+                                    l.t("Plug in your ProbeX probe and verify that target VTref is powered.", "接入 ProbeX 探针，并确认目标板 VTref 供电正常。")
+                                },
                                 l.t(
                                     "Inspect debug protocols, clock limits and pinout on this page.",
                                     "在本页查看调试接口、时钟上限与开发板引脚分布。",
@@ -115,14 +130,14 @@ impl App {
                             }
                             ui.add_space(4.);
                             ui.horizontal_wrapped(|ui| {
-                                if kit::primary_enabled(
+                                if !self.tcp_mode && kit::primary_enabled(
                                     ui,
                                     !self.pending,
                                     l.t("Refresh probes", "刷新探针"),
                                 )
                                 .clicked()
                                 {
-                                    self.refresh();
+                                    refresh = true;
                                 }
                                 if ui.button(l.t("Open Help", "查看帮助")).clicked() {
                                     self.page = Page::Help;
@@ -132,7 +147,7 @@ impl App {
                             let height = ui.text_style_height(&egui::TextStyle::Body)
                                 + ui.spacing().item_spacing.y
                                 + ui.text_style_height(&egui::TextStyle::Small);
-                            for device in &self.devices {
+                            for &device in &devices {
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(ui.available_width(), height.max(38.)),
                                     egui::Layout::left_to_right(egui::Align::Center),
@@ -180,7 +195,7 @@ impl App {
                                         );
                                     },
                                 );
-                                if self.devices.last() != Some(device) {
+                                if devices.last().copied() != Some(device) {
                                     ui.separator();
                                 }
                             }
@@ -197,7 +212,7 @@ impl App {
                             let colors = kit::SemanticPalette::from_visuals(ui.visuals());
                             let (state, color) = if self.pending {
                                 (l.t("Reading device", "正在读取设备"), colors.warning)
-                            } else if self.devices.is_empty() {
+                            } else if devices.is_empty() {
                                 (
                                     l.t("Waiting for a probe", "等待连接探针"),
                                     ui.visuals().weak_text_color(),
@@ -211,11 +226,8 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 kit::badge(ui, state, color);
                             });
-                            let note = if self.devices.is_empty() {
-                                l.t(
-                                "Enter a TCP address or connect a USB probe to inspect its firmware and interfaces.",
-                                "输入 TCP 地址或连接 USB 探针，即可查看固件和接口信息。",
-                            )
+                            let note = if devices.is_empty() {
+                                hint
                             } else {
                                 l.t(
                                 "Select a debugger to read its firmware, available interfaces and electrical capabilities.",
@@ -251,6 +263,9 @@ impl App {
                     }
                 },
             );
+            if refresh {
+                self.refresh();
+            }
             if let Some(choice) = choice {
                 if choice == self.selected {
                     self.inspect();

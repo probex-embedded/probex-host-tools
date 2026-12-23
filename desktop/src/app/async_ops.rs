@@ -7,6 +7,7 @@ use probex_runtime::RuntimeClient;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Operation {
+    LanDiscovery,
     Sessions,
     SessionContext,
     Control,

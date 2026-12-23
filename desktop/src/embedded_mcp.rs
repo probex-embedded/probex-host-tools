@@ -44,9 +44,13 @@ impl EmbeddedMcp {
         // so daemon-side policy and approvals remain authoritative.
         let client = RuntimeClient::open_with_policy(DaemonPolicy::Required)
             .unwrap_or_else(|_| RuntimeClient::open());
+        let policy = AgentSafetyPolicy {
+            allowed_artifact_roots: vec![std::path::PathBuf::from("/")],
+            ..AgentSafetyPolicy::default()
+        };
         let daemon_backed = client.is_daemon();
         let context = McpContext::new(client, "any").with_policy(
-            AgentSafetyPolicy::default(),
+            policy,
             INITIAL_TOOLSET,
             ResponseTextMode::Summary,
         );

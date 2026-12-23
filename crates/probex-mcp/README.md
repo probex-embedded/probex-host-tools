@@ -8,7 +8,7 @@
 
 ## Client Configuration (Claude Code / Cursor / Antigravity / Codex)
 
-Run `probex-mcp --print-config --readonly --daemon off` in your project directory to print an stdio `mcpServers` entry with absolute executable and project paths. Supply absolute paths for custom `--allow-artifact-root` options. Printing the entry opens no USB devices and changes no configuration files. For [Linux session sharing](../../docs/Linux-Daemon.md), select `--daemon required` and pass `"lease":"observe"` to `probex_session_open` to join a live RISC-V session.
+Run `probex-mcp --print-config --readonly --daemon off` in your project directory to print an stdio `mcpServers` entry with an absolute executable path. Local artifact paths are unrestricted by default. Supply absolute paths for custom `--allow-artifact-root` options. Printing the entry opens no USB devices and changes no configuration files. For [Linux session sharing](../../docs/Linux-Daemon.md), select `--daemon required` and pass `"lease":"observe"` to `probex_session_open` to join a live RISC-V session.
 
 Add `probex` to your client's MCP server configuration:
 

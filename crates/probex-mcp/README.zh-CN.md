@@ -8,7 +8,7 @@
 
 ## 客户端配置（Claude Code / Cursor / Antigravity / Codex）
 
-在项目目录运行 `probex-mcp --print-config --readonly --daemon off` 生成 stdio 的 `mcpServers` 配置。程序和默认项目目录使用绝对路径。自定义 `--allow-artifact-root` 也须为绝对路径。此命令不访问 USB，不改写配置文件。使用 [Linux 共享会话](../../docs/Linux-Daemon.zh-CN.md)时指定 `--daemon required`，向 `probex_session_open` 传入 `"lease":"observe"` 加入已有 RISC-V 会话。
+在项目目录运行 `probex-mcp --print-config --readonly --daemon off` 生成 stdio 的 `mcpServers` 配置。可执行文件使用绝对路径。默认允许访问任意本地文件路径。自定义 `--allow-artifact-root` 也须为绝对路径。此命令不访问 USB，不改写配置文件。使用 [Linux 共享会话](../../docs/Linux-Daemon.zh-CN.md)时指定 `--daemon required`，向 `probex_session_open` 传入 `"lease":"observe"` 加入已有 RISC-V 会话。
 
 在对应客户端的 MCP 配置文件中加入以下条目：
 

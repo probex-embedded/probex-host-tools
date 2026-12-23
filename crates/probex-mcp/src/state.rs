@@ -199,11 +199,15 @@ pub struct McpContext {
 
 impl McpContext {
     pub fn new(client: RuntimeClient, default_probe: impl Into<String>) -> Self {
+        let default_policy = AgentSafetyPolicy {
+            allowed_artifact_roots: vec![PathBuf::from("/")],
+            ..AgentSafetyPolicy::default()
+        };
         Self {
             default_probe: default_probe.into(),
             client: client.clone(),
-            policy: AgentSafetyPolicy::default(),
-            local_policy: AgentSafetyPolicy::default(),
+            policy: default_policy.clone(),
+            local_policy: default_policy,
             approval_hook: None,
             toolset: Toolset::Full,
             max_toolset: Toolset::Full,

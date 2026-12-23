@@ -22,11 +22,11 @@ pub struct EmbeddedMcp {
     worker: Option<JoinHandle<std::io::Result<()>>>,
     pub url: String,
     pub daemon_backed: bool,
-    pub token: String,
+    pub token: Option<String>,
 }
 
 impl EmbeddedMcp {
-    pub fn start(bind: IpAddr, port: u16) -> Result<Self, String> {
+    pub fn start(bind: IpAddr, port: u16, token: Option<String>) -> Result<Self, String> {
         let listener = TcpListener::bind(SocketAddr::new(bind, port))
             .map_err(|error| format!("bind embedded MCP at {bind}:{port}: {error}"))?;
         let local = listener
@@ -35,7 +35,9 @@ impl EmbeddedMcp {
         listener
             .set_nonblocking(false)
             .map_err(|error| format!("configure embedded MCP listener: {error}"))?;
-        let token = fresh_token()?;
+        let token = token
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         let auth = token.clone();
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_shutdown = shutdown.clone();
@@ -59,7 +61,7 @@ impl EmbeddedMcp {
             run_http_listener_until(
                 &mut server,
                 listener,
-                Some(&auth),
+                auth.as_deref(),
                 worker_shutdown.as_ref(),
             )
         });
@@ -105,7 +107,7 @@ impl EmbeddedMcp {
             worker: Some(worker),
             url: "offline fixture".into(),
             daemon_backed: false,
-            token: String::new(),
+            token: None,
         }
     }
 }
@@ -116,7 +118,7 @@ impl Drop for EmbeddedMcp {
     }
 }
 
-fn fresh_token() -> Result<String, String> {
+pub fn fresh_token() -> Result<String, String> {
     use std::fmt::Write;
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|error| format!("generate embedded MCP token: {error}"))?;
@@ -150,13 +152,14 @@ mod tests {
     #[cfg(feature = "embedded-mcp-http")]
     #[test]
     fn listener_uses_an_ephemeral_loopback_port_and_stops_cleanly() {
-        let Ok(mut server) = EmbeddedMcp::start(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0)
+        let Ok(mut server) = EmbeddedMcp::start(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0, None)
         else {
             // Some sandboxed CI runners deny bind(2) even for loopback.
             return;
         };
         assert!(server.url.ends_with("/mcp"));
         assert!(server.url.contains("127.0.0.1:"));
+        assert!(server.token.is_none());
         server.stop().unwrap();
     }
 }

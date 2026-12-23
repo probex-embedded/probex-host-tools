@@ -163,6 +163,12 @@ pub(crate) struct WalkPlan {
     pub scopes: Arc<[Result<Vec<probex_symbols::elf::FrameVariable>, probex_symbols::SymbolError>]>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct FlashManifestState {
+    pub custom: bool,
+    pub manifest: String,
+}
+
 #[derive(Clone)]
 pub struct SymbolBinding {
     pub(crate) walk_plans: WalkPlans,
@@ -191,6 +197,7 @@ pub struct McpContext {
     pub sessions: BTreeMap<u64, ManagedSession>,
     pub active_session: Option<u64>,
     pub symbol_bindings: BTreeMap<(u64, CoreKey), SymbolBinding>,
+    pub(crate) flash_manifests: BTreeMap<u64, FlashManifestState>,
     pub(crate) views: crate::tools::view::Views,
     pub(crate) rtt_streams: crate::tools::rtt_monitor::RttStreams,
     pub(crate) cpu_trace: crate::cpu_trace::CpuTraceDecoder,
@@ -221,6 +228,7 @@ impl McpContext {
             sessions: BTreeMap::new(),
             active_session: None,
             symbol_bindings: BTreeMap::new(),
+            flash_manifests: BTreeMap::new(),
             views: Default::default(),
             rtt_streams: Default::default(),
             cpu_trace: Default::default(),
@@ -418,6 +426,7 @@ impl McpContext {
 
     pub fn clear_session_bindings(&mut self, session: u64) {
         self.symbol_bindings.retain(|(sid, _), _| *sid != session);
+        self.flash_manifests.remove(&session);
     }
 
     pub fn close_all(&mut self) {
@@ -425,6 +434,7 @@ impl McpContext {
         self.rtt_streams.clear();
         self.cpu_monitor = None;
         self.symbol_bindings.clear();
+        self.flash_manifests.clear();
         let ids: Vec<u64> = self.sessions.keys().copied().collect();
         for id in ids {
             let _ = self.client.detach_on_exit(SessionId(id));

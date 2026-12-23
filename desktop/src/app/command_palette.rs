@@ -74,7 +74,7 @@ impl Command {
             Self::SaveProject => l.t("Export project file…", "导出项目文件…"),
             Self::ExportDiagnostics => l.t("Export diagnostic bundle…", "导出诊断包…"),
             Self::Target => l.t("Choose target", "选择目标"),
-            Self::Refresh => l.t("Refresh USB", "刷新 USB"),
+            Self::Refresh => l.t("Refresh probes", "刷新探针"),
             Self::Program => l.t("Program & Verify", "烧录并校验"),
             Self::Validate => l.t("Validate image", "校验镜像"),
             Self::Page(page) => page.title(l),
@@ -99,7 +99,12 @@ impl Command {
                     && !app.busy()
                     && !app.pending
             }
-            Self::Uf2 => app.hardware.is_some() && !app.busy() && !app.pending,
+            Self::Uf2 => {
+                app.hardware.is_some()
+                    && !app.selected.starts_with("tcp://")
+                    && !app.busy()
+                    && !app.pending
+            }
             Self::Target => app.can_select_target(),
             Self::Recent(_) => app.can_select_target() && !app.mission.tasks.is_any_probe_busy(),
             Self::Language(Language::Chinese) => app.cjk,

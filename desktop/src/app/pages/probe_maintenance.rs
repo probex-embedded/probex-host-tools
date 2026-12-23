@@ -85,12 +85,16 @@ impl App {
                 }
                 if ui
                     .add_enabled(
-                        idle,
+                        idle && !self.selected.starts_with("tcp://"),
                         kit::soft_warning_button(
                             ui,
                             l.t("Enter UF2 Bootloader…", "进入 UF2 Bootloader…"),
                         ),
                     )
+                    .on_disabled_hover_text(l.t(
+                        "UF2 requires an idle USB probe.",
+                        "请通过 USB 连接空闲探针后进入 UF2。",
+                    ))
                     .clicked()
                 {
                     self.bootloader_confirmation = Some(self.selected.clone());

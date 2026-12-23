@@ -12,6 +12,7 @@ use std::{
 pub(crate) struct Preferences {
     pub(crate) language: Language,
     pub(crate) theme: Theme,
+    pub(crate) last_tcp_address: String,
     #[serde(default)]
     pub(crate) device_packs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

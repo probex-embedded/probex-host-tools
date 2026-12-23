@@ -80,6 +80,8 @@ impl App {
             file_watch: Default::default(),
             window_display: None,
             target_dialog: None,
+            tcp_address: prefs.last_tcp_address.clone(),
+            focus_tcp: false,
             prefs,
             prefs_writer: super::persistence::PreferenceWriter::new(settings, tx.clone()),
             next_workspace_save: Instant::now(),
@@ -307,9 +309,16 @@ impl App {
         if id == self.selected {
             return;
         }
+        if let Some(addr) = id.strip_prefix("tcp://") {
+            self.tcp_address = addr.to_owned();
+        }
         let previous = std::mem::replace(&mut self.selected, id);
         if self.devices.iter().any(|probe| probe.id == previous) {
-            if let Some(hardware) = self.hardware.take() {
+            if let Some(hardware) = self
+                .hardware
+                .take()
+                .filter(|_| !previous.starts_with("tcp://"))
+            {
                 self.hardware_cache.insert(previous, hardware);
             }
         }
@@ -404,6 +413,12 @@ impl App {
                                 hardware.led_brightness.as_mut().zip(saved)
                             {
                                 brightness.requested = saved;
+                            }
+                            if let Some(addr) = id.strip_prefix("tcp://") {
+                                if addr != self.prefs.last_tcp_address {
+                                    self.prefs.last_tcp_address = addr.into();
+                                    self.save_prefs();
+                                }
                             }
                             self.hardware = Some(*hardware);
                         }

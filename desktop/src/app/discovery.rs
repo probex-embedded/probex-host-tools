@@ -84,7 +84,14 @@ impl App {
             return;
         }
         match result {
-            Ok(devices) => {
+            Ok(mut devices) => {
+                // USB discovery cannot report the presence or absence of TCP probes.
+                devices.extend(
+                    self.devices
+                        .iter()
+                        .filter(|d| d.id.starts_with("tcp://"))
+                        .cloned(),
+                );
                 let missing = self
                     .devices
                     .iter()
@@ -103,12 +110,16 @@ impl App {
                     self.probe_disappeared(&id);
                 }
                 self.devices = devices;
-                if self.selected.is_empty() && self.devices.len() == 1 {
+                if self.selected.is_empty()
+                    && self.devices.len() == 1
+                    && !self.devices[0].id.starts_with("tcp://")
+                {
                     self.select_probe(self.devices[0].id.clone());
                 } else if manual
                     || (self.hardware.is_none()
                         && self.inspection_task.is_none()
-                        && !self.selected.is_empty())
+                        && !self.selected.is_empty()
+                        && !self.selected.starts_with("tcp://"))
                 {
                     self.inspect();
                 }

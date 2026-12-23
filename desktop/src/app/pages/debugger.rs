@@ -5,14 +5,7 @@ use super::super::*;
 impl App {
     pub(crate) fn debugger(&mut self, ui: &mut egui::Ui) {
         let l = self.prefs.language;
-        kit::page_title(
-            ui,
-            l.t("Debugger", "调试器"),
-            l.t(
-                "Inspect debug interfaces, target voltage and status indicators.",
-                "查看调试接口、目标电压和状态灯。",
-            ),
-        );
+        self.tcp_controls(ui);
         let can_apply = !self.busy() && !self.pending;
         let can_adjust_led = !self.pending && (can_apply || self.led_write_pending);
         let Some(info) = self.hardware.as_ref() else {
@@ -26,7 +19,7 @@ impl App {
                     if index == 0 {
                         kit::card_to_bottom(
                             ui,
-                            l.t("USB devices", "USB 设备"),
+                            l.t("Probes", "探针"),
                             target_bottom,
                             |ui| {
                         if self.devices.is_empty() {
@@ -65,8 +58,8 @@ impl App {
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(l.t(
-                                                "Connect a ProbeX USB debugger to inspect interfaces, voltage and telemetry.",
-                                                "通过 USB 连接 ProbeX 调试器后，将自动读取接口能力、目标电平与固件信息。",
+                                                "Connect a USB probe or enter a TCP address above.",
+                                                "连接 USB 探针，或在上方输入 TCP 地址。",
                                             ))
                                             .small()
                                             .color(ui.visuals().weak_text_color()),
@@ -125,7 +118,7 @@ impl App {
                                 if kit::primary_enabled(
                                     ui,
                                     !self.pending,
-                                    l.t("Refresh USB", "刷新 USB"),
+                                    l.t("Refresh probes", "刷新探针"),
                                 )
                                 .clicked()
                                 {
@@ -161,10 +154,11 @@ impl App {
                                         ui.vertical(|ui| {
                                             ui.strong(&device.label);
                                             ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{:04X}:{:04X}  ·  {}",
-                                                    device.vendor_id, device.product_id, device.id
-                                                ))
+                                                egui::RichText::new(if device.id.starts_with("tcp://") {
+                                                    device.id.clone()
+                                                } else {
+                                                    format!("{:04X}:{:04X}  ·  {}",device.vendor_id,device.product_id,device.id)
+                                                })
                                                 .monospace()
                                                 .small()
                                                 .weak(),
@@ -205,7 +199,7 @@ impl App {
                                 (l.t("Reading device", "正在读取设备"), colors.warning)
                             } else if self.devices.is_empty() {
                                 (
-                                    l.t("Waiting for USB", "等待 USB 连接"),
+                                    l.t("Waiting for a probe", "等待连接探针"),
                                     ui.visuals().weak_text_color(),
                                 )
                             } else {
@@ -219,8 +213,8 @@ impl App {
                             });
                             let note = if self.devices.is_empty() {
                                 l.t(
-                                "Plug in a ProbeX debugger over USB or click Refresh USB to inspect its firmware and interfaces.",
-                                "请通过 USB 连接 ProbeX 调试器或点击“刷新 USB”，以读取固件信息与接口能力。",
+                                "Enter a TCP address or connect a USB probe to inspect its firmware and interfaces.",
+                                "输入 TCP 地址或连接 USB 探针，即可查看固件和接口信息。",
                             )
                             } else {
                                 l.t(
@@ -246,7 +240,7 @@ impl App {
                                 kit::kv_pair(
                                     ui,
                                     l.t("Probe families", "探针系列"),
-                                    "ProbeX Lite / PLUS / OB",
+                                    "Lite / PLUS / OB / Ethernet",
                                 );
                                 kit::kv_pair(ui, "RISC-V", "JTAG · cJTAG · RTT · XPI");
                                 kit::kv_pair(ui, "Arm CoreSight", "SWD · JTAG · FLM · DFP");
@@ -258,7 +252,11 @@ impl App {
                 },
             );
             if let Some(choice) = choice {
-                self.select_probe(choice);
+                if choice == self.selected {
+                    self.inspect();
+                } else {
+                    self.select_probe(choice);
+                }
             }
             return;
         };
@@ -570,26 +568,36 @@ impl App {
                                 .unwrap_or(l.t("Unreported", "未上报"));
                             ui.scope(|ui| {
                                 ui.spacing_mut().interact_size.y = 0.;
-                                kit::row_content(ui, l.t("Serial number", "序列号"), |ui| {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let value = egui::RichText::new(serial).small();
-                                            let value = if device
-                                                .serial_number
-                                                .as_deref()
-                                                .is_some_and(|s| !s.is_empty())
-                                            {
-                                                value.monospace()
-                                            } else {
-                                                value
-                                            };
-                                            ui.add(
-                                                egui::Label::new(value).selectable(true).truncate(),
-                                            );
-                                        },
-                                    );
-                                });
+                                kit::row_content(
+                                    ui,
+                                    if device.id.starts_with("tcp://") {
+                                        l.t("Endpoint", "网络地址")
+                                    } else {
+                                        l.t("Serial number", "序列号")
+                                    },
+                                    |ui| {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let value = egui::RichText::new(serial).small();
+                                                let value = if device
+                                                    .serial_number
+                                                    .as_deref()
+                                                    .is_some_and(|s| !s.is_empty())
+                                                {
+                                                    value.monospace()
+                                                } else {
+                                                    value
+                                                };
+                                                ui.add(
+                                                    egui::Label::new(value)
+                                                        .selectable(true)
+                                                        .truncate(),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
                             });
                         }
                         if let Some(board) = board {
@@ -618,7 +626,13 @@ impl App {
                                 });
                             });
                         } else {
-                            kit::kv_pair(ui, l.t("Board", "开发板"), l.t("Unknown", "未识别"));
+                            let profile = info
+                                .build
+                                .as_ref()
+                                .map(|fw| fw.profile_name)
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or(l.t("Unknown", "未识别"));
+                            kit::kv_pair(ui, l.t("Board", "开发板"), profile);
                         }
                         ui.add_space(2.);
                         let device_name = device.map(|dev| dev.label.as_str()).unwrap_or("—");
@@ -645,7 +659,11 @@ impl App {
                         kit::columns(ui, 0.5, 360., |col, ui| {
                             if col == 0 {
                                 kit::kv_pair(ui, l.t("Device", "设备"), device_name);
-                                kit::kv_pair(ui, "VID:PID", &vid_pid);
+                                if self.selected.starts_with("tcp://") {
+                                    kit::kv_pair(ui, l.t("Connection", "连接方式"), "TCP");
+                                } else {
+                                    kit::kv_pair(ui, "VID:PID", &vid_pid);
+                                }
                                 kit::kv_pair(ui, l.t("Firmware", "固件版本"), fw);
                             } else {
                                 kit::kv_pair(
@@ -653,7 +671,13 @@ impl App {
                                     l.t("Debug port", "调试端口"),
                                     port_state.as_deref().unwrap_or("—"),
                                 );
-                                kit::kv_pair(ui, l.t("USB protocol", "USB 协议"), &info.version);
+                                if !self.selected.starts_with("tcp://") {
+                                    kit::kv_pair(
+                                        ui,
+                                        l.t("USB protocol", "USB 协议"),
+                                        &info.version,
+                                    );
+                                }
                                 kit::kv_pair(ui, l.t("Hardware", "硬件版本"), hw);
                             }
                         });

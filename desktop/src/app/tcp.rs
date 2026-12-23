@@ -2,7 +2,7 @@
 
 use super::async_ops::Operation;
 use super::*;
-mod lan;
+pub(super) mod lan;
 
 const PREFIX: &str = "tcp://";
 
@@ -57,6 +57,11 @@ impl App {
             return;
         }
         self.tcp_mode = tcp;
+        if tcp {
+            self.refresh_interfaces();
+        } else {
+            self.lan.cancel();
+        }
         self.error = None;
         let id = if tcp {
             String::new()
@@ -66,11 +71,127 @@ impl App {
         self.select_probe(id);
     }
 
-    pub(super) fn scan_lan(&mut self) {
-        self.lan_results = None;
-        self.run_async(Operation::LanDiscovery, lan::discover, |app, result| {
-            app.lan_results = Some(result);
+    pub(super) fn refresh_interfaces(&mut self) {
+        self.lan.cancel();
+        self.run_async(Operation::Interfaces, lan::interfaces, |app, result| {
+            app.lan.install(result);
         });
+    }
+
+    fn lan_controls(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        let l = self.prefs.language;
+        let loading = self.async_ops.in_flight(Operation::Interfaces);
+        let scanning = self.async_ops.in_flight(Operation::LanDiscovery);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(l.t("Interface / subnet", "网卡 / 网段"));
+            ui.add_enabled_ui(!loading && !scanning, |ui| {
+                let hint = if loading {
+                    l.t("Loading…", "读取中…")
+                } else if self.lan.interfaces.is_empty() {
+                    l.t("No active IPv4 interface", "没有可用的 IPv4 网卡")
+                } else {
+                    l.t("Choose an interface", "请选择网卡")
+                };
+                let selected = self
+                    .lan
+                    .selected
+                    .as_ref()
+                    .map(lan::Interface::label)
+                    .unwrap_or_else(|| hint.to_owned());
+                ComboBox::from_id_salt("lan-interface")
+                    .width(ui.available_width().clamp(150., 370.))
+                    .truncate()
+                    .selected_text(&selected)
+                    .show_ui(ui, |ui| {
+                        for adapter in &self.lan.interfaces {
+                            if ui
+                                .selectable_value(
+                                    &mut self.lan.selected,
+                                    Some(adapter.clone()),
+                                    adapter.label(),
+                                )
+                                .changed()
+                            {
+                                self.lan.error = None;
+                                self.lan.scan = None;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(selected);
+                if ui.button(l.t("Refresh", "刷新")).clicked() {
+                    self.refresh_interfaces();
+                }
+            });
+            if scanning {
+                ui.spinner();
+                if let Some(scan) = &self.lan.scan {
+                    ui.label(format!("{} {}", l.t("Checked", "已检查"), scan.progress()));
+                    ui.ctx().request_repaint_after(Duration::from_millis(120));
+                    if ui.button(l.t("Stop", "停止")).clicked() {
+                        self.lan.cancel();
+                    }
+                }
+            } else if ui
+                .add_enabled(
+                    !loading && self.lan.selected.is_some(),
+                    egui::Button::new(l.t("Scan LAN", "扫描局域网")),
+                )
+                .clicked()
+            {
+                if let Some(adapter) = self.lan.selected.clone() {
+                    let scan = Arc::new(lan::Scan::default());
+                    self.lan.error = None;
+                    self.lan.scan = Some(scan.clone());
+                    let job = scan.clone();
+                    self.run_async(
+                        Operation::LanDiscovery,
+                        move || job.run(adapter),
+                        move |app, result| {
+                            if app
+                                .lan
+                                .scan
+                                .as_ref()
+                                .is_some_and(|active| Arc::ptr_eq(active, &scan))
+                            {
+                                app.lan.error = result.err();
+                            }
+                        },
+                    );
+                }
+            }
+        });
+        if let Some(e) = &self.lan.error {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("{} · {e}", l.t("LAN discovery failed", "局域网发现失败")),
+            );
+        } else if let Some(scan) = &self.lan.scan {
+            let found = scan.found.lock().unwrap().clone();
+            if found.is_empty() {
+                if !self.async_ops.in_flight(Operation::LanDiscovery) {
+                    ui.weak(l.t(
+                        "No ProbeX replied on port 7799. For a custom port enter host:port above.",
+                        "未发现响应 7799 端口的 ProbeX。自定义端口请在上方输入地址和端口。",
+                    ));
+                }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(l.t("LAN probes", "局域网探针"));
+                    for ip in found {
+                        if ui
+                            .add_enabled(enabled, egui::Button::new(format!("ProbeX · {ip}")))
+                            .clicked()
+                        {
+                            self.lan.cancel();
+                            if let Some(probe) = endpoint(&ip.to_string()) {
+                                self.connect_tcp(probe);
+                            }
+                        }
+                    }
+                });
+            }
+        }
     }
 
     pub(crate) fn tcp_controls(&mut self, ui: &mut egui::Ui) {
@@ -119,16 +240,6 @@ impl App {
                     self.connect_tcp(probe.clone());
                 }
             }
-            let scanning = self.async_ops.in_flight(Operation::LanDiscovery);
-            if ui
-                .add_enabled(!scanning, egui::Button::new(l.t("Scan LAN", "扫描局域网")))
-                .clicked()
-            {
-                self.scan_lan();
-            }
-            if scanning {
-                ui.spinner();
-            }
             if active
                 && ui
                     .add_enabled(enabled, egui::Button::new(l.t("Disconnect", "断开")))
@@ -151,38 +262,7 @@ impl App {
             }
         });
         if self.tcp_mode {
-            let mut choice = None;
-            match &self.lan_results {
-                Some(Ok(results)) if results.is_empty() => {
-                    ui.weak(l.t(
-                        "No matching DHCP names found. Enter the probe IP directly.",
-                        "未找到匹配的 DHCP 主机名，请直接输入探针 IP。",
-                    ));
-                }
-                Some(Ok(results)) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(l.t("LAN probes", "局域网探针"));
-                        for (ip, name) in results {
-                            if ui
-                                .add_enabled(enabled, egui::Button::new(format!("{name} · {ip}")))
-                                .clicked()
-                            {
-                                choice = endpoint(&ip.to_string());
-                            }
-                        }
-                    });
-                }
-                Some(Err(e)) => {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("{} · {e}", l.t("LAN discovery failed", "局域网发现失败")),
-                    );
-                }
-                None => {}
-            }
-            if let Some(probe) = choice {
-                self.connect_tcp(probe);
-            }
+            self.lan_controls(ui, enabled);
         }
         ui.add_space(5.);
     }

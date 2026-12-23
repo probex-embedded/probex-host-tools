@@ -1612,6 +1612,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipnet"
+version = "2.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1928,6 +1934,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -2510,7 +2517,9 @@ dependencies = [
  "eframe",
  "getrandom 0.4.3",
  "ihex",
+ "ipnet",
  "libc",
+ "nix 0.31.3",
  "probex-core",
  "probex-cortex",
  "probex-devices",
@@ -2525,6 +2534,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "socket2",
  "tauri-winres",
  "tempfile",
  "ttf-parser",
@@ -3181,6 +3191,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "socket2"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

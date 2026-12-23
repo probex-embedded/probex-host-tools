@@ -7,6 +7,7 @@ use probex_runtime::RuntimeClient;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Operation {
+    Interfaces,
     LanDiscovery,
     Sessions,
     SessionContext,
@@ -42,7 +43,9 @@ pub(crate) enum Operation {
 impl Operation {
     fn remains_on_rebind(self) -> bool {
         match self {
-            Self::PackImport
+            Self::Interfaces
+            | Self::LanDiscovery
+            | Self::PackImport
             | Self::DfpImport
             | Self::ScriptExport
             | Self::ValidateImage

@@ -17,7 +17,7 @@ impl App {
         if self.tcp_mode {
             if self.selected.is_empty() {
                 self.page = Page::Debugger;
-                self.scan_lan();
+                self.refresh_interfaces();
             } else if !self.pending {
                 self.inspect();
             }

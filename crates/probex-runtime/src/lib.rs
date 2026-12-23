@@ -43,5 +43,7 @@ pub use rtt::{
 };
 pub use runtime::{kind_byte_of, transport_from_kind, RuntimeClient};
 pub use runtime_ext::device::{JtagPort, PeripheralPort, RiscvFlashSession, SpiPort};
-pub use runtime_ext::{ArmJtagOpened, ArmSwdOpened, ProbeStatus, RawSessionOpened};
+pub use runtime_ext::{
+    ArmJtagOpened, ArmSwdOpened, ProbeInspection, ProbeStatus, RawSessionOpened,
+};
 pub use target::{TargetLink, TargetSession};

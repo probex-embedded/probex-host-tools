@@ -73,6 +73,15 @@ pub struct ProbeStatus {
     pub query_errors: Vec<String>,
 }
 
+/// Read-only debugger details collected for one selected probe.
+pub struct ProbeInspection {
+    pub status: ProbeStatus,
+    pub tunnels: Vec<(u8, u8, u8)>,
+    pub spi: Vec<SpiCapabilities>,
+    pub brightness: Option<u8>,
+    pub led: Option<probex_core::StatusLedState>,
+}
+
 impl ProbeStatus {
     pub(crate) fn read(
         session: &mut probex_core::Session,
@@ -886,6 +895,63 @@ impl RuntimeClient {
                 hart: None,
                 respond_to,
             }
+        })
+    }
+
+    /// Collect the debugger page in one HELLO session. A single-client TCP
+    /// probe may still be releasing its previous owner when a new socket opens.
+    pub fn inspect_probe(&self, selector: &str) -> Result<ProbeInspection, ClientError> {
+        if self.is_daemon() {
+            // Keep the existing daemon authorization and per-operation RPCs.
+            fn read<T>(
+                selector: &str,
+                query: impl Fn() -> Result<T, ClientError>,
+            ) -> Result<T, ClientError> {
+                match query() {
+                    Err(ClientError::Daemon(DaemonError::TransportLost { .. }))
+                        if selector.starts_with("tcp://") =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        query()
+                    }
+                    result => result,
+                }
+            }
+            let status = read(selector, || self.probe_status(selector))?;
+            let tunnels = read(selector, || self.probe_tunnels(selector))?;
+            let spi = if SpiCapabilities::negotiated_minor(&tunnels).is_some() {
+                read(selector, || self.spi_capabilities(selector)).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            return Ok(ProbeInspection {
+                status,
+                tunnels,
+                spi,
+                brightness: read(selector, || self.status_led_brightness(selector))?,
+                led: read(selector, || self.status_led_state(selector))?,
+            });
+        }
+        let runtime = map_live(self, "inspect_probe")?;
+        let (probe, transport) = map_err(runtime.probe_for(selector))?;
+        let mut session = probex_core::Session::new(Box::new(transport));
+        map_err(session.init().map_err(SessionError::from))?;
+        let status = map_err(ProbeStatus::read(
+            &mut session,
+            Some(describe_probe(probe.description())),
+        ))?;
+        let tunnels = map_err(session.tunnels().map_err(SessionError::from))?;
+        let spi = if SpiCapabilities::negotiated_minor(&tunnels).is_some() {
+            session.spi_capabilities().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(ProbeInspection {
+            status,
+            tunnels,
+            spi,
+            brightness: map_err(session.status_led_brightness().map_err(SessionError::from))?,
+            led: map_err(session.status_led_state().map_err(SessionError::from))?,
         })
     }
 

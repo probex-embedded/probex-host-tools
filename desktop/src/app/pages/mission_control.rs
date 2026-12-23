@@ -144,10 +144,16 @@ impl App {
                             .default_open(false)
                             .show(ui, |ui| kit::code(ui, &request.params.to_string()));
                             if self.mission.approvals_allowed() {
-                                if let Some(choice) =
-                                    super::mission_approval::approval_buttons(ui, l, submitting)
+                                if let Some((choice, remember)) =
+                                    super::mission_approval::approval_buttons(
+                                        ui,
+                                        l,
+                                        submitting,
+                                        request.risk,
+                                    )
                                 {
-                                    decision = Some((request.req_id, choice));
+                                    decision =
+                                        Some((request.req_id, request.risk, choice, remember));
                                 }
                             } else {
                                 ui.colored_label(
@@ -161,8 +167,8 @@ impl App {
                         });
                     ui.add_space(6.);
                 }
-                if let Some((id, decision)) = decision {
-                    self.submit_approval(id, decision);
+                if let Some((id, risk, choice, remember)) = decision {
+                    self.submit_approval_choice(id, risk, choice, remember);
                 }
             },
         );
@@ -240,6 +246,69 @@ impl App {
                     }
                 });
                 ui.add_space(6.);
+                let mut policy_change: Option<Box<dyn FnOnce(&mut AgentSafetyPolicy)>> = None;
+                if self.runtime.is_daemon() && self.mission.approvals_allowed() {
+                    let current = self.mission.policy.clone().unwrap_or_default();
+                    let busy = self
+                        .async_ops
+                        .in_flight(crate::app::async_ops::Operation::Policy);
+                    ui.horizontal_wrapped(|ui| {
+                        let mut ro = current.read_only;
+                        if ui
+                            .add_enabled(
+                                !busy,
+                                egui::Checkbox::new(&mut ro, l.t("Read-only lock", "AI 只读锁")),
+                            )
+                            .changed()
+                        {
+                            policy_change = Some(Box::new(move |p| p.read_only = ro));
+                        }
+                        let mut erase = current.allow_erase_chip;
+                        if ui
+                            .add_enabled(
+                                !busy && !current.read_only,
+                                egui::Checkbox::new(
+                                    &mut erase,
+                                    l.t("Allow chip erase", "允许全片擦除"),
+                                ),
+                            )
+                            .changed()
+                        {
+                            policy_change = Some(Box::new(move |p| p.allow_erase_chip = erase));
+                        }
+                        let mut power = current.allow_power_control;
+                        if ui
+                            .add_enabled(
+                                !busy && !current.read_only,
+                                egui::Checkbox::new(
+                                    &mut power,
+                                    format!(
+                                        "{} (≤{} mV)",
+                                        l.t("Allow power control", "允许电源控制"),
+                                        current.max_voltage_mv
+                                    ),
+                                ),
+                            )
+                            .changed()
+                        {
+                            policy_change = Some(Box::new(move |p| p.allow_power_control = power));
+                        }
+                        let mut boot = current.allow_bootloader;
+                        if ui
+                            .add_enabled(
+                                !busy && !current.read_only,
+                                egui::Checkbox::new(
+                                    &mut boot,
+                                    l.t("Allow bootloader", "允许进 Bootloader"),
+                                ),
+                            )
+                            .changed()
+                        {
+                            policy_change = Some(Box::new(move |p| p.allow_bootloader = boot));
+                        }
+                    });
+                    ui.add_space(4.);
+                }
                 ui.horizontal_wrapped(|ui| {
                     if !self.mission.view_samples.is_empty()
                         && ui.button(l.t("Open Live View", "打开实时视图")).clicked()
@@ -251,6 +320,9 @@ impl App {
                         l.t("Toggle AI activity drawer", "展开/收起 AI 活动抽屉"),
                     );
                 });
+                if let Some(mutate) = policy_change {
+                    self.update_agent_policy(mutate);
+                }
             },
         );
     }

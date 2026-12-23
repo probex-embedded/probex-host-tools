@@ -76,6 +76,34 @@ fn hpm_board(name: &str) -> Selection {
 }
 
 #[test]
+fn explicit_image_check_refreshes_map_after_same_path_rebuild() {
+    let ctx = egui::Context::default();
+    let mut app = mock_app(&ctx);
+    app.sync_target_selection(Some(hpm_selection())).unwrap();
+    app.page = Page::Programmer;
+    let file = tempfile::NamedTempFile::with_suffix(".bin").unwrap();
+    std::fs::write(file.path(), [0x11; 64]).unwrap();
+    app.hpm_image = file.path().display().to_string();
+    app.hpm_address = "0x80000000".into();
+
+    await_frame(&mut app, &ctx, |app| {
+        app.workbench
+            .inspected()
+            .is_some_and(|info| info.total_bytes == 64)
+    });
+    std::fs::write(file.path(), [0x22; 128]).unwrap();
+    assert!(app.can_validate_program_image());
+    app.validate_program_image();
+    await_frame(&mut app, &ctx, |app| {
+        app.workbench
+            .inspected()
+            .is_some_and(|info| info.total_bytes == 128)
+    });
+    let info = app.workbench.inspected().unwrap();
+    assert_eq!(info.crc32, crc32fast::hash(&[0x22; 128]));
+}
+
+#[test]
 fn target_picker_keeps_the_connection_header_on_one_row() {
     let ctx = egui::Context::default();
     let mut app = mock_app(&ctx);

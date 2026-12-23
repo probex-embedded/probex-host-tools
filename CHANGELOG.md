@@ -7,7 +7,8 @@
 - **Read ID** updates the ID field in place. If the target does not respond, the
   field shows the reason. **Check image** now shows **Valid** or **Invalid** next
   to the file; hover for byte and segment counts or the error. This check reads
-  the local image, not the target Flash.
+  the local image, not the target Flash. The explicit check also refreshes the
+  map and checksum when a rebuilt image replaces the file at the same path.
 - The Flash map shows where the image's segments fall within the selected bank
   and what fraction of that bank they cover. Gaps stay empty, tiny segments get
   a location tick, and the selected operation range has its own marker. The

@@ -40,7 +40,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "verify": { "type": "boolean", "default": true },
                     "erase": { "type": "boolean", "default": true },
                     "preserve_running": { "type": "boolean", "default": false },
-                    "confirm": { "type": "boolean", "description": "Required true for erase_chip" },
+                    "confirm": { "type": "boolean", "description": "Optional explicit confirmation flag" },
                     "data_hex": { "type": "string" },
                     "data_base64": { "type": "string" },
                     "file_path": { "type": "string" },
@@ -387,11 +387,6 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
             }
         }
         "erase_chip" => {
-            if !parse::opt_bool(args, "confirm", false) {
-                return Err(ToolError::invalid_params(
-                    "erase_chip erases the entire flash; pass confirm=true to proceed",
-                ));
-            }
             if !ctx.policy.allow_erase_chip {
                 let target = probex_proto::ApprovalTarget::EraseChip {
                     session: session_id,

@@ -31,6 +31,8 @@ pub enum Invocation {
     Probes,
     Sessions,
     ProbeInfo,
+    EnterUf2,
+    Uf2Update(PathBuf),
     Devices,
     Connect,
     Gpio(crate::gpio::Gpio),
@@ -107,6 +109,8 @@ impl Invocation {
                 | Self::Probes
                 | Self::Sessions
                 | Self::ProbeInfo
+                | Self::EnterUf2
+                | Self::Uf2Update(_)
                 | Self::Devices
                 | Self::Gpio(_)
         )
@@ -148,6 +152,8 @@ pub fn run(
         | Invocation::Sessions
         | Invocation::Probes
         | Invocation::ProbeInfo
+        | Invocation::EnterUf2
+        | Invocation::Uf2Update(_)
         | Invocation::Devices
         | Invocation::Gpio(_)
         | Invocation::Connect => {}
@@ -179,6 +185,38 @@ pub fn run(
             Ok(())
         }
         Invocation::ProbeInfo => commands::probe_info(target, held),
+        Invocation::Uf2Update(image) => {
+            if held.is_some() {
+                return Err(Failure::usage("close the debug session before uf2-update"));
+            }
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            {
+                crate::uf2::update(target, &image)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            {
+                let _ = image;
+                Err(Failure::usage(
+                    "uf2-update supports Linux, Windows and macOS",
+                ))
+            }
+        }
+        Invocation::EnterUf2 => {
+            if held.is_some() || target.probe.contains("://") {
+                return Err(Failure::usage(
+                    "enter-uf2 requires a USB probe without an open debug session",
+                ));
+            }
+            const UF2_BOOTLOADER: u8 = 2;
+            target
+                .make_client()?
+                .enter_bootloader(&target.probe, UF2_BOOTLOADER)?;
+            crate::outln!(
+                "{}",
+                serde_json::json!({"probe":target.probe,"requested":"uf2"})
+            );
+            Ok(())
+        }
         Invocation::Devices => crate::connect::devices(),
         Invocation::Connect => commands::connect(target, held),
         Invocation::Gpio(_) if held.is_some() => Err(Failure::usage(

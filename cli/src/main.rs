@@ -20,6 +20,8 @@ mod periodic;
 mod scan_batch;
 mod session;
 mod shell;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod uf2;
 mod watch;
 
 use std::ffi::OsString;
@@ -140,6 +142,8 @@ impl Cli {
             Some(Command::Probes) => "probes",
             Some(Command::Sessions) => "sessions",
             Some(Command::ProbeInfo) => "probe-info",
+            Some(Command::EnterUf2) => "enter-uf2",
+            Some(Command::Uf2Update { .. }) => "uf2-update",
             Some(Command::Devices) => "devices",
             Some(Command::Connect) => "connect",
             Some(Command::Status) => "status",
@@ -255,6 +259,13 @@ enum Command {
     Sessions,
     /// Show the selected probe's capabilities and live status as JSON.
     ProbeInfo,
+    /// Restart the selected USB probe in UF2 mass-storage mode.
+    EnterUf2,
+    /// Update ProbeX Ethernet via USB and verify the running build (Linux, Windows, macOS).
+    ///
+    /// Use --probe with the exact PXETH-... USB serial from `probes`.
+    /// The image must target hpm5e00evk with the 64 KiB bootloader.
+    Uf2Update { image: PathBuf },
     /// List target boards, part numbers, harts, and debug interfaces.
     Devices,
     /// Open a debug session. In interactive mode, keep it open in the shell.
@@ -720,6 +731,8 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
         Command::Probes => Invocation::Probes,
         Command::Sessions => Invocation::Sessions,
         Command::ProbeInfo => Invocation::ProbeInfo,
+        Command::EnterUf2 => Invocation::EnterUf2,
+        Command::Uf2Update { image } => Invocation::Uf2Update(image.clone()),
         Command::Devices => Invocation::Devices,
         Command::Connect => Invocation::Connect,
         Command::Gpio { action } => Invocation::Gpio(action.clone()),
@@ -868,6 +881,33 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uf2_update_takes_an_image_without_a_target() {
+        let args = Cli::try_parse_from([
+            "probex-cli",
+            "--probe",
+            "PXETH-test",
+            "uf2-update",
+            "a b.uf2",
+        ])
+        .unwrap();
+        assert_eq!(args.command_name(), "uf2-update");
+        let op = to_invocation(args.command.as_ref().unwrap()).unwrap();
+        assert!(!op.uses_target());
+        assert_eq!(op, Invocation::Uf2Update("a b.uf2".into()));
+        assert!(Cli::try_parse_from(["probex-cli", "uf2-update"]).is_err());
+    }
+
+    #[test]
+    fn enter_uf2_is_a_probe_command() {
+        let args =
+            Cli::try_parse_from(["probex-cli", "--probe", "PXETH-test", "enter-uf2"]).unwrap();
+        assert_eq!(args.command_name(), "enter-uf2");
+        let op = to_invocation(args.command.as_ref().unwrap()).unwrap();
+        assert!(!op.uses_target());
+        assert!(matches!(op, Invocation::EnterUf2));
+    }
 
     #[test]
     fn cli_definition_has_no_argument_id_conflicts() {

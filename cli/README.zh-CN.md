@@ -165,11 +165,26 @@ STM32F1 烧录失败时，诊断信息可能包含芯片容量或选项字节状
 | 命令 | 说明 |
 |---|---|
 | `probes` | 列出本机当前识别到的 ProbeX 探针（产品名、序列号与 USB 句柄） |
+| `uf2-update <IMAGE>` | 通过 USB 更新 HPM5E00EVK 探针固件并核对重启后的版本。 |
+| `enter-uf2` | 关闭调试会话后，让支持此功能的 USB 探针重启进入 UF2 模式。将匹配的应用 UF2 复制到升级盘。 |
 | `probe-info` | 以 JSON 输出所选探针的身份信息、支持的调试接口与时钟列表、固件/硬件版本、调试口状态、VTref / IO 电压及 USB 诊断信息；支持在连接目标前或调试过程中查询。探针无法上报的字段会在 `query_errors` 中给出原因 |
 | `devices` | 列出内置目录支持的开发板、芯片型号、Hart 数量与调试接口 |
 | `connect` | 重新打开连接配置流程。若此前探针检查失败，重试时会保留你已选好的板卡作为默认项 |
 | `status` | 查看当前调试会话与目标核运行/停机状态 |
 | `disconnect` | 释放当前持有的目标调试会话，随后可重新 `connect` 切换目标 |
+
+**通过 USB 更新 ProbeX Ethernet 固件**
+
+适用于使用 64 KiB 引导程序的 HPM5E00EVK。将示例序列号替换为 `probes` 列出的 USB 序列号。命令会自动进入 UF2 模式，在同一 USB 端口写入固件，重启后核对构建信息。
+
+```sh
+probex-cli probes
+probex-cli --daemon off --probe PXETH-9B6FCEF2 uf2-update probex-eth.uf2
+```
+
+Linux 直接通过 USB MSC WRITE(10) 写入，无需 UDisks2 或挂载，需有 34b7:8003 和 34b7:2001 的 USB 读写权限。Windows 和 macOS 优先直连 USB MSC，系统驱动占用接口时分别使用 SCSI 透传和 MSC 原始扇区写入。无需盘符或挂载目录，可能需要管理员或 sudo 权限。macOS 设备忙时会尝试卸载目标升级盘。
+
+ProbeX Ethernet 在持有 USB 的会话关闭时发送 `RESET_SESSION`。使用 `--daemon off` 时，独立的 USB `probe-info` 命令结束后可立即通过 TCP 执行 `probe-info`。调试会话存续期间继续持有 USB。若连接由 probexd 管理，请同步更新守护进程。客户端异常中断时仍可能需要等待 30 秒空闲超时。
 
 单独用另一终端看探针状态（无需连目标芯片）：
 

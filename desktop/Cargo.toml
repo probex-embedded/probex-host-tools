@@ -32,6 +32,8 @@ embedded-mcp-http = ["dep:getrandom", "dep:probex-mcp", "probex-mcp/http", "prob
 
 [dependencies]
 crc32fast = "1"
+ipnet = "2"
+socket2 = { version = "0.6", features = ["all"] }
 getrandom = { version = "0.4", optional = true }
 eframe = { version = "=0.32.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 probex-core = { path = "../third_party/probex-backend/crates/probex-core" }
@@ -53,6 +55,7 @@ serialport = { version = "=4.10.1", default-features = false, features = ["usbpo
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+nix = { version = "0.31", features = ["net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-text = "21"

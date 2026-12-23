@@ -798,6 +798,12 @@ fn debugger_shows_address_and_lan_discovery_only_in_tcp_mode() {
             assert_eq!(
                 texts
                     .iter()
+                    .any(|(text, _, _)| text == language.t("Interface / subnet", "网卡 / 网段")),
+                tcp
+            );
+            assert_eq!(
+                texts
+                    .iter()
                     .any(|(text, _, _)| text == language.t("Scan LAN", "扫描局域网")),
                 tcp
             );

@@ -474,7 +474,7 @@ pub(crate) struct App {
     pub(crate) devices: Vec<ProbeInfo>,
     pub(crate) tcp_mode: bool,
     pub(crate) last_usb: String,
-    pub(crate) lan_results: Option<Result<Vec<(std::net::Ipv4Addr, String)>, String>>,
+    pub(crate) lan: super::tcp::lan::Lan,
     pub(crate) tcp_address: String,
     pub(crate) focus_tcp: bool,
     pub(crate) selected: String,

@@ -82,7 +82,7 @@ impl App {
             target_dialog: None,
             tcp_mode: false,
             last_usb: String::new(),
-            lan_results: None,
+            lan: Default::default(),
             tcp_address: prefs.last_tcp_address.clone(),
             focus_tcp: false,
             prefs,

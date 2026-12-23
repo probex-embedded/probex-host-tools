@@ -1,112 +1,281 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! HPM5E00EVK registers probex-<last three MAC bytes> with DHCP.
+use ipnet::Ipv4Net;
+use socket2::{Domain, Socket, Type};
 use std::{
-    collections::BTreeSet,
-    net::{Ipv4Addr, ToSocketAddrs},
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
-#[cfg(target_os = "linux")]
-fn neighbors() -> std::io::Result<String> {
-    std::fs::read_to_string("/proc/net/arp")
+#[derive(Clone, Debug, PartialEq, Eq, Ord, PartialOrd)]
+pub(crate) struct Interface {
+    name: String,
+    local: Ipv4Net,
 }
 
-#[cfg(not(target_os = "linux"))]
-fn neighbors() -> std::io::Result<String> {
-    let mut cmd = std::process::Command::new("arp");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000).arg("-a");
+impl Interface {
+    pub(super) fn label(&self) -> String {
+        format!(
+            "{} · {} · {}",
+            self.name,
+            self.local.addr(),
+            self.local.trunc()
+        )
     }
-    #[cfg(not(windows))]
-    cmd.arg("-an");
-    let output = cmd.output()?;
+
+    fn socket(&self) -> io::Result<Socket> {
+        let sock = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+        #[cfg(target_os = "linux")]
+        sock.bind_device(Some(self.name.as_bytes()))?;
+        #[cfg(target_os = "macos")]
+        sock.bind_device_by_index_v4(std::num::NonZeroU32::new(nix::net::if_::if_nametoindex(
+            self.name.as_str(),
+        )?))?;
+        sock.bind(&SocketAddrV4::new(self.local.addr(), 0).into())?;
+        Ok(sock)
+    }
+}
+
+#[cfg(unix)]
+fn enumerate() -> io::Result<Vec<Interface>> {
+    use nix::{ifaddrs::getifaddrs, net::if_::InterfaceFlags as Flags};
+    Ok(getifaddrs()?
+        .filter_map(|item| {
+            if !item.flags.contains(Flags::IFF_UP | Flags::IFF_RUNNING)
+                || item
+                    .flags
+                    .intersects(Flags::IFF_LOOPBACK | Flags::IFF_POINTOPOINT)
+            {
+                return None;
+            }
+            let ip = item.address?.as_sockaddr_in()?.ip();
+            let mask = item.netmask?.as_sockaddr_in()?.ip();
+            Some(Interface {
+                name: item.interface_name,
+                local: Ipv4Net::with_netmask(ip, mask).ok()?,
+            })
+        })
+        .collect())
+}
+
+#[cfg(windows)]
+fn enumerate() -> io::Result<Vec<Interface>> {
+    use std::os::windows::process::CommandExt;
+    let output=std::process::Command::new("powershell.exe")
+        .creation_flags(0x08000000)
+        .args(["-NoProfile","-NonInteractive","-Command",r#"
+        $ErrorActionPreference='Stop'
+        [Console]::OutputEncoding=[Text.UTF8Encoding]::new()
+        Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected | ForEach-Object {
+            Get-NetIPAddress -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -AddressState Preferred -ErrorAction SilentlyContinue
+        } | ForEach-Object { '{0}/{1} {2}' -f $_.IPAddress,$_.PrefixLength,$_.InterfaceAlias }
+        "#]).output()?;
     if !output.status.success() {
-        return Err(std::io::Error::other(
+        return Err(io::Error::other(
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn candidates(table: &str) -> BTreeSet<(Ipv4Addr, String)> {
-    table
+    Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let ip = fields.find_map(|s| s.trim_matches(['(', ')']).parse::<Ipv4Addr>().ok())?;
-            let mac = fields.find_map(|s| {
-                let mut bytes = s.split([':', '-']);
-                let mut mac = [0; 6];
-                for b in &mut mac {
-                    *b = u8::from_str_radix(bytes.next()?, 16).ok()?;
-                }
-                bytes.next().is_none().then_some(mac)
-            })?;
-            if mac == [0; 6] || mac[0] & 1 != 0 || ip.is_loopback() || ip.is_multicast() {
-                return None;
-            }
-            Some((
-                ip,
-                format!("probex-{:02x}{:02x}{:02x}", mac[3], mac[4], mac[5]),
-            ))
+            let (net, name) = line.split_once(' ')?;
+            Some(Interface {
+                name: name.into(),
+                local: net.parse().ok()?,
+            })
         })
-        .collect()
+        .collect())
 }
 
-pub(super) fn discover() -> Result<Vec<(Ipv4Addr, String)>, String> {
-    let mut pending = candidates(&neighbors().map_err(|e| e.to_string())?);
-    let (tx, rx) = mpsc::channel();
-    let deadline = Instant::now() + Duration::from_secs(6);
-    // Keep slow system name lookups off the UI thread and bound concurrency.
-    let mut found = Vec::new();
-    let mut running = 0;
-    loop {
-        while running < 6 && Instant::now() < deadline {
-            let Some((ip, name)) = pending.pop_first() else {
-                break;
-            };
-            let tx = tx.clone();
-            thread::spawn(move || {
-                let matches = (name.as_str(), 7799)
-                    .to_socket_addrs()
-                    .is_ok_and(|mut addresses| addresses.any(|addr| addr.ip() == ip));
-                let _ = tx.send(matches.then_some((ip, name)));
-            });
-            running += 1;
-        }
-        if running == 0 {
-            break;
-        }
-        let Ok(result) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
-            break;
+pub(super) fn interfaces() -> Result<Vec<Interface>, String> {
+    let mut list = enumerate().map_err(|e| e.to_string())?;
+    list.retain(|i| {
+        !i.local.addr().is_loopback()
+            && !i.local.addr().is_unspecified()
+            && (1..32).contains(&i.local.prefix_len())
+    });
+    list.sort();
+    list.dedup();
+    Ok(list)
+}
+
+#[derive(Default)]
+pub(crate) struct Lan {
+    pub(super) interfaces: Vec<Interface>,
+    pub(super) selected: Option<Interface>,
+    pub(super) error: Option<String>,
+    pub(super) scan: Option<Arc<Scan>>,
+}
+
+impl Lan {
+    pub(super) fn install(&mut self, result: Result<Vec<Interface>, String>) {
+        self.scan = None;
+        self.error = None;
+        self.interfaces = match result {
+            Ok(list) => list,
+            Err(e) => {
+                self.error = Some(e);
+                Vec::new()
+            }
         };
-        running -= 1;
-        if let Some(device) = result {
-            found.push(device);
+        if !self
+            .selected
+            .as_ref()
+            .is_some_and(|i| self.interfaces.contains(i))
+        {
+            self.selected = if self.interfaces.len() == 1 {
+                self.interfaces.first().cloned()
+            } else {
+                None
+            };
         }
     }
-    found.sort();
-    Ok(found)
+
+    pub(super) fn cancel(&mut self) {
+        if let Some(scan) = self.scan.take() {
+            scan.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Lan {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+// The ProbeX V2 control reply has a fixed tag, opcode, status and length.
+// This query works before HELLO and leaves debug state untouched.
+fn is_probex(stream: &mut (impl Read + Write)) -> io::Result<bool> {
+    stream.write_all(&[0, 0, 1, 0, 0, 0, 7, 0])?;
+    let mut reply = [0; 12];
+    stream.read_exact(&mut reply)?;
+    Ok(reply[..8] == [0, 1, 1, 0, 4, 0, 7, 0])
+}
+
+fn responds(socket: Socket, ip: Ipv4Addr) -> bool {
+    let timeout = Duration::from_millis(350);
+    let addr = SocketAddrV4::new(ip, 7799);
+    if socket.connect_timeout(&addr.into(), timeout).is_err() {
+        return false;
+    }
+    let mut stream = TcpStream::from(socket);
+    stream.set_read_timeout(Some(timeout)).is_ok()
+        && stream.set_write_timeout(Some(timeout)).is_ok()
+        && is_probex(&mut stream).unwrap_or(false)
+}
+
+#[derive(Default)]
+pub(crate) struct Scan {
+    stop: AtomicBool,
+    done: AtomicUsize,
+    pub(super) found: Mutex<Vec<Ipv4Addr>>,
+}
+
+impl Scan {
+    pub(super) fn progress(&self) -> usize {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn run(&self, interface: Interface) -> Result<(), String> {
+        let live = interfaces()?;
+        if !live.contains(&interface) {
+            return Err(format!("{} unavailable", interface.label()));
+        }
+        let hosts = Mutex::new(
+            interface
+                .local
+                .hosts()
+                .filter(|ip| !live.iter().any(|i| i.local.addr() == *ip)),
+        );
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for _ in 0..24 {
+                jobs.push(scope.spawn(|| -> io::Result<()> {
+                    while !self.stop.load(Ordering::Relaxed) {
+                        let Some(ip) = hosts.lock().unwrap().next() else {
+                            break;
+                        };
+                        if responds(interface.socket()?, ip) {
+                            self.found.lock().unwrap().push(ip);
+                        }
+                        self.done.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(())
+                }));
+            }
+            for job in jobs {
+                job.join().unwrap().map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn adapter(name: &str, addr: &str) -> Interface {
+        Interface {
+            name: name.into(),
+            local: addr.parse().unwrap(),
+        }
+    }
     #[test]
-    fn recognizes_neighbor_formats_and_deduplicates() {
-        let table = "192.168.1.9 0x1 0x2 02:11:22:0a:bb:0c * eth0
-                     ? (192.168.1.9) at 2:11:22:a:bb:c on en0
-                     192.168.1.9 02-11-22-0A-BB-0C dynamic
-                     192.168.1.10 0x1 0x0 00:00:00:00:00:00 * eth0
-                     224.0.0.1 01-00-5e-00-00-01 static";
-        assert_eq!(
-            candidates(table),
-            BTreeSet::from([(Ipv4Addr::new(192, 168, 1, 9), "probex-0abb0c".to_owned())])
-        );
+    fn selection_tracks_interface_and_prefix_not_list_position() {
+        let a = adapter("eth0", "192.168.3.17/23");
+        let b = adapter("wlan0", "192.168.3.19/25");
+        assert_eq!(a.label(), "eth0 · 192.168.3.17 · 192.168.2.0/23");
+        assert_eq!(b.local.trunc().to_string(), "192.168.3.0/25");
+        let mut lan = Lan::default();
+        lan.install(Ok(vec![a.clone(), b.clone()]));
+        assert!(lan.selected.is_none());
+        lan.selected = Some(a.clone());
+        lan.install(Ok(vec![b.clone(), a.clone()]));
+        assert_eq!(lan.selected, Some(a));
+        lan.install(Ok(vec![b.clone()]));
+        assert_eq!(lan.selected, Some(b));
+    }
+    #[test]
+    #[ignore = "requires a live IPv4 interface"]
+    fn source_binding_matches_the_selected_interface() {
+        let live = interfaces().unwrap();
+        assert!(!live.is_empty());
+        for adapter in live {
+            let sock = adapter.socket().unwrap();
+            assert_eq!(
+                sock.local_addr().unwrap().as_socket_ipv4().unwrap().ip(),
+                &adapter.local.addr()
+            );
+            #[cfg(target_os = "linux")]
+            assert_eq!(sock.device().unwrap().unwrap(), adapter.name.as_bytes());
+        }
+    }
+
+    #[test]
+    fn protocol_check_requires_a_complete_probex_reply() {
+        use std::net::TcpListener;
+        for valid in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let device = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut request = [0; 8];
+                conn.read_exact(&mut request).unwrap();
+                assert_eq!(request, [0, 0, 1, 0, 0, 0, 7, 0]);
+                conn.write_all(&[0, 1, 1, 0, 4, 0, 7, if valid { 0 } else { 1 }, 0, 0, 0, 0])
+                    .unwrap();
+            });
+            assert_eq!(
+                is_probex(&mut TcpStream::connect(addr).unwrap()).unwrap(),
+                valid
+            );
+            device.join().unwrap();
+        }
     }
 }

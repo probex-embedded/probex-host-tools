@@ -47,7 +47,7 @@ The screenshots use a simulated probe (`DEMO-0001`). Voltage readings, identifie
 
 **USB and TCP.** Desktop starts in USB mode. Use the switch on the Debugger page or in the top probe menu. Switching back to USB restores the previous probe when available.
 
-In TCP mode enter an IP, hostname or URI such as `tcp://192.168.11.30:7799`, then press Enter or click **Connect**. The default port is `7799`. Desktop remembers the last successful address. **Scan LAN** matches IPv4 neighbors known to this computer against the HPM5E00EVK DHCP name `probex-xxxxxx` using the last six MAC digits. Click a result to connect. If the probe is missing from the neighbor cache or local DNS, enter its address manually. UF2 maintenance requires USB.
+In TCP mode enter an IP, hostname or URI such as `tcp://192.168.11.30:7799`, then press Enter or click **Connect**. The default port is `7799`. Desktop remembers the last successful address. Under **Interface / subnet**, check the adapter name, local IPv4 and subnet. A single available subnet is selected automatically. Otherwise select the probe’s network before clicking **Scan LAN**. Discovery checks for ProbeX replies on TCP 7799 within the selected subnet. You can stop at any time or click a result to connect. Use **Refresh** after changing networks. For custom ports, enter the address and port manually. UF2 maintenance requires USB.
 
 Expand **Native debug primitives** to see **Common** and **Extensions** for each architecture. The probe reports available operations before attachment. The selected core determines actual comparator support.
 

@@ -43,7 +43,7 @@ fn main() -> std::process::ExitCode {
                 probex_cortex::programmer::identify_psoc6(wire)
             }).map(|info| println!("{info}")),
         [flag, program] if flag == "--check-mcp" => program.to_str().ok_or("Invalid MCP executable".to_owned())
-            .and_then(|program| mcp::check(program, "any")).map(|count| println!("stdio handshake: {count} tools")),
+            .and_then(|program| mcp::check(program, "any")).map(|catalog| println!("stdio handshake: {} tools", catalog.count)),
         [flag, path, rest @ ..] if flag == "--inspect-cortex" && rest.len() <= 2 => {
             inspect(Path::new(path), rest.first().and_then(|s| s.to_str()), rest.get(1).and_then(|s| s.to_str()))
         }

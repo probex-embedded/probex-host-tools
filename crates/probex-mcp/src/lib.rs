@@ -12,6 +12,9 @@ pub mod resources;
 pub mod state;
 pub mod tools;
 
+/// Whether this MCP build includes the Cortex-M Flash programming backend.
+pub const CORTEX_M_FLASH_ENABLED: bool = cfg!(feature = "cortex-m");
+
 pub use mcp::McpServer;
 pub use state::{McpContext, ResponseTextMode, Toolset};
 

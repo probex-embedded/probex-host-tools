@@ -395,10 +395,10 @@ impl App {
                             }
                             let ai_label = if narrow {
                                 "AI"
-                            } else if self.mission.agent_online {
-                                l.t("AI online", "AI 在线")
+                            } else if self.mission.recent_agent_activity(Instant::now()) {
+                                l.t("AI activity", "AI 活动")
                             } else {
-                                l.t("AI standby", "AI 待命")
+                                l.t("AI Control", "AI 控制")
                             };
                             ui.menu_button(ai_label, |ui| {
                                 if ui.button(l.t("AI Control", "AI 控制中心")).clicked() {
@@ -522,14 +522,15 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
+                    let recent = self.mission.recent_agent_activity(Instant::now());
                     kit::status(
                         ui,
-                        if self.mission.agent_online {
-                            l.t("Agent online", "Agent 在线")
+                        if recent {
+                            l.t("Recent agent activity", "近期有 Agent 活动")
                         } else {
-                            l.t("Agent idle", "Agent 空闲")
+                            l.t("No recent agent activity", "近期无 Agent 活动")
                         },
-                        if self.mission.agent_online {
+                        if recent {
                             kit::SemanticPalette::from_visuals(ui.visuals()).success
                         } else {
                             ui.visuals().weak_text_color()
@@ -566,7 +567,20 @@ impl App {
                     .show(ui, |ui| {
                         for entry in &self.mission.activity {
                             ui.horizontal_wrapped(|ui| {
-                                ui.monospace(&entry.kind);
+                                match agent_phase_label(l, &entry.kind, ui.visuals()) {
+                                    Some((label, color)) => {
+                                        ui.label(
+                                            egui::RichText::new(label)
+                                                .small()
+                                                .strong()
+                                                .color(color),
+                                        )
+                                        .on_hover_text(&entry.kind);
+                                    }
+                                    None => {
+                                        ui.monospace(&entry.kind);
+                                    }
+                                }
                                 ui.strong(&entry.tool);
                                 if entry.ok {
                                     ui.label(&entry.summary);
@@ -584,6 +598,24 @@ impl App {
                     self.emergency_stop();
                 }
             });
+    }
+}
+
+// The raw event ID remains available on hover; a start is not a successful result.
+fn agent_phase_label(
+    l: Language,
+    kind: &str,
+    visuals: &egui::Visuals,
+) -> Option<(&'static str, Color32)> {
+    let (_, phase) = kind.strip_prefix("agent:")?.split_once(':')?;
+    match phase {
+        "started" => Some((l.t("Started", "已开始"), visuals.weak_text_color())),
+        "completed" => Some((
+            l.t("Completed", "已完成"),
+            kit::SemanticPalette::from_visuals(visuals).success,
+        )),
+        "failed" => Some((l.t("Failed", "失败"), visuals.error_fg_color)),
+        _ => None,
     }
 }
 
@@ -745,6 +777,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ai_box_activity_labels_distinguish_start_completion_and_failure() {
+        let v = egui::Visuals::dark();
+        assert_eq!(
+            agent_phase_label(Language::English, "agent:4:started", &v),
+            Some(("Started", v.weak_text_color()))
+        );
+        assert_eq!(
+            agent_phase_label(Language::English, "agent:4:completed", &v),
+            Some(("Completed", kit::SemanticPalette::from_visuals(&v).success))
+        );
+        assert_eq!(
+            agent_phase_label(Language::Chinese, "agent:4:failed", &v),
+            Some(("失败", v.error_fg_color))
+        );
+        assert_eq!(
+            agent_phase_label(Language::Chinese, "approval:resolved", &v),
+            None
+        );
     }
 
     #[test]

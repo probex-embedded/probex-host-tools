@@ -119,6 +119,7 @@ pub struct MissionControlState {
     pub daemon: DaemonStatus,
     pub policy: Option<AgentSafetyPolicy>,
     pub agent_online: bool,
+    last_agent_activity: Option<Instant>,
     pub ai_read_only: bool,
     pub human_control: bool,
     pub pending_approvals: BTreeMap<u64, ApprovalRequest>,
@@ -148,7 +149,7 @@ pub struct MissionControlState {
     pub mcp_panel: McpPanel,
     pub tasks: ProbeTaskManager,
     #[cfg(feature = "embedded-mcp-http")]
-    pub embedded_mcp_running: bool,
+    pub embedded_mcp_error: Option<String>,
     #[cfg(feature = "embedded-mcp-http")]
     pub embedded_mcp_url: String,
     #[cfg(feature = "embedded-mcp-http")]
@@ -163,6 +164,7 @@ impl MissionControlState {
             daemon,
             policy,
             agent_online: false,
+            last_agent_activity: None,
             ai_read_only,
             human_control: false,
             pending_approvals: BTreeMap::new(),
@@ -192,7 +194,7 @@ impl MissionControlState {
             mcp_panel: McpPanel::Stdio,
             tasks: ProbeTaskManager::default(),
             #[cfg(feature = "embedded-mcp-http")]
-            embedded_mcp_running: false,
+            embedded_mcp_error: None,
             #[cfg(feature = "embedded-mcp-http")]
             embedded_mcp_url: "http://127.0.0.1:8765/mcp".into(),
             #[cfg(feature = "embedded-mcp-http")]
@@ -210,11 +212,12 @@ impl MissionControlState {
                 phase,
             } => {
                 self.agent_online = true;
+                self.last_agent_activity = Some(Instant::now());
                 self.push_activity(
                     format!("agent:{op_id}:{phase}"),
                     format!("{agent_name} · {tool}"),
                     summary,
-                    true,
+                    phase != "failed",
                 );
             }
             BrokerEvent::ApprovalRequested { request } => {
@@ -284,6 +287,12 @@ impl MissionControlState {
         }
     }
 
+    /// Activity is observable; a connected but idle client is indistinguishable here.
+    pub fn recent_agent_activity(&self, now: Instant) -> bool {
+        self.last_agent_activity
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(30))
+    }
+
     pub fn tick(&mut self, now: Instant) {
         self.pending_approvals.retain(|id, request| {
             self.approval_received.get(id).is_some_and(|received| {
@@ -328,6 +337,7 @@ impl MissionControlState {
         }
         self.external_trusted = !daemon.is_external() || daemon.role == Some(PrincipalRole::Human);
         self.human_control = false;
+        self.last_agent_activity = None;
         self.daemon = daemon;
         if let Some(policy) = policy {
             self.set_policy(policy);

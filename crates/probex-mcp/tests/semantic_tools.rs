@@ -143,6 +143,21 @@ fn semantic_tools_declare_output_schemas() {
         .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)
         .unwrap();
     let tools = listed["result"]["tools"].as_array().unwrap();
+    let profile = &listed["result"]["_meta"]["io.github.probex-embedded/capabilities"];
+    assert_eq!(*profile, probex_mcp::tools::surface_profile(Toolset::Full));
+    assert_eq!(profile["cortex_m_flash_programming_compiled"], probex_mcp::CORTEX_M_FLASH_ENABLED);
+    for group in ["analysis", "monitoring"] {
+        for tool in profile[group].as_array().unwrap() {
+            assert!(tools.iter().any(|entry| entry["name"] == *tool), "{tool} not in tools/list");
+        }
+    }
+    let debug = probex_mcp::tools::surface_profile(Toolset::Debug);
+    assert_eq!(debug["analysis"], profile["analysis"]);
+    assert_eq!(debug["monitoring"], json!(["probex_rtt"]));
+    let flash = tools.iter().find(|tool| tool["name"] == "probex_flash").unwrap();
+    let description = flash["description"].as_str().unwrap();
+    assert_eq!(description.contains("is not included"), !probex_mcp::CORTEX_M_FLASH_ENABLED);
+    assert_eq!(description.contains("program only"), probex_mcp::CORTEX_M_FLASH_ENABLED);
     for name in [
         "probex_symbols_load",
         "probex_diagnose_fault",

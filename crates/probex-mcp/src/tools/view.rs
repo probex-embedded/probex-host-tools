@@ -181,9 +181,9 @@ fn publish_to_daemon(
     client: &mut probex_runtime::RuntimeClient,
     view_id: u64,
     view: &View,
-) -> Result<(), ToolError> {
+) -> Result<&'static str, ToolError> {
     if !client.is_daemon() {
-        return Ok(());
+        return Ok("local_cache");
     }
     let cache = view.cache.lock().unwrap();
     let start = cache.samples.len().saturating_sub(4096);
@@ -213,7 +213,7 @@ fn publish_to_daemon(
         })
         .map_err(ToolError::from_client)?
     {
-        probex_proto::IpcResponse::Ok => Ok(()),
+        probex_proto::IpcResponse::Ok => Ok("broker_accepted"),
         probex_proto::IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
         other => Err(ToolError::runtime(
             "unexpected",
@@ -395,10 +395,10 @@ pub(super) fn handle(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolEr
         "start" | "open" => {
             if action == "start" {
                 view.start(&ctx.client)?;
-                publish_to_daemon(&mut ctx.client, view_id, view)?;
+                let delivery = publish_to_daemon(&mut ctx.client, view_id, view)?;
                 view.start_daemon_publisher(view_id, &ctx.client)?;
                 return Ok(
-                    json!({"view_id": view_id, "state": view.state(&view.cache.lock().unwrap())}),
+                    json!({"view_id": view_id, "state": view.state(&view.cache.lock().unwrap()), "desktop_delivery": delivery}),
                 );
             }
             let existing = view.window.as_mut().filter(|window| window.running());
@@ -418,10 +418,10 @@ pub(super) fn handle(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolEr
                 }
                 return Err(error);
             }
-            publish_to_daemon(&mut ctx.client, view_id, view)?;
+            let delivery = publish_to_daemon(&mut ctx.client, view_id, view)?;
             view.start_daemon_publisher(view_id, &ctx.client)?;
             Ok(
-                json!({"view_id": view_id, "window_id": window_id, "state": "open", "reused": reused}),
+                json!({"view_id": view_id, "window_id": window_id, "state": "open", "reused": reused, "desktop_delivery": delivery}),
             )
         }
         "stop" => {
@@ -431,8 +431,13 @@ pub(super) fn handle(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolEr
             Ok(json!({"view_id": view_id, "state": "idle"}))
         }
         "publish" => {
-            let result = publish(view, args)?;
-            publish_to_daemon(&mut ctx.client, view_id, view)?;
+            let mut result = publish(view, args)?;
+            result["view_id"] = json!(view_id);
+            let delivery = publish_to_daemon(&mut ctx.client, view_id, view).map_err(|error| {
+                result["desktop_delivery"] = json!("unconfirmed");
+                error.with_receipt(result.clone())
+            })?;
+            result["desktop_delivery"] = json!(delivery);
             Ok(result)
         }
         "save" => {
@@ -447,9 +452,9 @@ pub(super) fn handle(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolEr
                 let _ = view.finish_recording();
                 return Err(error);
             }
-            publish_to_daemon(&mut ctx.client, view_id, view)?;
+            let delivery = publish_to_daemon(&mut ctx.client, view_id, view)?;
             view.start_daemon_publisher(view_id, &ctx.client)?;
-            Ok(json!({"view_id": view_id, "file_path": target, "state": "recording"}))
+            Ok(json!({"view_id": view_id, "file_path": target, "state": "recording", "desktop_delivery": delivery}))
         }
         "record_stop" => view.finish_recording(),
         "read" => {

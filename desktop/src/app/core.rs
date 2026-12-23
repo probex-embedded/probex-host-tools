@@ -161,6 +161,7 @@ impl App {
             svd: String::new(),
             memory_visible: false,
             mcp_path,
+            mcp_check_key: None,
             mcp_test: None,
             mcp_checking: false,
             mcp_task: None,
@@ -367,6 +368,8 @@ impl App {
     }
 
     pub(crate) fn poll(&mut self) {
+        #[cfg(feature = "embedded-mcp-http")]
+        self.poll_embedded_mcp();
         if let Some(result) = self.rtt.poll() {
             let task_id = self.rtt_task.take();
             self.finish_task(task_id, result);
@@ -545,7 +548,9 @@ impl App {
                     self.mcp_checking = false;
                     let task_id = self.mcp_task.take();
                     self.finish_task(task_id, result.as_ref().map(|_| ()).map_err(Clone::clone));
-                    self.mcp_test = Some(result);
+                    if self.mcp_check_key == Some(self.stdio_check_key()) {
+                        self.mcp_test = Some(result);
+                    }
                 }
                 Message::CortexIdentified(key, task, result) => {
                     self.finish_task(

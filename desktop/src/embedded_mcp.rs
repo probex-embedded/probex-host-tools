@@ -15,10 +15,13 @@ use probex_mcp::{http::run_http_listener_until, McpContext, McpServer, ResponseT
 use probex_proto::{AgentSafetyPolicy, DaemonPolicy};
 use probex_runtime::RuntimeClient;
 
+pub const INITIAL_TOOLSET: Toolset = Toolset::Full;
+
 pub struct EmbeddedMcp {
     shutdown: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<std::io::Result<()>>>,
     pub url: String,
+    pub daemon_backed: bool,
     pub token: String,
 }
 
@@ -41,26 +44,26 @@ impl EmbeddedMcp {
         // so daemon-side policy and approvals remain authoritative.
         let client = RuntimeClient::open_with_policy(DaemonPolicy::Required)
             .unwrap_or_else(|_| RuntimeClient::open());
+        let daemon_backed = client.is_daemon();
         let context = McpContext::new(client, "any").with_policy(
             AgentSafetyPolicy::default(),
-            Toolset::Full,
+            INITIAL_TOOLSET,
             ResponseTextMode::Summary,
         );
         let mut server = McpServer::new(context);
         let worker = thread::spawn(move || {
-            if let Err(error) = run_http_listener_until(
+            run_http_listener_until(
                 &mut server,
                 listener,
                 Some(&auth),
                 worker_shutdown.as_ref(),
-            ) {
-                eprintln!("embedded MCP HTTP: {error}");
-            }
+            )
         });
         Ok(Self {
             shutdown,
             worker: Some(worker),
             url: format!("http://{local}/mcp"),
+            daemon_backed,
             token,
         })
     }
@@ -69,10 +72,36 @@ impl EmbeddedMcp {
         self.shutdown.store(true, Ordering::Release);
     }
 
-    pub fn stop(&mut self) {
-        self.request_stop();
+    fn join_worker(&mut self) -> Result<(), String> {
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            worker
+                .join()
+                .map_err(|_| "MCP listener worker panicked".to_owned())?
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn finished_result(&mut self) -> Option<Result<(), String>> {
+        self.worker
+            .as_ref()?
+            .is_finished()
+            .then(|| self.join_worker())
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.request_stop();
+        self.join_worker()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mock_worker(worker: JoinHandle<std::io::Result<()>>) -> Self {
+        Self {
+            shutdown: Arc::new(AtomicBool::new(false)),
+            worker: Some(worker),
+            url: "offline fixture".into(),
+            daemon_backed: false,
+            token: String::new(),
         }
     }
 }
@@ -117,6 +146,6 @@ mod tests {
         };
         assert!(server.url.ends_with("/mcp"));
         assert!(server.url.contains("127.0.0.1:"));
-        server.stop();
+        server.stop().unwrap();
     }
 }

@@ -193,7 +193,8 @@ impl McpServer {
             "initialize" => Ok(self.handle_initialize(&req.params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({
-                "tools": tools_for(&self.ctx).iter().map(tool_json).collect::<Vec<_>>()
+                "tools": tools_for(&self.ctx).iter().map(tool_json).collect::<Vec<_>>(),
+                "_meta": {"io.github.probex-embedded/capabilities": crate::tools::surface_profile(self.ctx.toolset)}
             })),
             "tools/call" => self.handle_tools_call(&req.params),
             "resources/list" => {
@@ -532,6 +533,7 @@ fn summarize_result(tool: &str, value: &Value) -> String {
     for key in [
         "status",
         "opened",
+        "desktop_delivery",
         "session_id",
         "state",
         "pc",

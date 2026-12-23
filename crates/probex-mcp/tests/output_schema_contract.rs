@@ -112,7 +112,7 @@ fn validate_schema(path: &str, value: &Value, schema: &Value) -> Result<(), Stri
 fn build_contract_client(
     artifact_root: &Path,
     policy: AgentSafetyPolicy,
-) -> (RuntimeClient, thread::JoinHandle<()>) {
+) -> (RuntimeClient, thread::JoinHandle<()>, UnixStream) {
     let mock = RuntimeClient::with_responder(|request, _| match request {
         IpcRequest::ListProbes => IpcResponse::Probes {
             probes: vec![ProbeInfo {
@@ -449,6 +449,7 @@ fn build_contract_client(
         Arc::new(|selector| Ok(ProbeKey::Serial(selector.to_string()))),
     );
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
+    let disconnect = client_stream.try_clone().unwrap();
     let worker = thread::spawn(move || {
         let context = ConnectionContext {
             service,
@@ -471,7 +472,11 @@ fn build_contract_client(
         std::process::id(),
     )
     .unwrap();
-    (RuntimeClient::from_daemon_client(daemon), worker)
+    (
+        RuntimeClient::from_daemon_client(daemon),
+        worker,
+        disconnect,
+    )
 }
 
 fn invoke(
@@ -537,7 +542,7 @@ fn every_registered_tool_output_matches_its_declared_output_schema() {
         allowed_artifact_roots: vec![temp.path().to_path_buf()],
         ..AgentSafetyPolicy::default()
     };
-    let (client, worker) = build_contract_client(temp.path(), policy.clone());
+    let (client, worker, _) = build_contract_client(temp.path(), policy.clone());
     let ctx = McpContext::new(client, "PX-SCHEMA-TEST").with_policy(
         policy,
         Toolset::Full,
@@ -1275,4 +1280,64 @@ fn every_registered_tool_output_matches_its_declared_output_schema() {
     );
     drop(srv);
     let _ = worker.join();
+}
+
+#[test]
+fn view_receipt_distinguishes_local_cache_broker_acceptance_and_lost_ack() {
+    fn server(client: RuntimeClient) -> McpServer {
+        let mut srv = McpServer::new(McpContext::new(client, "offline").with_policy(
+            AgentSafetyPolicy::default(),
+            Toolset::Full,
+            ResponseTextMode::Summary,
+        ));
+        srv.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap();
+        srv
+    }
+    fn view(srv: &mut McpServer, args: Value) -> Value {
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"probex_view","arguments":args}});
+        srv.handle_line(&request.to_string()).unwrap()["result"].clone()
+    }
+    let package =
+        || json!({"action":"package","view":{"title":"Test","rows":[[{"kind":"events"}]]}});
+    let publish =
+        |id: u64| json!({"action":"publish","view_id":id,"snapshot":{"core_id":"fixture"}});
+    let mut local = server(RuntimeClient::with_responder(|_, _| IpcResponse::Ok));
+    let id = view(&mut local, package())["structuredContent"]["view_id"]
+        .as_u64()
+        .unwrap();
+    let result = view(&mut local, publish(id));
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        result["structuredContent"]["desktop_delivery"],
+        "local_cache"
+    );
+    assert!(result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("local_cache"));
+    let temp = tempfile::tempdir().unwrap();
+    let (client, worker, disconnect) =
+        build_contract_client(temp.path(), AgentSafetyPolicy::default());
+    let mut broker = server(client);
+    let id = view(&mut broker, package())["structuredContent"]["view_id"]
+        .as_u64()
+        .unwrap();
+    let accepted = view(&mut broker, publish(id));
+    assert_eq!(accepted["isError"], false);
+    assert_eq!(
+        accepted["structuredContent"]["desktop_delivery"],
+        "broker_accepted"
+    );
+    disconnect.shutdown(std::net::Shutdown::Both).unwrap();
+    let failed = view(&mut broker, publish(id));
+    assert_eq!(failed["isError"], true);
+    assert_eq!(
+        failed["structuredContent"]["desktop_delivery"],
+        "unconfirmed"
+    );
+    assert_eq!(failed["structuredContent"]["snapshot_core"], "fixture");
+    assert!(failed["structuredContent"]["error"]["code"].is_string());
+    drop(broker);
+    worker.join().unwrap();
 }

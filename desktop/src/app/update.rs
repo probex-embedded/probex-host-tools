@@ -69,6 +69,12 @@ impl App {
             egui::ScrollArea::new([compact, true])
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if let Some(status) = self.selected_flash_loan() {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            super::flash_owner::description(self.prefs.language, &status),
+                        );
+                    }
                     if !self.target_ready()
                         && !matches!(
                             self.page,

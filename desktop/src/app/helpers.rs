@@ -27,10 +27,14 @@ pub(crate) fn report_flash_progress(
 ) {
     use probex_core::FlashPhase::*;
     let label = match phase {
+        LoaderSetup => "LoaderSetup",
+        Execute => "Execute",
+        Compare => "Compare",
         Erase => "Erase",
         Program => "Program",
-        Verify | Done => "Verify",
-        _ => "Prepare",
+        Verify => "Verify",
+        Cleanup => "Cleanup",
+        Done => "FlashDone",
     };
     let _ = tx.send(Message::Progress(programmer::Progress::Stage(
         label, done, total,

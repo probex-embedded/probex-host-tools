@@ -91,6 +91,7 @@ impl App {
             probe_selection_revision: 0,
             pinout: None,
             pending: false,
+            flash_owners: Default::default(),
             shutting_down: false,
             led_write_pending: false,
             rtt: crate::rtt_ui::State::with_runtime(runtime.clone()),
@@ -178,14 +179,23 @@ impl App {
         app
     }
 
-    pub(crate) fn busy(&self) -> bool {
+    fn probe_task_active(&self) -> bool {
         self.async_ops
             .in_flight(super::async_ops::Operation::DaemonBinding)
             || self.mission.tasks.is_probe_busy(&self.selected)
     }
 
+    pub(crate) fn busy(&self) -> bool {
+        self.selected_flash_loan().is_some() || self.probe_task_active()
+    }
+
+    // A retained loader session blocks hardware, not local edits to a future session.
+    pub(crate) fn can_edit_programmer(&self) -> bool {
+        !self.probe_task_active() && self.transfer.as_ref().is_none_or(|job| !job.running)
+    }
+
     pub(crate) fn transfer_busy(&self) -> bool {
-        self.busy() || self.transfer.as_ref().is_some_and(|job| job.running)
+        self.selected_flash_loan().is_some() || !self.can_edit_programmer()
     }
 
     pub(crate) fn begin_task(
@@ -208,6 +218,13 @@ impl App {
         label: impl Into<String>,
         cancellable: bool,
     ) -> Option<(u64, crate::task_manager::CancelToken)> {
+        if let Some(status) = self.selected_flash_loan() {
+            self.error = Some(super::flash_owner::description(
+                self.prefs.language,
+                &status,
+            ));
+            return None;
+        }
         if self.shutting_down
             || self.selected.is_empty()
             || self
@@ -530,21 +547,12 @@ impl App {
                     self.finish_task(task_id, result.as_ref().map(|_| ()).map_err(Clone::clone));
                     self.mcp_test = Some(result);
                 }
-                Message::CortexIdentified(probe, task, result) => {
+                Message::CortexIdentified(key, task, result) => {
                     self.finish_task(
                         Some(task),
                         result.as_ref().map(|_| ()).map_err(Clone::clone),
                     );
-                    if self.selected != probe {
-                        continue;
-                    }
-                    match result {
-                        Ok(note) => {
-                            self.workbench.last_identify = Some(note.clone());
-                            self.note = note;
-                        }
-                        Err(error) => self.error = Some(error),
-                    }
+                    self.finish_identify(key, result);
                 }
                 Message::Broker(generation, event) => {
                     if self.async_ops.generation() == generation {
@@ -593,10 +601,12 @@ impl App {
         };
         let detail = match progress {
             programmer::Progress::Stage(step, done, total) => {
-                job.step = step.to_string();
-                job.done = done;
-                job.total = total;
-                format!("{step} {done}/{total}")
+                job.apply_progress(programmer::Progress::Stage(step, done, total));
+                if step == "Cleanup" {
+                    step.to_owned()
+                } else {
+                    format!("{step} {done}/{total}")
+                }
             }
             programmer::Progress::Message(text) => {
                 job.events.push(text.clone());

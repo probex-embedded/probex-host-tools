@@ -433,24 +433,43 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
     let fill = tokens::soft_tint_fill(visuals.window_fill, color, visuals.dark_mode);
     let stroke = tokens::soft_tint_stroke(visuals.window_fill, color, visuals.dark_mode);
     let fg = tokens::soft_tint_text(color, visuals.dark_mode);
-    Frame::new()
+    let frame = Frame::new()
         .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.;
-                ui.spacing_mut().interact_size.y = 0.;
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(9., 9.), Sense::hover());
-                    let painter = ui.painter();
-                    painter.circle_filled(rect.center(), 4.5, color.linear_multiply(0.24));
-                    painter.circle_filled(rect.center(), 2.8, color);
-                    ui.label(RichText::new(text).small().strong().color(fg));
-                });
+        .inner_margin(Margin::symmetric(8, 3));
+    // A Frame learns its size after painting. Reserve the entire pill before
+    // placing it so horizontal_wrapped moves it to the next row as one widget.
+    let icon_size = 9.;
+    let gap = 5.;
+    let decoration = frame.total_margin().sum() + vec2(icon_size + gap, 0.);
+    // A zero-width auto-sized toolbar slot grows to its content.
+    let width = ui.max_rect().width();
+    let max_text = if width > 0. {
+        (width - decoration.x).max(0.)
+    } else {
+        f32::INFINITY
+    };
+    let label = egui::WidgetText::from(RichText::new(text).small().strong().color(fg)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        max_text,
+        TextStyle::Small,
+    );
+    let size = vec2(label.size().x, label.size().y.max(icon_size)) + decoration;
+    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+        frame.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.spacing_mut().interact_size.y = 0.;
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(icon_size, icon_size), Sense::hover());
+                let painter = ui.painter();
+                painter.circle_filled(rect.center(), 4.5, color.linear_multiply(0.24));
+                painter.circle_filled(rect.center(), 2.8, color);
+                ui.label(label);
             });
         });
+    });
 }
 
 pub fn caption(ui: &mut Ui, title: &str) {
@@ -683,6 +702,26 @@ pub fn draw_chip(ui: &Ui, center: Pos2, color: Color32) {
 mod tests {
     use super::*;
     use egui::{RawInput, ViewportCommand, ViewportId};
+
+    #[test]
+    fn auto_sized_toolbar_badge_keeps_connection_text() {
+        let ctx = egui::Context::default();
+        let output = ctx.run(RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(0., CONTROL_HEIGHT),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            badge(ui, "Connected", Color32::GREEN);
+                        },
+                    );
+                });
+            });
+        });
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.job.text == "Connected" && !t.galley.elided)));
+    }
 
     #[test]
     fn window_fits_after_a_dpi_change_and_keeps_manual_resizes() {

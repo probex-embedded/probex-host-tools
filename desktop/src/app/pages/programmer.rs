@@ -65,27 +65,32 @@ impl App {
         }
         let metadata_only = self.cortex.metadata_only();
 
-        ui.add_enabled_ui(!self.transfer_busy(), |ui| {
+        let target_busy = self.transfer_busy();
+        ui.add_enabled_ui(self.can_edit_programmer(), |ui| {
             kit::columns(ui, 0.57, 860., |index, ui| {
-                if index == 0 {
-                    if metadata_only {
-                        self.cortex_device_card(ui);
-                        return;
-                    }
+                if index == 0 && !metadata_only {
                     self.cortex_image_card(ui, active_bank.as_ref());
                     self.programmer_memory_and_range_card(ui, active_bank.as_ref());
-                } else if let Some(profile) = self.cortex.code_flash() {
-                    self.cortex_device_card(ui);
-                    self.code_flash_connection_card(ui, profile);
-                } else if metadata_only {
-                    self.metadata_only_gdb_card(ui);
-                } else {
-                    self.cortex_device_card(ui);
-                    self.cortex_advanced_loader_card(ui);
-                    ui.add_space(6.);
-                    self.cortex_init_and_dfp_card(ui);
-                    ui.add_space(6.);
+                    return;
                 }
+                // These mixed cards can change the active target/loader, start an
+                // Identify, or open GDB. Preserve their existing hardware gate.
+                ui.add_enabled_ui(!target_busy, |ui| {
+                    if index == 0 {
+                        self.cortex_device_card(ui);
+                    } else if let Some(profile) = self.cortex.code_flash() {
+                        self.cortex_device_card(ui);
+                        self.code_flash_connection_card(ui, profile);
+                    } else if metadata_only {
+                        self.metadata_only_gdb_card(ui);
+                    } else {
+                        self.cortex_device_card(ui);
+                        self.cortex_advanced_loader_card(ui);
+                        ui.add_space(6.);
+                        self.cortex_init_and_dfp_card(ui);
+                        ui.add_space(6.);
+                    }
+                });
             });
         });
     }
@@ -96,14 +101,7 @@ impl App {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"));
         kit::card(ui, l.t("Firmware image", "固件镜像"), |ui| {
-            file_field(
-                ui,
-                l,
-                l.t("Image file", "镜像文件"),
-                &mut self.cortex.firmware,
-                ".bin / .hex / .elf",
-                &["bin", "hex", "ihex", "elf", "axf"],
-            );
+            self.image_file_field(ui, &["bin", "hex", "ihex", "elf", "axf"]);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.;
                 ui.label(
@@ -120,9 +118,6 @@ impl App {
                         .font(egui::TextStyle::Monospace)
                         .hint_text("0x08000000"),
                 );
-                if let Some(summary) = &self.cortex.prepared {
-                    ui.label(egui::RichText::new(summary).small().weak());
-                }
             });
 
             let inspecting = self
@@ -135,7 +130,7 @@ impl App {
             }
 
             ui.separator();
-            self.file_watch_controls(ui);
+            ui.add_enabled_ui(!self.transfer_busy(), |ui| self.file_watch_controls(ui));
         });
     }
 
@@ -537,7 +532,8 @@ impl App {
         ) else {
             return;
         };
-        self.error = None;
+        let key = self.identify_key();
+        self.workbench.last_identify = None;
         let tx = self.tx.clone();
         let debugger = self.selected.clone();
         let runtime = self.runtime.clone();
@@ -546,7 +542,7 @@ impl App {
                 let wire = runtime.open_cortex_wire(&debugger).map_err(format_error)?;
                 programmer::identify_psoc6(wire)
             });
-            let _ = tx.send(Message::CortexIdentified(debugger, task, result));
+            let _ = tx.send(Message::CortexIdentified(key, task, result));
         });
     }
 }

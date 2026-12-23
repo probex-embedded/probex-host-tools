@@ -8,6 +8,7 @@ pub(crate) use target_picker::{clock_label, Link, Picker, Selection, Target};
 mod target_selection;
 pub(crate) use target_selection::RttTargetChoice;
 
+mod flash_owner;
 mod helpers;
 mod helpers_hardware;
 pub(crate) use helpers_hardware::*;

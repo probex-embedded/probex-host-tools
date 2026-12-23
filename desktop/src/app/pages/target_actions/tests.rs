@@ -57,8 +57,20 @@ fn identify_cjtag_uses_only_raw_scan_and_releases_on_error() {
             parameters: None,
         },
     };
-    let err =
-        riscv_operation(&runtime, "probe", config, TargetAction::Identify, &work).unwrap_err();
+    let owner = crate::app::flash_owner::FlashOwners::default().scope(
+        "probe".into(),
+        None,
+        Language::English,
+    );
+    let err = riscv_operation(
+        &runtime,
+        "probe",
+        config,
+        TargetAction::Identify,
+        &work,
+        &owner,
+    )
+    .unwrap_err();
     assert!(err.contains("scan failed"));
     assert_eq!(calls.try_iter().count(), 3);
 }

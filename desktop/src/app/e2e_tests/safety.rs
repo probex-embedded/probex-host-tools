@@ -156,3 +156,102 @@ fn switching_from_sequence_back_to_flm_reloads_the_bank_and_invalidates_erase() 
     assert!(app.cortex.sequence_flash().is_none());
     assert!(app.cortex.loader.is_some(), "{:?}", app.error);
 }
+
+#[test]
+fn retained_flash_owner_allows_next_clock_and_local_image_check_not_target_io() {
+    use super::fixtures::{full_hardware, text_shapes};
+    let ctx = egui::Context::default();
+    let mut app = mock_app(&ctx);
+    app.prefs.language = Language::English;
+    app.sync_target_selection(Some(hpm_selection())).unwrap();
+    app.selected = "mock held probe".into();
+    app.hardware = Some(full_hardware());
+    app.pending = false;
+    app.hpm_clock = 1_000_000;
+    let fixture = tempfile::NamedTempFile::with_suffix(".bin").unwrap();
+    std::fs::write(fixture.path(), [0x5A; 64]).unwrap();
+    app.hpm_image = fixture.path().display().to_string();
+    app.hpm_address = "0x80000000".into();
+    app.flash_owners.1 = Some((
+        app.selected.clone(),
+        probex_proto::LoaderLoanStatus {
+            owner_hart: 0,
+            borrowed_base: 0,
+            borrowed_length: 4096,
+            backup_session_only: true,
+            failure_phase: Some(probex_proto::LoaderLoanPhase::RamRestore),
+            last_observed_target_may_be_running: Some(false),
+        },
+    ));
+    assert!(app.can_edit_programmer() && app.can_validate_program_image());
+    assert!(app.transfer_busy() && !app.can_program_image());
+    let draw = |app: &mut App, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1300., 900.),
+            )),
+            events,
+            ..Default::default()
+        };
+        text_shapes(
+            &ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.hpm(ui, None);
+                });
+            })
+            .shapes,
+        )
+    };
+    let button = |pos, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    };
+    let find = |shapes: &[(String, egui::Rect, egui::Rect)], label: &str| {
+        shapes
+            .iter()
+            .find(|(s, _, _)| s == label)
+            .unwrap_or_else(|| panic!("missing {label}: {shapes:?}"))
+            .1
+            .center()
+    };
+    draw(&mut app, vec![]);
+    let frame = draw(&mut app, vec![]);
+    let open = find(&frame, "1 MHz");
+    draw(&mut app, button(open, true));
+    draw(&mut app, button(open, false));
+    let menu = draw(&mut app, vec![]);
+    let next = find(&menu, "30 MHz");
+    draw(&mut app, button(next, true));
+    draw(&mut app, button(next, false));
+    assert_eq!(app.hpm_clock, 30_000_000);
+    // The stored session remains bound to the original hart. No new target task can begin.
+    assert_eq!(app.selected_flash_loan().unwrap().owner_hart, 0);
+    assert!(app
+        .begin_probe_task(
+            crate::task_manager::TaskKind::HpmFlash,
+            "must not run",
+            true
+        )
+        .is_none());
+    assert!(!app.can_program_image() && !app.mission.tasks.is_probe_busy(&app.selected));
+    app.validate_program_image();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.async_ops.in_flight(Operation::ValidateImage) {
+        app.poll();
+        assert!(Instant::now() < deadline, "local check timed out");
+        thread::yield_now();
+    }
+    let checked = draw(&mut app, vec![]);
+    assert!(
+        checked.iter().any(|(s, _, _)| s == "Valid"),
+        "{checked:?}"
+    );
+}

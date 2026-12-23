@@ -77,6 +77,11 @@ pub struct RiscvFlashSession {
 }
 
 impl RiscvFlashSession {
+    /// Local metadata only. The underlying RAM/register backup stays private to this session.
+    pub fn pending_loader_loan(&self) -> Option<probex_proto::LoaderLoanStatus> {
+        self.session.execution_isolation_status().ram_context_loan
+    }
+
     pub fn select_loader(&mut self, loader: FlashLoader) -> Result<(), ProberError> {
         self.session.set_flash_loader(loader)
     }

@@ -395,6 +395,25 @@ impl App {
         })
     }
 
+    pub(crate) fn identify_key(&self) -> egui::Id {
+        egui::Id::new((
+            self.selected.as_str(),
+            self.async_ops.generation(),
+            self.hardware.is_some(),
+            self.program_target.label(),
+            self.program_mode == ProgrammerMode::Hpm,
+            self.cortex.device,
+            self.cortex.jtag,
+            self.hpm_hart,
+        ))
+    }
+
+    pub(crate) fn finish_identify(&mut self, key: egui::Id, result: Result<String, String>) {
+        if self.identify_key() == key {
+            self.workbench.last_identify = Some((key, result));
+        }
+    }
+
     fn run_target_action(&mut self, action: TargetAction) {
         if self.loader_pending
             && matches!(&action, TargetAction::Readback(..) | TargetAction::Erase(_))
@@ -412,14 +431,19 @@ impl App {
         if self.async_ops.in_flight(Operation::TargetAction) {
             return;
         }
+        let is_identify = matches!(action, TargetAction::Identify);
+        let key = self.identify_key();
         let backend = match self.action_backend() {
             Ok(backend) => backend,
             Err(error) => {
-                self.error = Some(error);
+                if is_identify {
+                    self.finish_identify(key, Err(error));
+                } else {
+                    self.error = Some(error);
+                }
                 return;
             }
         };
-        let is_identify = matches!(action, TargetAction::Identify);
         let transfer = match &action {
             TargetAction::Erase(_) => Some(TransferKind::TargetErase),
             TargetAction::Readback(..) => Some(TransferKind::TargetReadback),
@@ -436,6 +460,9 @@ impl App {
         else {
             return;
         };
+        if is_identify {
+            self.workbench.last_identify = None;
+        }
         if let Some(kind) = transfer {
             self.transfer = Some(Transfer {
                 task_id: Some(task),
@@ -446,6 +473,7 @@ impl App {
             });
         }
         let probe = self.selected.clone();
+        let owner = self.flash_scope();
         let runtime = self.runtime.clone();
         let tx = self.tx.clone();
         self.run_async(
@@ -463,7 +491,7 @@ impl App {
                         cortex_operation(&runtime, &probe, &form, clock, action, &work)
                     }
                     Backend::Riscv(config) => {
-                        riscv_operation(&runtime, &probe, config, action, &work)
+                        riscv_operation(&runtime, &probe, config, action, &work, &owner)
                     }
                 }
             },
@@ -480,14 +508,13 @@ impl App {
                         Some(task),
                         result.as_ref().map(|_| ()).map_err(Clone::clone),
                     );
-                    match result {
-                        Ok(note) => {
-                            if is_identify {
-                                app.workbench.last_identify = Some(note.clone());
-                            }
-                            app.note = note;
+                    if is_identify {
+                        app.finish_identify(key, result);
+                    } else {
+                        match result {
+                            Ok(note) => app.note = note,
+                            Err(error) => app.error = Some(error),
                         }
-                        Err(error) => app.error = Some(error),
                     }
                 }
             },

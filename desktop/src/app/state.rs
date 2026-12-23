@@ -127,7 +127,7 @@ pub(crate) enum Message {
     TaskProgress(u64, programmer::Progress),
     GdbDone(Result<(), String>),
     McpDone(Result<usize, String>),
-    CortexIdentified(String, u64, Result<String, String>),
+    CortexIdentified(egui::Id, u64, Result<String, String>),
     Broker(u64, BrokerEvent),
     Async(super::async_ops::AsyncResult),
     PreferencesFailed(String),
@@ -460,6 +460,7 @@ impl CortexForm {
 }
 
 pub(crate) struct App {
+    pub(super) flash_owners: super::flash_owner::FlashOwners,
     pub(crate) file_watch: super::file_watch::FileWatch,
     pub(crate) inspector: super::pages::inspector::Inspector,
     pub(crate) commands: super::command_palette::Palette,

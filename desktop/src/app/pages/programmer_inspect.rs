@@ -91,7 +91,30 @@ pub(crate) struct TransferSummary {
 }
 
 impl TransferSummary {
-    pub(crate) fn throughput_kib_s(&self) -> Option<f64> {
+    pub(super) fn badge_text(&self, l: Language) -> String {
+        if !self.ok {
+            return match self.kind {
+                TransferKind::Programmer => l.t("Programming failed", "烧录失败"),
+                TransferKind::TargetErase => l.t("Erase failed", "擦除失败"),
+                TransferKind::TargetReadback => l.t("Readback failed", "回读失败"),
+                _ => l.t("Transfer failed", "传输失败"),
+            }
+            .into();
+        }
+        let label = match self.kind {
+            TransferKind::Programmer => l.t("Program", "烧录"),
+            TransferKind::TargetErase => l.t("Erase", "擦除"),
+            TransferKind::TargetReadback => l.t("Readback", "回读"),
+            _ => l.t("Transfer", "传输"),
+        };
+        let rate = self
+            .throughput_kib_s()
+            .map(|r| format!(" · {r:.1} KiB/s"))
+            .unwrap_or_default();
+        format!("{label} · {:.1}s{rate}", self.elapsed.as_secs_f64())
+    }
+
+    fn throughput_kib_s(&self) -> Option<f64> {
         let secs = self.elapsed.as_secs_f64();
         let bytes = self.bytes?;
         (secs > 0.05 && bytes > 0).then(|| bytes as f64 / (1024. * secs))
@@ -101,8 +124,9 @@ impl TransferSummary {
 #[derive(Default)]
 pub(crate) struct ProgrammerWorkbench {
     inspect_key: Option<ImageInspectKey>,
+    pub(super) image_check: Option<super::programmer_actions::ImageCheck>,
     pub(crate) inspection: Option<Result<ImageInspection, String>>,
-    pub(crate) last_identify: Option<String>,
+    pub(crate) last_identify: Option<(egui::Id, Result<String, String>)>,
     pub(crate) last_transfer: Option<TransferSummary>,
     pub(crate) sectors_open: bool,
 }
@@ -111,6 +135,7 @@ impl ProgrammerWorkbench {
     pub(crate) fn invalidate_image(&mut self) {
         self.inspect_key = None;
         self.inspection = None;
+        self.image_check = None;
     }
 
     pub(crate) fn inspected(&self) -> Option<&ImageInspection> {
@@ -244,6 +269,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_flash_is_explicit_and_has_no_throughput() {
+        let mut transfer = TransferSummary {
+            kind: TransferKind::Programmer,
+            ok: false,
+            elapsed: Duration::from_secs(1),
+            bytes: Some(4096),
+            detail: "Could not restore target RAM".into(),
+        };
+        assert_eq!(transfer.badge_text(Language::English), "Programming failed");
+        assert_eq!(transfer.badge_text(Language::Chinese), "烧录失败");
+        transfer.ok = true;
+        assert!(transfer.badge_text(Language::English).contains("4.0 KiB/s"));
+    }
 
     #[test]
     fn inspection_tracks_binary_limit_when_xspi_boards_share_a_base() {

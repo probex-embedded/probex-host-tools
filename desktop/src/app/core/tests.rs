@@ -251,6 +251,58 @@ fn window_close_is_cancelled_until_the_transfer_finishes() {
 }
 
 #[test]
+fn flash_cleanup_failure_keeps_last_sample_and_never_becomes_a_success() {
+    use crate::shared::prefs::Language;
+    use probex_core::FlashPhase;
+    let mut app = build_app(&egui::Context::default(), empty_usb());
+    wait_for_discovery(&mut app);
+    app.transfer = Some(Transfer {
+        running: true,
+        ..Default::default()
+    });
+    report_flash_progress(&app.tx, FlashPhase::Verify, 256, 1024);
+    report_flash_progress(&app.tx, FlashPhase::Cleanup, 0, 1024);
+    app.tx
+        .send(Message::ProgramDone(Err("RAM verification failed".into())))
+        .unwrap();
+    app.poll();
+    let job = app.transfer.as_ref().unwrap();
+    let outcome = job.outcome.as_ref().unwrap();
+    assert!(matches!(outcome, Err(error) if error == "RAM verification failed"));
+    assert!(!job.running);
+    assert_eq!(job.step_label(Language::Chinese), "恢复目标 RAM 和寄存器");
+    assert_eq!((job.done, job.total), (0, 0)); // no fake byte counter for cleanup
+    assert_eq!(job.last_flash_work, Some(("Verify", 256, 1024)));
+    let log = job.report(Language::English, outcome);
+    assert!(log.contains("Verify 256/1024 (25%)") && log.contains("RAM verification failed"));
+}
+
+#[test]
+fn flash_cleanup_does_not_reuse_a_previous_segments_progress() {
+    use probex_core::FlashPhase;
+    let mut app = build_app(&egui::Context::default(), empty_usb());
+    wait_for_discovery(&mut app);
+    app.transfer = Some(Transfer {
+        running: true,
+        ..Default::default()
+    });
+    for (phase, done, total) in [
+        (FlashPhase::Program, 512, 512),
+        (FlashPhase::Cleanup, 0, 512),
+        (FlashPhase::Done, 512, 512),
+        (FlashPhase::LoaderSetup, 0, 128),
+        (FlashPhase::Cleanup, 0, 128),
+    ] {
+        report_flash_progress(&app.tx, phase, done, total);
+    }
+    app.poll();
+    let job = app.transfer.as_ref().unwrap();
+    assert_eq!(job.step, "Cleanup");
+    assert_eq!(job.last_flash_work, None);
+    assert!(job.running && job.outcome.is_none());
+}
+
+#[test]
 fn byte_progress_accumulates_only_for_its_transfer() {
     let mut app = build_app(&egui::Context::default(), empty_usb());
     app.transfer = Some(Transfer {

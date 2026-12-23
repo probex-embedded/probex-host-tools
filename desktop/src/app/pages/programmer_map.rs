@@ -115,12 +115,6 @@ impl FlashBankGeometry {
             })
             .sum()
     }
-
-    pub(crate) fn out_of_range_bytes(&self, inspection: &ImageInspection) -> u64 {
-        inspection
-            .total_bytes
-            .saturating_sub(self.covered_bytes(inspection))
-    }
 }
 
 pub(crate) fn build_sector_groups(
@@ -179,6 +173,32 @@ pub(crate) fn format_hex32(addr: u32) -> String {
     format!("0x{addr:08X}")
 }
 
+// Clip half-open byte addresses before projection. Return true endpoints;
+// a visible location tick for a subpixel segment is a paint decision only.
+fn map_span(start: u64, end: u64, bank: &FlashBankGeometry, width: f32) -> Option<(f32, f32)> {
+    let base = u64::from(bank.start);
+    let lo = start.max(base);
+    let hi = end.min(bank.end());
+    if lo >= hi {
+        return None;
+    }
+    let scale = f64::from(width) / f64::from(bank.size);
+    Some((
+        ((lo - base) as f64 * scale) as f32,
+        ((hi - base) as f64 * scale) as f32,
+    ))
+}
+
+fn coverage_label(l: Language, covered: u64, capacity: u32) -> String {
+    let pct = covered as f64 * 100. / f64::from(capacity.max(1));
+    format!(
+        "{} {} / {} ({pct:.1}%)",
+        l.t("Image coverage", "镜像覆盖"),
+        format_bytes(covered),
+        format_bytes(u64::from(capacity))
+    )
+}
+
 pub(crate) fn draw_flash_memory_map(
     ui: &mut egui::Ui,
     l: Language,
@@ -212,27 +232,9 @@ pub(crate) fn draw_flash_memory_map(
         if let Some(erased) = bank.erased_byte {
             kit::badge(
                 ui,
-                &format!("{} 0x{erased:02X}", l.t("Erased", "擦除态")),
+                &format!("{} 0x{erased:02X}", l.t("Erased value", "擦除值")),
                 muted,
             );
-        }
-        if let Some(info) = inspection {
-            let covered = bank.covered_bytes(info);
-            let pct = (covered as f64 / bank_size as f64 * 100.).min(100.);
-            let oob = bank.out_of_range_bytes(info);
-            if oob > 0 {
-                kit::badge(
-                    ui,
-                    &format!("{} · {}", l.t("Out of bank", "超出分区"), format_bytes(oob)),
-                    colors.danger,
-                );
-            } else if covered > 0 {
-                kit::badge(
-                    ui,
-                    &format!("{:.1}% {}", pct, l.t("used", "占用")),
-                    colors.success,
-                );
-            }
         }
     });
 
@@ -275,52 +277,44 @@ pub(crate) fn draw_flash_memory_map(
         }
     }
 
-    // Draw image segment blocks inside the bank
+    // Keep the selected operation span in its own lane below the image data.
+    let pixel = 1. / ui.ctx().pixels_per_point();
+    let image_top = rect.top() + 2.;
+    let image_bottom = rect.bottom() - 5.;
     if let Some(info) = inspection {
         for seg in &info.segments {
-            let s = u64::from(seg.start).max(bank_start);
-            let e = seg.end().min(bank_end);
-            if e <= s {
+            let Some((lo, hi)) = map_span(u64::from(seg.start), seg.end(), bank, rect.width())
+            else {
                 continue;
-            }
-            let t0 = ((s - bank_start) as f32 / bank_size as f32).clamp(0., 1.);
-            let t1 = ((e - bank_start) as f32 / bank_size as f32).clamp(0., 1.);
-            let x0 = egui::lerp(rect.left()..=rect.right(), t0);
-            let x1 = egui::lerp(rect.left()..=rect.right(), t1)
-                .max(x0 + 3.)
-                .min(rect.right());
-            let fill = if bank.contains_segment(seg) {
-                colors.primary
-            } else {
-                colors.warning
             };
-            let seg_rect = egui::Rect::from_min_max(
-                egui::pos2(x0, rect.top() + 2.),
-                egui::pos2(x1, rect.bottom() - 2.),
-            );
-            painter.rect_filled(seg_rect, 2., fill.linear_multiply(0.85));
+            let x0 = rect.left() + lo;
+            let x1 = rect.left() + hi;
+            if hi - lo < pixel {
+                let x = ((x0 + x1) / 2.).clamp(rect.left() + pixel / 2., rect.right() - pixel / 2.);
+                painter.vline(
+                    x,
+                    image_top..=image_bottom,
+                    egui::Stroke::new(pixel, colors.primary),
+                );
+            } else {
+                let block = egui::Rect::from_min_max(
+                    egui::pos2(x0, image_top),
+                    egui::pos2(x1, image_bottom),
+                );
+                painter.rect_filled(block, 1., colors.primary.linear_multiply(0.85));
+            }
         }
     }
-
-    // Draw target action range indicator along the bottom edge
-    if let Some(range) = action_range {
-        let s = u64::from(range.start).max(bank_start);
-        let e = range.end().min(bank_end);
-        if e > s {
-            let t0 = ((s - bank_start) as f32 / bank_size as f32).clamp(0., 1.);
-            let t1 = ((e - bank_start) as f32 / bank_size as f32).clamp(0., 1.);
-            let x0 = egui::lerp(rect.left()..=rect.right(), t0);
-            let x1 = egui::lerp(rect.left()..=rect.right(), t1)
-                .max(x0 + 3.)
-                .min(rect.right());
-            painter.line_segment(
-                [
-                    egui::pos2(x0, rect.bottom() - 1.5),
-                    egui::pos2(x1, rect.bottom() - 1.5),
-                ],
-                egui::Stroke::new(2.5_f32, colors.warning),
-            );
-        }
+    let selection =
+        action_range.and_then(|r| map_span(u64::from(r.start), r.end(), bank, rect.width()));
+    if let Some((lo, hi)) = selection {
+        let x0 = rect.left() + lo.min(rect.width() - pixel);
+        let x1 = (rect.left() + hi).max(x0 + pixel);
+        painter.hline(
+            x0..=x1,
+            rect.bottom() - 2.,
+            egui::Stroke::new(2_f32, colors.warning),
+        );
     }
 
     painter.rect_stroke(
@@ -330,22 +324,31 @@ pub(crate) fn draw_flash_memory_map(
         egui::StrokeKind::Inside,
     );
 
-    if response.hovered() {
-        let hover = if let Some(info) = inspection {
+    ui.horizontal_wrapped(|ui| {
+        if let Some(info) = inspection {
             let covered = bank.covered_bytes(info);
-            format!(
-                "{} ({})\n{}: {} / {}",
-                bank.label,
-                format_bytes(u64::from(bank.size)),
-                l.t("Image in bank", "分区内镜像"),
-                format_bytes(covered),
-                format_bytes(u64::from(bank.size)),
-            )
-        } else {
-            format!("{} · {}", bank.label, format_bytes(u64::from(bank.size)))
-        };
-        response.on_hover_text(hover);
-    }
+            kit::badge(ui, &coverage_label(l, covered, bank.size), colors.primary);
+            let outside = info.total_bytes.saturating_sub(covered);
+            if outside != 0 {
+                kit::badge(
+                    ui,
+                    &format!(
+                        "{} · {}",
+                        l.t("Outside bank", "分区外镜像"),
+                        format_bytes(outside)
+                    ),
+                    colors.danger,
+                );
+            }
+        }
+        if selection.is_some() {
+            kit::badge(ui, l.t("Selected range", "操作范围"), colors.warning);
+        }
+    });
+    response.on_hover_text(l.t(
+        "Blue: addresses in the image file, not measured Flash contents. Tiny segments are marked by a tick. Orange: selected operation range.",
+        "蓝色是镜像文件覆盖的地址，不是实测 Flash 占用；细竖线标记很小的段。橙线是选中的操作范围。",
+    ));
 
     // Collapsible sector geometry table
     if !bank.groups.is_empty() {
@@ -604,6 +607,148 @@ pub(crate) fn draw_image_inspection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Render the actual cards with the same full-bank image that fills the HPM5100 map.
+    // egui max_rect is a hint, not a hard limit: test the measured content, not the hint.
+    #[test]
+    fn flash_cards_stay_in_their_columns() {
+        use super::super::{hpm_xpi::draw_xpi_parameters_card, programmer_inspect::ImageFormat};
+        let board = "hpm5100evk";
+        let xpi = probex_targets::xpi::default_bank(board).unwrap();
+        let bank = FlashBankGeometry::from_hpm_bank(&xpi, 1 << 20);
+        let size = u64::from(bank.size);
+        let image = ImageInspection {
+            format: ImageFormat::Bin,
+            file_size: size,
+            total_bytes: size,
+            crc32: 0,
+            segments: vec![ImageSegmentSummary {
+                start: bank.start,
+                size: bank.size,
+                crc32: 0,
+            }],
+        };
+        for language in [Language::Chinese, Language::English] {
+            let ctx = egui::Context::default();
+            kit::configure(&ctx, egui::Visuals::light());
+            crate::shared::prefs::add_cjk_font(&ctx);
+            for width in [510., 859., 860., 920., 1016., 1250.] {
+                for custom in [false, true] {
+                    let mut rects = [egui::Rect::NOTHING; 2];
+                    let mut params = custom.then(|| {
+                        xpi.config
+                            .script_arguments()
+                            .map(|word| format!("{word:#010x}"))
+                    });
+                    let mut draw_column = |index: usize, ui: &mut egui::Ui| {
+                        let card = |ui: &mut egui::Ui| {
+                            if index == 0 {
+                                kit::card(
+                                    ui,
+                                    language
+                                        .t("Flash map & range operations", "Flash 映射与区间操作"),
+                                    |ui| {
+                                        draw_flash_memory_map(
+                                            ui,
+                                            language,
+                                            &bank,
+                                            Some(&image),
+                                            None,
+                                            &mut false,
+                                        );
+                                    },
+                                )
+                            } else {
+                                kit::card(
+                                    ui,
+                                    language.t("Flashloader parameters", "Flashloader 参数"),
+                                    |ui| {
+                                        draw_xpi_parameters_card(
+                                            ui,
+                                            language,
+                                            board,
+                                            &mut format!("{:#x}", bank.start),
+                                            &mut params,
+                                            &mut None,
+                                        );
+                                    },
+                                )
+                            }
+                        };
+                        rects[index] = ui.scope(card).response.rect;
+                    };
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1400.));
+                    for _ in 0..2 {
+                        let input = egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        };
+                        let _ = ctx.run(input, |ctx| {
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                ctx,
+                                |ui| {
+                                    kit::columns(ui, 0.52, 860., &mut draw_column);
+                                },
+                            );
+                        });
+                    }
+                    let [map, loader] = rects;
+                    assert!(
+                        map.right().max(loader.right()) <= width + 0.5,
+                        "{language:?} {width} custom={custom}: outside {rects:?}"
+                    );
+                    let separate = if width >= 860. {
+                        map.right() < loader.left()
+                    } else {
+                        map.bottom() < loader.top()
+                    };
+                    assert!(
+                        separate,
+                        "{language:?} {width} custom={custom}: overlapping cards {rects:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_elf_coverage_is_payload_not_span_or_operation_range() {
+        use super::super::programmer_inspect::ImageFormat;
+        let bank = FlashBankGeometry::from_hpm_bank(
+            &probex_targets::xpi::default_bank("hpm5100evk").unwrap(),
+            1 << 20,
+        );
+        let base = bank.start;
+        let info = ImageInspection {
+            format: ImageFormat::Elf,
+            file_size: 90112,
+            total_bytes: 58192,
+            crc32: 0,
+            segments: vec![
+                ImageSegmentSummary {
+                    start: base + 0x1000,
+                    size: 144,
+                    crc32: 0,
+                },
+                ImageSegmentSummary {
+                    start: base + 0x3000,
+                    size: 58048,
+                    crc32: 0,
+                },
+            ],
+        };
+        assert_eq!(bank.covered_bytes(&info), 58192);
+        assert_eq!(
+            coverage_label(Language::English, bank.covered_bytes(&info), bank.size),
+            "Image coverage 56.8 KiB / 1 MiB (5.5%)"
+        );
+        let base = u64::from(base);
+        let (lo, hi) = map_span(base + 0x1000, base + 0x1090, &bank, 512.).unwrap();
+        assert_eq!((lo, hi - lo), (2., 0.0703125)); // tiny address marker, not a three-point block
+        assert_eq!(map_span(base, bank.end(), &bank, 512.), Some((0., 512.))); // full range independent of image
+        assert_eq!(map_span(bank.end(), bank.end() + 1, &bank, 512.), None);
+    }
 
     #[test]
     fn builds_non_uniform_sector_groups() {

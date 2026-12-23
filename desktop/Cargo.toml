@@ -28,7 +28,7 @@ resolver = "3"
 
 [features]
 default = []
-embedded-mcp-http = ["dep:getrandom", "dep:probex-mcp", "probex-mcp/http"]
+embedded-mcp-http = ["dep:getrandom", "dep:probex-mcp", "probex-mcp/http", "probex-mcp/cortex-m-bundled"]
 
 [dependencies]
 crc32fast = "1"

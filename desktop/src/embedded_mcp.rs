@@ -131,6 +131,13 @@ fn fresh_token() -> Result<String, String> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "embedded-mcp-http")]
+    #[test]
+    fn embedded_profile_supports_cortex_m_flash() {
+        let profile = probex_mcp::tools::surface_profile(INITIAL_TOOLSET);
+        assert_eq!(profile["cortex_m_flash_programming_compiled"], true);
+    }
+
     #[test]
     fn generated_tokens_are_nonempty_and_vary() {
         let left = fresh_token().unwrap();

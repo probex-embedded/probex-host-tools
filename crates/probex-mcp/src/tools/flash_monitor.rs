@@ -45,9 +45,10 @@ pub fn specs() -> Vec<ToolSpec> {
                     "data_base64": { "type": "string" },
                     "file_path": { "type": "string" },
                     "output_file": { "type": "string" },
-                    "device": { "type": "string", "description": "Cortex-M DFP device name" },
+                    "device": { "type": "string", "description": "Cortex-M DFP device name (optional if board/session board is set)" },
                     "vendor": { "type": "string" },
                     "processor": { "type": "string" },
+                    "ap": { "type": "integer", "minimum": 0, "maximum": 255, "description": "Optional ARM MEM-AP override; defaults to the target device profile AP" },
                     "dfp": { "type": "string", "description": "CMSIS DFP pack path" },
                     "flash_base": { "type": ["integer", "string"] },
                     "bypass_ir_bits": { "type": "integer", "minimum": 0, "maximum": 255, "default": 0 },
@@ -156,15 +157,39 @@ pub(super) fn reset_and_run_after_flash(
     ctx: &mut McpContext,
     sid: u64,
     arch: TargetArch,
+    clock_hz: u32,
 ) -> Result<(), ToolError> {
     match arch {
         TargetArch::ArmSwd | TargetArch::ArmJtag => {
+            let session_id = SessionId(sid);
             ctx.client
-                .arm_nreset(SessionId(sid), probex_core::ArmNresetOp::Assert)
+                .arm_nreset(session_id, probex_core::ArmNresetOp::Assert)
                 .map_err(ToolError::from_client)?;
             std::thread::sleep(std::time::Duration::from_millis(20));
             ctx.client
-                .arm_nreset(SessionId(sid), probex_core::ArmNresetOp::Release)
+                .arm_nreset(session_id, probex_core::ArmNresetOp::Release)
+                .map_err(ToolError::from_client)?;
+            // Re-sync the debug port after nreset so follow-up core/memory calls stay healthy.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if matches!(arch, TargetArch::ArmSwd) {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                loop {
+                    match ctx
+                        .client
+                        .arm_dap_transfer(session_id, clock_hz, false, true, 0x00, false, true, 0)
+                    {
+                        Ok(_) => break,
+                        Err(e) if std::time::Instant::now() >= deadline => {
+                            return Err(ToolError::from_client(e));
+                        }
+                        Err(_) => {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                    }
+                }
+            }
+            ctx.client
+                .arm_dap_power_up(session_id, clock_hz)
                 .map_err(ToolError::from_client)?;
         }
         TargetArch::Riscv => {
@@ -214,20 +239,19 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
     let session_id = SessionId(sid);
     let action = parse::opt_str(args, "action").unwrap_or("geometry");
     #[allow(unused_variables)]
-    let (default_board, arch, session_probe, session_clock, session_ap, session_transport) = {
+    let (default_board, arch, session_probe, session_clock, session_transport) = {
         let meta = ctx.session_mut(sid)?;
         (
             meta.board.clone(),
             meta.arch,
             meta.probe.clone(),
             meta.clock_hz,
-            meta.arm_ap,
             meta.transport,
         )
     };
     let board = parse::opt_str(args, "board")
         .map(str::to_string)
-        .or(default_board);
+        .or(default_board.clone());
     if matches!(arch, TargetArch::ArmSwd | TargetArch::ArmJtag) && action == "program" {
         #[cfg(feature = "cortex-m")]
         {
@@ -236,7 +260,7 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
                 sid,
                 &session_probe,
                 session_clock,
-                session_ap,
+                default_board.as_deref(),
                 arch,
                 session_transport,
                 args,
@@ -506,7 +530,7 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
                     }
                     let reset_and_run = parse::opt_bool(args, "reset_and_run", false);
                     if reset_and_run {
-                        reset_and_run_after_flash(ctx, sid, TargetArch::Riscv)?;
+                        reset_and_run_after_flash(ctx, sid, TargetArch::Riscv, 0)?;
                     }
                     let refreshed_rtt = canonical_file
                         .as_deref()
@@ -659,7 +683,7 @@ fn flash_daemon_transaction(
         } => {
             let reset_and_run = parse::opt_bool(args, "reset_and_run", false);
             if reset_and_run {
-                reset_and_run_after_flash(ctx, sid, TargetArch::Riscv)?;
+                reset_and_run_after_flash(ctx, sid, TargetArch::Riscv, 0)?;
             }
             let refreshed_rtt = canonical_file
                 .map(|path| super::semantic::refresh_symbols_after_flash(ctx, sid, path))

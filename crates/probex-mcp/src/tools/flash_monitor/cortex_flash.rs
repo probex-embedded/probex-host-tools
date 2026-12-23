@@ -16,7 +16,7 @@ pub(super) fn handle_cortex_flash(
     sid: u64,
     probe: &str,
     session_clock: u32,
-    session_ap: u8,
+    session_board: Option<&str>,
     arch: TargetArch,
     transport: probex_proto::TransportType,
     args: &Value,
@@ -25,15 +25,27 @@ pub(super) fn handle_cortex_flash(
     let pack_path = parse::opt_str(args, "dfp")
         .map(|path| paths::validate_artifact(ctx, path, 512 * 1024 * 1024, "DFP pack"))
         .transpose()?;
-    let part = parse::req_str(args, "device")?;
-    let profile = probex_cortex::profile::Profile::load(
-        part,
+    let explicit_device = parse::opt_str(args, "device");
+    let explicit_board = parse::opt_str(args, "board");
+    let (part, flash_board) = resolve_cortex_part(explicit_device, explicit_board, session_board)?;
+    let mut profile = probex_cortex::profile::Profile::load(
+        &part,
         parse::opt_str(args, "vendor"),
         parse::opt_str(args, "processor"),
         pack_path.as_deref(),
     )
-    .map_err(|error| ToolError::invalid_params(format!("Cortex-M profile: {error}")))?
-    .with_flash_board(parse::opt_str(args, "board").unwrap_or_default());
+    .map_err(|error| ToolError::invalid_params(format!("Cortex-M profile: {error}")))?;
+    let mut flash_board_applied = false;
+    if let Some(board_name) = flash_board.as_deref() {
+        let has_board_bank = profile.device().banks.iter().any(|bank| {
+            bank.board_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(board_name))
+        });
+        if has_board_bank {
+            profile = profile.with_flash_board(board_name);
+            flash_board_applied = true;
+        }
+    }
     let link = match arch {
         TargetArch::ArmJtag => probex_cortex::programmer::ArmLink::Jtag {
             bypass_ir_bits: parse::opt_u8(args, "bypass_ir_bits")?
@@ -42,21 +54,19 @@ pub(super) fn handle_cortex_flash(
         _ => probex_cortex::programmer::ArmLink::Swd,
     };
     let clock_hz = parse::opt_u32(args, "clock_hz")?.unwrap_or(session_clock);
+    // Let the device profile supply its default AP (e.g. PSoC 6 CM0+ -> AP1, CM4 -> AP2)
+    // unless the caller explicitly overrides `ap`.
+    let explicit_ap = parse::opt_u8(args, "ap")?;
     let mut settings = profile
-        .settings(
-            probe.into(),
-            clock_hz,
-            link,
-            Some(parse::opt_u8(args, "ap")?.unwrap_or(session_ap)),
-            None,
-        )
+        .settings(probe.into(), clock_hz, link, explicit_ap, None)
         .map_err(ToolError::invalid_params)?;
+    let used_ap = settings.ap;
     if !matches!(transport, probex_proto::TransportType::Jtag4Wire) {
         settings.link = probex_cortex::programmer::ArmLink::Swd;
     }
     let address = parse::opt_u32(args, "address")?;
     let bank = parse::opt_u32(args, "flash_base")?;
-    let limit = if bank.is_some() || parse::opt_str(args, "board").is_some_and(|s| !s.is_empty()) {
+    let limit = if bank.is_some() || flash_board_applied {
         profile
             .flash_method(&mut settings, bank)
             .map_err(ToolError::invalid_params)?
@@ -72,7 +82,18 @@ pub(super) fn handle_cortex_flash(
     )?;
     let (plan, payloads) = build_cortex_plan(&profile, &image_path, settings, address, bank)?;
     if ctx.client.is_daemon() {
-        return daemon_cortex_flash(ctx, sid, plan, payloads, &image_path, part, args);
+        return daemon_cortex_flash(
+            ctx,
+            sid,
+            plan,
+            payloads,
+            &image_path,
+            &part,
+            used_ap,
+            arch,
+            clock_hz,
+            args,
+        );
     }
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -100,18 +121,60 @@ pub(super) fn handle_cortex_flash(
     result?;
     let reset_and_run = parse::opt_bool(args, "reset_and_run", false);
     if reset_and_run {
-        reset_and_run_after_flash(ctx, sid, TargetArch::ArmSwd)?;
+        reset_and_run_after_flash(ctx, sid, arch, clock_hz)?;
     }
     let refreshed_rtt = semantic::refresh_symbols_after_flash(ctx, sid, &image_path)?;
     let captured_rtt = capture_rtt_after_flash(ctx, sid, refreshed_rtt, args)?;
     Ok(json!({
         "programmed": true,
         "device": part,
+        "ap": used_ap,
         "image": image_path,
         "rtt_control_addr": refreshed_rtt.map(|address| format!("0x{address:08x}")),
         "captured_rtt": captured_rtt.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
         "reset_and_run": reset_and_run,
     }))
+}
+
+fn resolve_cortex_part(
+    explicit_device: Option<&str>,
+    explicit_board: Option<&str>,
+    session_board: Option<&str>,
+) -> Result<(String, Option<String>), ToolError> {
+    let board_candidate = explicit_board
+        .filter(|s| !s.is_empty())
+        .or_else(|| session_board.filter(|s| !s.is_empty()));
+    let part = if let Some(device) = explicit_device.filter(|s| !s.is_empty()) {
+        device.to_owned()
+    } else if let Some(board) = board_candidate {
+        resolve_board_to_part(board).unwrap_or_else(|| board.to_owned())
+    } else {
+        return Err(ToolError::invalid_params(
+            "missing required string 'device' (or 'board' / session board)",
+        ));
+    };
+    let flash_board = board_candidate
+        .filter(|b| !b.eq_ignore_ascii_case(&part))
+        .map(str::to_owned);
+    Ok((part, flash_board))
+}
+
+fn resolve_board_to_part(board_name: &str) -> Option<String> {
+    #[cfg(feature = "cortex-m-bundled")]
+    {
+        for board in probex_cortex::development_boards::supported() {
+            let name_match = board.name.eq_ignore_ascii_case(board_name);
+            let alias_match = board
+                .aliases
+                .split(';')
+                .any(|alias| !alias.is_empty() && alias.eq_ignore_ascii_case(board_name));
+            if (name_match || alias_match) && !board.part.is_empty() {
+                return Some(board.part.to_owned());
+            }
+        }
+    }
+    let _ = board_name;
+    None
 }
 
 fn capture_rtt_after_flash(
@@ -158,6 +221,7 @@ fn build_cortex_plan(
         .map_err(ToolError::invalid_params)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn daemon_cortex_flash(
     ctx: &mut McpContext,
     sid: u64,
@@ -165,6 +229,9 @@ fn daemon_cortex_flash(
     payloads: Vec<Vec<u8>>,
     image_path: &std::path::Path,
     part: &str,
+    used_ap: u8,
+    arch: TargetArch,
+    clock_hz: u32,
     args: &Value,
 ) -> Result<Value, ToolError> {
     use sha2::{Digest, Sha256};
@@ -251,13 +318,14 @@ fn daemon_cortex_flash(
         } => {
             let reset_and_run = parse::opt_bool(args, "reset_and_run", false);
             if reset_and_run {
-                reset_and_run_after_flash(ctx, sid, TargetArch::ArmSwd)?;
+                reset_and_run_after_flash(ctx, sid, arch, clock_hz)?;
             }
             let refreshed_rtt = semantic::refresh_symbols_after_flash(ctx, sid, image_path)?;
             let captured = capture_rtt_after_flash(ctx, sid, refreshed_rtt, args)?;
             Ok(json!({
                 "programmed": true,
                 "device": part,
+                "ap": used_ap,
                 "image": image_path,
                 "programmed_bytes": bytes_written,
                 "verified": verified,
@@ -280,5 +348,39 @@ fn daemon_cortex_flash(
         FlashOutcome::Failed { reason, .. } => {
             Err(ToolError::runtime("flash_failed", reason, None))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_cortex_part_uses_device_before_board() {
+        let (part, flash_board) =
+            resolve_cortex_part(Some("CY8C624ABZI-S2D44"), Some("CY8CEVAL-062S2"), None).unwrap();
+        assert_eq!(part, "CY8C624ABZI-S2D44");
+        assert_eq!(flash_board.as_deref(), Some("CY8CEVAL-062S2"));
+    }
+
+    #[test]
+    fn resolve_cortex_part_drops_chip_name_passed_as_board() {
+        let (part, flash_board) =
+            resolve_cortex_part(None, Some("CY8C624ABZI-S2D44"), None).unwrap();
+        assert_eq!(part, "CY8C624ABZI-S2D44");
+        assert_eq!(flash_board, None);
+    }
+
+    #[test]
+    fn resolve_cortex_part_requires_device_or_board() {
+        assert!(resolve_cortex_part(None, None, None).is_err());
+    }
+
+    #[cfg(feature = "cortex-m-bundled")]
+    #[test]
+    fn resolve_cortex_part_maps_bundled_board_to_device() {
+        let (part, flash_board) = resolve_cortex_part(None, Some("CY8CEVAL-062S2"), None).unwrap();
+        assert_eq!(part, "CY8C624ABZI-S2D44");
+        assert_eq!(flash_board.as_deref(), Some("CY8CEVAL-062S2"));
     }
 }

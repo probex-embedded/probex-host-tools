@@ -454,7 +454,9 @@ pub(super) fn handle(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolEr
             }
             let delivery = publish_to_daemon(&mut ctx.client, view_id, view)?;
             view.start_daemon_publisher(view_id, &ctx.client)?;
-            Ok(json!({"view_id": view_id, "file_path": target, "state": "recording", "desktop_delivery": delivery}))
+            Ok(
+                json!({"view_id": view_id, "file_path": target, "state": "recording", "desktop_delivery": delivery}),
+            )
         }
         "record_stop" => view.finish_recording(),
         "read" => {

@@ -253,6 +253,8 @@ impl Picker {
                             .max_rect(rect.shrink2(egui::vec2(8., 0.)))
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     );
+                    // The whole row owns the click, including the model and vendor labels.
+                    row_ui.style_mut().interaction.selectable_labels = false;
                     row_ui.allocate_ui_with_layout(
                         egui::vec2(178., row_height),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -270,7 +272,13 @@ impl Picker {
                         .truncate(),
                     );
                     row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (badge_text, badge_color, dot_color) = if entry.builtin {
+                        let (badge_text, badge_color, dot_color) = if entry.pack_board.is_some() {
+                            (
+                                l.t("Pack board", "设备包板卡"),
+                                ui.visuals().hyperlink_color,
+                                None,
+                            )
+                        } else if entry.builtin {
                             (
                                 l.t("Built-in", "内置算法"),
                                 ui.visuals().hyperlink_color,
@@ -346,7 +354,9 @@ impl Picker {
             .enumerate()
             .filter(|(_, candidate)| candidate.group() == entry.group())
             .filter(|(_, candidate)| !only_programmable || candidate.programmable)
-            .filter(|(_, candidate)| processors.insert(candidate.processor.as_deref()))
+            .filter(|(_, candidate)| {
+                processors.insert((candidate.processor.as_deref(), candidate.core_ap.as_ref()))
+            })
             .collect();
         if cores.len() == 1 {
             self.selected = Some(cores[0].0);
@@ -360,15 +370,19 @@ impl Picker {
                 },
             );
             let mut core = self.selected;
+            let label = |entry: &Entry| match &entry.core_ap {
+                Some((_, ap)) => format!("{} · AP{ap}", entry.core_label()),
+                None => entry.core_label().to_owned(),
+            };
             let picker = ComboBox::from_id_salt("target-processor")
                 .width(ui.available_width())
                 .selected_text(
-                    core.map(|i| self.entries[i].core_label())
-                        .unwrap_or(l.t("Select a core", "选择核")),
+                    core.map(|i| label(&self.entries[i]))
+                        .unwrap_or_else(|| l.t("Select a core", "选择核").to_owned()),
                 )
                 .show_ui(ui, |ui| {
                     for (index, entry) in cores {
-                        ui.selectable_value(&mut core, Some(index), entry.core_label());
+                        ui.selectable_value(&mut core, Some(index), label(entry));
                     }
                 });
             self.selected = core;

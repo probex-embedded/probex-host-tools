@@ -15,31 +15,38 @@ impl App {
     }
 
     pub(crate) fn gdb_flash_choices(&self, link: Link) -> Vec<GdbFlashChoice> {
-        let Some((_, device, preferred)) = self.gdb_device() else {
+        let Some((catalog, device, preferred)) = self.gdb_device() else {
             return Vec::new();
         };
         let board = self.gdb_target.development_board();
-        if board.is_some_and(|board| !board.programs_on(device)) {
-            return Vec::new();
-        }
+        let pack_board = self
+            .gdb_target
+            .pack_board()
+            .map(|i| &catalog.pack_boards[i]);
+        // The built-in PSoC 6 loader always runs on CM0+, even when GDB targets CM4.
+        let programming_core = board.is_none_or(|board| board.programs_on(device));
         let mut banks: Vec<_> = device
             .banks
             .iter()
             .enumerate()
+            .filter(|(_, bank)| programming_core || bank.is_psoc6())
             .filter(|(_, bank)| {
                 link != Link::ArmJtag || bank.supports_jtag_flash(self.gdb_arm.bypass_ir_bits)
             })
-            .filter(|(_, bank)| {
-                board.map_or(bank.board_profile.is_none(), |board| board.allows(bank))
+            .filter(|(i, bank)| match pack_board {
+                Some(spec) => device.board_allows_bank(spec, *i),
+                None => board.map_or(bank.board_profile.is_none(), |board| board.allows(bank)),
             })
             .collect();
         banks.sort_by_key(|(index, bank)| (Some(*index) != preferred, !bank.default));
         let sequences = device.dfp_flash.iter().enumerate().filter(|(_, sequence)| {
-            board.is_none()
-                || banks.iter().any(|(_, bank)| {
-                    u64::from(sequence.region.start) <= u64::from(bank.start)
-                        && u64::from(bank.start) < sequence.region.end()
-                })
+            programming_core
+                && pack_board.is_none()
+                && (board.is_none()
+                    || banks.iter().any(|(_, bank)| {
+                        u64::from(sequence.region.start) <= u64::from(bank.start)
+                            && u64::from(bank.start) < sequence.region.end()
+                    }))
         });
         banks
             .iter()
@@ -344,6 +351,10 @@ impl App {
             self.gdb_dual_attach = false;
         }
         if matches!(link, Link::ArmSwd | Link::ArmJtag) {
+            if let Some((_, device, _)) = self.gdb_device() {
+                let core = device.core.clone();
+                self.cortex.security_options(ui, l, &core);
+            }
             ui.collapsing(l.t("Advanced debug settings", "高级调试设置"), |ui| {
                 let ap_tip = l.t(
                     "CoreSight MEM-AP index on the Debug Port (usually 0 for single-core Cortex-M).",
@@ -371,10 +382,10 @@ impl App {
                 });
                 if link == Link::ArmJtag {
                     let bypass_tip = l.t(
-                        "Sum of IR bit lengths for JTAG TAPs between the target DAP and TDO (0 for a single-TAP chain).",
-                        "目标 DAP 与 TDO 之间下游 JTAG TAP 的 IR 位宽之和（单 TAP 链填 0）。",
+                        "IR length of the additional TAP between TDI and the target DAP (0 for a single TAP).",
+                        "TDI 与目标 DAP 之间额外 TAP 的 IR 位宽（单 TAP 链填 0）。",
                     );
-                    kit::caption(ui, l.t("Downstream BYPASS IR bits", "下游 BYPASS IR 位数"));
+                    kit::caption(ui, l.t("BYPASS IR bits", "BYPASS IR 位数"));
                     ui.add(egui::DragValue::new(&mut self.gdb_arm.bypass_ir_bits).range(0..=28))
                         .on_hover_text(bypass_tip);
                     let chain_tip = l.t(

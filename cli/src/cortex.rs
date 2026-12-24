@@ -15,14 +15,20 @@ use std::time::Duration;
 use probex_core::{ArmCoreRegOp, ArmCoreStatus, FirmwareStatus};
 use probex_cortex::{
     profile::{self, Profile},
-    programmer::{ArmLink, Progress},
+    programmer::{ArmLink, CortexSecurityState, Progress},
 };
-use probex_proto::{FlashOutcome, FlashPlan, SessionId};
+use probex_proto::{ClientError, DaemonError, FlashOutcome, FlashPlan, SessionId};
 use probex_runtime::{CoreControl, CoreControlResult, DebugTarget, RuntimeClient};
 
 use session_features::SessionFeatures;
 
 use crate::{dispatch, output, shell, Cli, Command, Failure, Mode};
+
+fn trustzone_core(core: &str) -> bool {
+    CortexSecurityState::Disabled
+        .security_view_for_core(core)
+        .is_some()
+}
 
 pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
     if matches!(cli.command, Some(Command::Devices)) {
@@ -54,7 +60,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             .ok_or_else(|| Failure::usage("Cortex-M flashing requires --device"))?;
         let profile = load_profile(cli, part)?.with_flash_board(board);
         let link = profile.resolve_link(link, cli.bypass_ir_bits);
-        let settings = profile
+        let mut settings = profile
             .settings(
                 cli.probe.clone(),
                 cli.clock_hz.unwrap_or(1_000_000),
@@ -63,6 +69,9 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
                 None,
             )
             .map_err(Failure::usage)?;
+        settings.security_state = cli
+            .trustzone_disabled
+            .then_some(CortexSecurityState::Disabled);
         let address = base.as_deref().map(dispatch::address).transpose()?;
         let bank = flash_bank.as_deref().map(dispatch::address).transpose()?;
         if *dry_run {
@@ -148,10 +157,11 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
         .ap
         .or_else(|| profile.as_ref().map(|p| p.device().ap))
         .unwrap_or(0);
-    let core_hint = profile
+    let core = profile
         .as_ref()
         .map(|p| p.device().core.as_str())
-        .or(cli.processor.as_deref());
+        .or(cli.core.as_deref());
+    let core_hint = core.or(cli.processor.as_deref());
     let open = || {
         ArmSession::open(
             &cli.probe,
@@ -161,6 +171,56 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             cli.rtt_control_addr,
             cli.daemon_policy()?,
         )
+    };
+    let execute_command = |held: &mut Option<ArmSession>, command: &Command| {
+        if let Command::Reset { kind, halt } = command {
+            if !profile
+                .as_ref()
+                .is_some_and(|p| p.device().banks.iter().any(|b| b.is_psoc6()))
+            {
+                return Err(Failure::usage(
+                    "Cortex-M reset requires a built-in PSoC 6 --device",
+                ));
+            }
+            if kind.as_deref().is_some_and(|kind| kind != "soft") {
+                return Err(Failure::usage(
+                    "PSoC 6 supports only --kind soft (SYSRESETREQ)",
+                ));
+            }
+            // A reset invalidates the session's point tokens. Reattach on the next command.
+            close_session(held)?;
+            let runtime = RuntimeClient::open_with_policy(cli.daemon_policy()?)?;
+            let wire = runtime.open_cortex_wire(&cli.probe)?;
+            let mut arm = probex_cortex::programmer::Arm::from_wire(
+                wire,
+                cli.clock_hz.unwrap_or(1_000_000),
+                link,
+                ap,
+                Some(0),
+            );
+            arm.reset_psoc6(*halt, Duration::from_secs(3))
+                .map_err(refused)?;
+            crate::outln!(
+                "PSoC 6 system reset confirmed, AP{ap} {}",
+                if *halt { "halted" } else { "running" }
+            );
+            return Ok(());
+        }
+        check_command(command)?;
+        if held.is_none() {
+            *held = Some(open()?);
+        }
+        let session = held.as_mut().expect("attached session");
+        if cli.trustzone_disabled && core.is_none_or(trustzone_core) {
+            return session
+                .client
+                .clone()
+                .with_trustzone_disabled_view(session.id, session.hz, session.ap, || {
+                    execute(cli, link, core_hint, session, command)
+                })
+                .map_err(refused)?;
+        }
+        execute(cli, link, core_hint, session, command)
     };
     let script = match cli.command.as_ref() {
         Some(Command::Run { file }) => Some(file.as_path()),
@@ -179,8 +239,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
                     "use shell or run for session-owned Cortex-M points",
                 ));
             }
-            check_command(command)?;
-            return execute(cli, link, core_hint, &mut open()?, command);
+            return execute_command(&mut None, command);
         }
         None => {
             return Err(Failure::usage(
@@ -188,9 +247,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             ))
         }
     };
-    run_commands(cli, script, open, |session, command| {
-        execute(cli, link, core_hint, session, command)
-    })
+    run_commands(cli, script, execute_command)
 }
 
 fn daemon_cortex_plan(
@@ -246,8 +303,7 @@ fn check_command(command: &Command) -> Result<(), Failure> {
 fn run_commands(
     cli: &Cli,
     script: Option<&Path>,
-    open: impl Fn() -> Result<ArmSession, Failure>,
-    execute: impl Fn(&mut ArmSession, &Command) -> Result<(), Failure>,
+    execute: impl Fn(&mut Option<ArmSession>, &Command) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let interactive = script.is_none() && cli.interactive();
     let mut reader: Box<dyn BufRead> = match script {
@@ -277,13 +333,7 @@ fn run_commands(
             "" => Ok(()),
             "disconnect" => close_session(&mut session),
             command => match shell::parse_command(command)? {
-                Ok(command) => {
-                    check_command(&command)?;
-                    if session.is_none() {
-                        session = Some(open()?);
-                    }
-                    execute(session.as_mut().expect("attached session"), &command)
-                }
+                Ok(command) => execute(&mut session, &command),
                 Err(help) => {
                     crate::out!("{help}");
                     Ok(())
@@ -360,7 +410,20 @@ fn execute(
             aligned(addr, *len)?;
             for offset in (0..*len).step_by(MEMORY_BATCH) {
                 let count = (*len - offset).min(MEMORY_BATCH as u32);
-                let data = client.arm_mem_read(id, hz, ap, addr + offset, count / 4)?;
+                let data = client
+                    .arm_mem_read(id, hz, ap, addr + offset, count / 4)
+                    .map_err(|err| match err {
+                        ClientError::Daemon(DaemonError::Firmware {
+                            status: probex_proto::FirmwareStatus::IoFault,
+                            ..
+                        }) if !cli.trustzone_disabled && core_hint.is_some_and(trustzone_core) => {
+                            Failure::from(err).context(
+                                "If TrustZone is disabled on this target, use --trustzone-disabled"
+                                    .into(),
+                            )
+                        }
+                        _ => Failure::from(err),
+                    })?;
                 if data.len() != count as usize {
                     return Err(refused("short Cortex-M memory read"));
                 }
@@ -435,10 +498,12 @@ struct ArmSession {
 }
 
 fn load_profile(cli: &Cli, part: &str) -> Result<Profile, Failure> {
-    Profile::load(
+    Profile::load_target(
         part,
         cli.vendor.as_deref(),
+        cli.core.as_deref(),
         cli.processor.as_deref(),
+        cli.ap,
         cli.dfp.as_deref(),
     )
     .map_err(Failure::usage)

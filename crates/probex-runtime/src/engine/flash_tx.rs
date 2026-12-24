@@ -543,14 +543,23 @@ mod tests {
     #[cfg(feature = "cortex-flash")]
     #[test]
     fn xspi_staging_is_bounded_and_respects_explicit_limits() {
-        let xspi = |size| FlashPlan::CortexLoader {
-            loader: serde_json::Value::Null,
-            bank: serde_json::json!({
-                "name": "XSPI", "start": 0x70000000, "size": size, "default": false,
-                "loader": "test.FLM", "origin": {"Stm32N6": 1}
-            }),
-            settings: Default::default(),
-            segments: vec![],
+        use probex_cortex::{profile::Profile, programmer::ArmLink};
+        let profile = Profile::load("STM32N657X0HxQ", None, None, None)
+            .unwrap()
+            .with_flash_board("STM32N6570-DK");
+        let bank = profile
+            .default_bank(Some(0x7000_0000), ArmLink::Swd)
+            .unwrap();
+        assert_eq!(bank.size, Some(128 << 20));
+        let xspi = |size| {
+            let mut bank = bank.clone();
+            bank.size = Some(size);
+            FlashPlan::CortexLoader {
+                loader: serde_json::Value::Null,
+                bank: serde_json::to_value(bank).unwrap(),
+                settings: Default::default(),
+                segments: vec![],
+            }
         };
         let manager = FlashTransactionManager::default();
         assert_eq!(manager.image_limit(&plan(1)), DEFAULT_MAX_FLASH_IMAGE_BYTES);

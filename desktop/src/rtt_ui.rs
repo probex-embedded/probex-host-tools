@@ -52,6 +52,7 @@ pub(crate) struct Workspace {
 }
 
 pub(crate) struct Presentation {
+    pub trustzone_disabled: bool,
     pub chinese: bool,
     pub dock_height: Option<f32>,
 }
@@ -266,6 +267,7 @@ impl State {
     fn start(
         &mut self,
         debugger: &str,
+        trustzone_disabled: bool,
         reserve: &mut impl FnMut() -> Result<CancelToken, String>,
     ) -> Result<(), String> {
         let location = if let Some(elf) = &self.elf {
@@ -282,6 +284,7 @@ impl State {
         };
         let cancel = reserve()?;
         let config = rtt::Config {
+            trustzone_disabled,
             recording: self.recorder.feed.clone(),
             cancel: cancel.clone(),
             runtime: self.runtime.clone(),
@@ -325,6 +328,7 @@ impl State {
         mut reserve: impl FnMut() -> Result<CancelToken, String>,
     ) {
         let Presentation {
+            trustzone_disabled,
             chinese,
             dock_height,
         } = presentation;
@@ -350,7 +354,7 @@ impl State {
                             .as_ref()
                             .is_none_or(|p| p.links.contains(&self.link));
                     if kit::primary_enabled(ui, ready, t("Connect RTT", "连接 RTT")).clicked() {
-                        if let Err(error) = self.start(debugger, &mut reserve) {
+                        if let Err(error) = self.start(debugger, trustzone_disabled, &mut reserve) {
                             self.status = error;
                         }
                     }
@@ -597,7 +601,7 @@ impl State {
                         } else if kit::primary_enabled(ui, can_connect, t("Connect RTT", "连接 RTT"))
                             .clicked()
                         {
-                            if let Err(e) = self.start(debugger, &mut reserve) {
+                            if let Err(e) = self.start(debugger, trustzone_disabled, &mut reserve) {
                                 self.status = e;
                             }
                         }

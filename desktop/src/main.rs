@@ -101,18 +101,30 @@ fn list_debuggers() -> Result<(), String> {
 
 fn inspect(path: &Path, device: Option<&str>, bank: Option<&str>) -> Result<(), String> {
     let catalog = if path == Path::new("bundled") {
-        probex_cortex::catalog::Catalog::bundled()
+        probex_cortex::catalog::Catalog::bundled_shared()
     } else {
-        probex_cortex::catalog::Catalog::open(path)?
+        let mut store = probex_cortex::pack_store::PackStore::empty();
+        store.load_path(path)?;
+        store.catalog
     };
     if let Some(device) = device {
+        let board = catalog.pack_board(device);
         let device = catalog
             .devices
             .iter()
-            .filter(|d| d.name == device)
+            .filter(|d| board.map_or_else(|| d.name == device, |b| d.matches_pack_board(b)))
             .max_by_key(|d| !d.banks.is_empty())
             .ok_or_else(|| format!("Unknown Cortex-M device: {device}"))?;
-        let index = bank.map(probex_cortex::number).transpose()?.unwrap_or(0) as usize;
+        let index = match (bank, board) {
+            (Some(value), _) => probex_cortex::number(value)? as usize,
+            (None, Some(b)) => device
+                .preferred_pack_bank(b)
+                .ok_or("No matching board bank")?,
+            _ => 0,
+        };
+        if board.is_some_and(|b| !device.board_allows_bank(b, index)) {
+            return Err("Flash bank unavailable on this board".into());
+        }
         if let Some(profile) = probex_core::RiscvCodeFlash::for_part(&device.name) {
             if index != 0 {
                 return Err("Unknown Flash bank index".into());
@@ -144,7 +156,9 @@ fn inspect(path: &Path, device: Option<&str>, bank: Option<&str>) -> Result<(), 
             cpu_hz: device.clock_hz.unwrap_or(0),
             ap: device.ap,
             ram: bank.ram,
-            stack_bytes: probex_cortex::programmer::default_stack(&loader, bank.ram),
+            stack_bytes: bank
+                .stack_bytes
+                .unwrap_or_else(|| probex_cortex::programmer::default_stack(&loader, bank.ram)),
             script,
             dfp_inputs: Default::default(),
         };
@@ -152,8 +166,15 @@ fn inspect(path: &Path, device: Option<&str>, bank: Option<&str>) -> Result<(), 
             region: probex_cortex::Range::new(bank.start, 16)?,
             bytes: vec![0; 16],
         };
-        probex_cortex::programmer::prepare(&loader, bank, &[image], &settings)?;
-        println!("{} · {} · {}", device.name, device.core, loader.name);
+        let binding = device.bind_flash(
+            probex_cortex::programmer::FlashMethod::Flm(loader.clone(), bank.clone()),
+            &settings,
+        )?;
+        probex_cortex::programmer::batch::prepare(&[binding], &[image], &[], &settings)?;
+        println!(
+            "{} · {} · {} · stack {} bytes",
+            device.name, device.core, loader.name, settings.stack_bytes
+        );
         println!(
             "Flash {:#010x} ({} bytes), page {}, RAM {:?}",
             bank.start,

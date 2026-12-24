@@ -70,6 +70,7 @@ Global options can appear either before or after the subcommand:
 | `--clock-hz <HZ>` | From configuration | Decimal Hz, `auto` or `0`. Nonzero WCH values must match an advertised rate. |
 | `--hart <N>` | `0` | Zero-based hart index on multi-hart RISC-V targets |
 | `--ap <N>` | Profile or `0` | Cortex-M MEM-AP index |
+| `--trustzone-disabled` | Off | Select the memory view of a Cortex-M target with TrustZone already disabled. Leaves chip settings unchanged. |
 | `--bypass-ir-bits <N>` | Catalog default (STM32F1 `5`), fallback `0` | With `--transport arm-jtag`, total instruction-register bits of the downstream TAPs placed in BYPASS |
 | `--processor <NAME>` | None | Processor name in a multi-core Cortex-M profile, or a core hint for `core-info` without `--device` (e.g. `Cortex-M42`) |
 | `--vendor <NAME>` | None | Vendor filter when the bundled Cortex-M catalog has duplicate part names |
@@ -144,6 +145,9 @@ Pass `--transport swd` (or `--transport arm-jtag` on JTAG-capable parts) to insp
 probex-cli --probe PXLITE-FB71D740 --transport swd --clock-hz 1000000 core-info
 probex-cli --probe PXLITE-FB71D740 --transport swd --clock-hz 100000 --ap 1 core-info
 probex-cli --probe PXLITE-FB71D740 --transport arm-jtag --bypass-ir-bits 18 --clock-hz 20000000 --ap 2 core-info
+
+# Built-in PSoC 6 system reset, add --halt to stop the selected core
+probex-cli --probe PXLITE-FB71D740 --transport swd --device CY8CKIT-062S2-43012 --clock-hz 10000000 --ap 1 reset
 
 # Validate image and Flash layout without erasing or writing
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.hex --dry-run

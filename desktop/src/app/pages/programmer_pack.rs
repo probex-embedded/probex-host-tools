@@ -2,7 +2,7 @@
 
 use super::super::*;
 use crate::app::async_ops::Operation;
-use probex_cortex::development_boards::Board;
+use probex_cortex::{development_boards::Board, pack_store::PackStore};
 
 impl App {
     pub(crate) fn select_flash_method(&mut self, sequence: Option<usize>) {
@@ -58,34 +58,53 @@ impl App {
         }
         match result {
             Ok(loader) => {
-                let ram = self
+                let bank = self
                     .cortex
                     .catalog
                     .as_ref()
                     .and_then(|catalog| catalog.devices.get(self.cortex.device))
-                    .and_then(|device| device.banks.get(self.cortex.bank))
-                    .and_then(|bank| bank.ram);
-                self.cortex.stack = programmer::default_stack(&loader, ram);
+                    .and_then(|device| device.banks.get(self.cortex.bank));
+                self.cortex.stack = bank.and_then(|b| b.stack_bytes).unwrap_or_else(|| {
+                    programmer::default_stack(&loader, bank.and_then(|b| b.ram))
+                });
                 self.cortex.loader = Some(*loader);
             }
             Err(error) => self.error = Some(error),
         }
     }
 
+    pub(crate) fn load_saved_packs(paths: &[PathBuf]) -> (PackStore, Option<String>) {
+        let mut store = PackStore::with_bundled();
+        let mut errors = Vec::new();
+        for path in paths {
+            if let Err(error) = store.load_path(path) {
+                errors.push(format!("{}: {error}", path.display()));
+            }
+        }
+        (store, (!errors.is_empty()).then(|| errors.join("\n")))
+    }
+
     pub(crate) fn load_cortex_pack(
         &mut self,
         path: &Path,
-        target: Option<(&str, &str, Option<&str>)>,
+        target: Option<(&str, &str, Option<&str>, u8)>,
     ) {
-        let path = path.to_owned();
+        let mut paths = self.prefs.device_packs.clone();
+        let path = if path.file_name().is_some_and(|n| n == "pack.json") {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        }
+        .to_owned();
         let board = target
             .and(self.program_target.development_board())
             .filter(|board| board.allows_local_pack());
-        let target = target.map(|(name, core, processor)| {
+        let target = target.map(|(name, core, processor, ap)| {
             (
                 name.to_owned(),
                 core.to_owned(),
                 processor.map(str::to_owned),
+                ap,
             )
         });
         let selection = self.program_target.selection();
@@ -93,100 +112,114 @@ impl App {
             Operation::PackImport,
             move || {
                 let path = path.canonicalize().map_err(format_error)?;
-                let catalog = Catalog::open(&path)?;
-                let target = target.as_ref().map(|(name, core, processor)| {
-                    (name.as_str(), core.as_str(), processor.as_deref())
-                });
-                let selected = pack_device(&catalog, &path, target, board)?;
-                Ok::<_, String>((path, catalog, selected))
+                // Rebuild in preference order so replacing a file also removes its old rules.
+                paths.retain(|old| old != &path);
+                let (mut store, warning) = Self::load_saved_packs(&paths);
+                let first = store.packs.len();
+                store.load_path(&path)?;
+                // Imported profiles are appended after replacing any earlier identities.
+                let start = store.packs[first..]
+                    .iter()
+                    .rev()
+                    .find(|p| p.device_count != 0)
+                    .map(|p| store.catalog.devices.len() - p.device_count);
+                let selected = if let Some((name, core, processor, ap)) = &target {
+                    let first = start.ok_or("No devices in definition")?;
+                    Some(pack_device(
+                        &store.catalog,
+                        first,
+                        &path,
+                        (name, core, processor.as_deref(), *ap),
+                        board,
+                    )?)
+                } else {
+                    start
+                };
+                paths.push(path);
+                Ok::<_, String>((paths, store.catalog, selected, warning))
             },
             move |app, result| match result {
-                Ok((path, catalog, selected)) => {
-                    let select_import =
-                        app.can_select_target() && app.program_target.selection() == selection;
-                    if let Err(error) =
-                        app.install_cortex_pack(path, catalog, selected, board, select_import)
-                    {
-                        app.error = Some(error);
+                Ok((paths, catalog, selected, warning)) => {
+                    if !app.can_select_target() {
+                        app.error =
+                            Some("Finish the active target operation before loading a pack".into());
+                        return;
                     }
+                    let select_import = app.program_target.selection() == selection;
+                    app.gdb_target.rebuild(&catalog, &app.boards, false);
+                    app.program_target.rebuild(&catalog, &app.boards, true);
+                    app.rtt_target.rebuild(&catalog, &app.boards, false);
+                    app.cortex.catalog = Some(catalog);
+                    if let Some(index) = selected.filter(|_| select_import) {
+                        app.cortex.script_path.clear();
+                        app.cortex.dfp_override = None;
+                        if let Some(board) = board {
+                            app.program_target.select_board_device(board, index);
+                        } else {
+                            app.program_target.select_device(index);
+                        }
+                    }
+                    app.prefs.device_packs = paths;
+                    app.error = app
+                        .sync_target_selection(app.program_target.selection())
+                        .err()
+                        .or(warning);
+                    app.save_prefs();
                 }
                 Err(error) => app.error = Some(error),
             },
         );
     }
-
-    fn install_cortex_pack(
-        &mut self,
-        path: PathBuf,
-        catalog: Catalog,
-        selected: usize,
-        board: Option<&'static Board>,
-        select_import: bool,
-    ) -> Result<(), String> {
-        let workspace = self
-            .cortex
-            .catalog
-            .get_or_insert_with(|| Arc::new(Catalog::bundled()));
-        let start = Arc::make_mut(workspace).install(catalog);
-        if let Some(catalog) = &self.cortex.catalog {
-            self.gdb_target.rebuild(catalog, &self.boards, false);
-            self.program_target.rebuild(catalog, &self.boards, true);
-            self.rtt_target.rebuild(catalog, &self.boards, false);
-        }
-        if select_import {
-            self.cortex.script_path.clear();
-            self.cortex.dfp_override = None;
-            if let Some(board) = board {
-                self.program_target
-                    .select_board_device(board, start + selected);
-            } else {
-                self.program_target.select_device(start + selected);
-            }
-            self.sync_target_selection(self.program_target.selection())?;
-        }
-        self.prefs.device_packs.retain(|saved| saved != &path);
-        self.prefs.device_packs.push(path);
-        self.save_prefs();
-        Ok(())
-    }
 }
 
 fn pack_device(
     catalog: &Catalog,
+    first: usize,
     path: &Path,
-    target: Option<(&str, &str, Option<&str>)>,
+    (name, core, processor, ap): (&str, &str, Option<&str>, u8),
     board: Option<&Board>,
 ) -> Result<usize, String> {
-    let selected = if let Some((name, core, processor)) = target {
-        let matching = if let Some(board) = board {
-            catalog
-                .devices
-                .iter()
-                .enumerate()
-                .filter(|(_, device)| {
-                    board.matches(device)
-                        && device.core == core
-                        && board.preferred_bank(device).is_some()
-                })
-                .max_by_key(|(_, device)| {
-                    (
-                        device.processor.as_deref() == processor,
-                        device.name.eq_ignore_ascii_case(name),
-                    )
-                })
-                .map(|(index, _)| index)
-        } else {
-            catalog.match_pack_device(name, core, processor)
-        };
-        matching.ok_or_else(|| {
-            format!(
-                "{} has no compatible Flashloader for {name} {core}",
-                path.display()
-            )
-        })?
+    let selected = if let Some(board) = board {
+        catalog
+            .devices
+            .iter()
+            .enumerate()
+            .skip(first)
+            .filter(|(_, device)| {
+                board.matches(device)
+                    && device.core == core
+                    && board.preferred_bank(device).is_some()
+            })
+            .max_by_key(|(_, device)| {
+                (
+                    device.processor.as_deref() == processor,
+                    device.ap == ap,
+                    device.name.eq_ignore_ascii_case(name),
+                )
+            })
+            .map(|(index, _)| index)
     } else {
-        0
-    };
+        catalog.devices[first..]
+            .iter()
+            .position(|d| {
+                d.name.eq_ignore_ascii_case(name)
+                    && d.core == core
+                    && d.processor.as_deref() == processor
+                    && d.ap == ap
+            })
+            .map(|offset| first + offset)
+            .or_else(|| {
+                catalog
+                    .match_pack_device(name, core, processor)
+                    .filter(|&i| i >= first && catalog.devices[i].ap == ap)
+            })
+    }
+    .ok_or_else(|| {
+        format!(
+            "{} has no compatible Flashloader for {name} {core}",
+            path.display()
+        )
+    })?;
     let device = catalog
         .devices
         .get(selected)

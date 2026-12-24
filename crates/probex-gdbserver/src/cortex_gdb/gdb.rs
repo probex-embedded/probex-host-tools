@@ -11,11 +11,10 @@ use crate::{rsp, script::Script, wire::Ended};
 use probex_core::{ArmCoreRegOp as Reg, ArmNativeOp, ArmPointKind, FirmwareStatus};
 
 use probex_cortex::{
-    programmer::{Arm, FlashHooks, FlashMethod, Progress, Settings, FP_CTRL},
+    gdb_flash as flash,
+    programmer::{Arm, FlashMethod, Progress, Settings, FP_CTRL},
     Range,
 };
-#[path = "gdb_flash.rs"]
-mod flash;
 #[path = "points.rs"]
 mod points;
 
@@ -39,6 +38,7 @@ pub struct Target {
     software: Option<points::Options>,
     settings: Settings,
     memory_ap: Option<u8>,
+    psoc6: bool,
     flash: Option<flash::Profile>,
     protected: Vec<Range>,
     memory_map: Option<String>,
@@ -61,27 +61,32 @@ impl Target {
                 method, &settings,
             )]
         });
-        Self::from_bindings(settings, memory_ap, bindings, protected)
+        Self::from_bindings(settings, memory_ap, bindings, protected, None)
     }
 
-    pub(super) fn from_bindings(
+    /// Build the GDB memory map from selected Flash banks, protected regions and device RAM.
+    pub fn from_bindings(
         settings: Settings,
         memory_ap: Option<u8>,
         bindings: Option<Vec<probex_cortex::programmer::batch::Binding>>,
         protected: Vec<Range>,
+        device: Option<&probex_cortex::catalog::Device>,
     ) -> Result<Self, String> {
+        let ram = device.map_or(&[][..], |d| d.ram_regions.as_slice());
+        let psoc6 = device.is_some_and(|d| d.banks.iter().any(|bank| bank.is_psoc6()));
         let flash = bindings
             .map(|bindings| flash::Profile::from_bindings(bindings, &settings))
             .transpose()?;
         let memory_map = match &flash {
-            Some(profile) => Some(profile.memory_map(&protected)),
-            None if !protected.is_empty() => Some(flash::memory_map(&protected, &[])),
+            Some(profile) => Some(profile.memory_map(&protected, ram)),
+            None if !protected.is_empty() => Some(flash::memory_map(&protected, ram, &[])),
             None => None,
         };
         Ok(Self {
             software: None,
             settings,
             memory_ap,
+            psoc6,
             flash,
             protected,
             memory_map,
@@ -152,6 +157,7 @@ impl Target {
         let script = settings.script.as_ref();
         let result = (|| {
             let dpidr = arm.attach(script, &mut globals, &mut report)?;
+            arm.configure_debug_view(settings.security_state, &settings.core)?;
             arm.check_core(&settings.core)?;
             arm.halt()?;
             arm.hook(script, "AfterHalt", &mut globals, &mut report)?;
@@ -291,10 +297,13 @@ impl Remote<'_> {
                             match self.flash_command(&packet, running) {
                                 Ok(reply) => reply,
                                 Err(error) => {
-                                    self.staged = flash::Transaction::default();
                                     // Reject subsequent fragments of the same load, including
                                     // its Done, instead of committing either side of a bad packet.
-                                    self.staged.rejected = packet != b"vFlashDone";
+                                    if packet == b"vFlashDone" {
+                                        self.staged = flash::Transaction::default();
+                                    } else {
+                                        self.staged.reject();
+                                    }
                                     (self.report)(Progress::Message(error));
                                     "E01".into()
                                 }
@@ -480,9 +489,6 @@ impl Remote<'_> {
     }
 
     fn flash_command(&mut self, packet: &[u8], running: bool) -> Result<String, String> {
-        if self.staged.rejected {
-            return Err("An earlier Flash packet was rejected".into());
-        }
         if !packet.starts_with(b"vFlashErase:")
             && !packet.starts_with(b"vFlashWrite:")
             && packet != b"vFlashDone"
@@ -501,29 +507,25 @@ impl Remote<'_> {
             let (address, length) = pair(std::str::from_utf8(data).map_err(show)?)?;
             self.staged.erase(profile, Range::new(address, length)?)?;
         } else if let Some(data) = packet.strip_prefix(b"vFlashWrite:") {
-            self.staged.write(profile, data)?;
+            let colon = data
+                .iter()
+                .position(|&b| b == b':')
+                .ok_or("Expected vFlashWrite address and data")?;
+            let address = hex(std::str::from_utf8(&data[..colon]).map_err(show)?)?;
+            let bytes = rsp::unescape(&data[colon + 1..]).map_err(show)?;
+            self.staged.write(profile, address, bytes)?;
         } else {
-            let mut transaction = std::mem::take(&mut self.staged);
-            transaction.validate_coverage()?;
-            if transaction.is_empty() {
-                return Err("GDB has no pending Flash operation".into());
-            }
+            let (image, erase) = self.staged.finish()?;
             // The loader may reset or reconnect even when programming fails.
             // Release comparators while the old tokens are still meaningful.
             self.clear_breakpoints()?;
             (self.flash_event)(FlashEvent::Started(profile.name().into()));
             self.arm.debug_connection = false;
-            let result = profile.program(
-                transaction,
-                &self.target.settings,
-                self.dpidr,
-                self.arm,
-                FlashHooks {
-                    script: self.script,
-                    globals: self.globals,
-                    report: self.report,
-                },
-            );
+            let result = profile
+                .prepare(&image, &erase, &self.target.settings)
+                .and_then(|plan| {
+                    plan.program_attached(self.arm, self.dpidr, self.globals, self.report)
+                });
             self.arm.debug_connection = true;
             (self.flash_event)(FlashEvent::Finished(result.clone()));
             result?;
@@ -533,8 +535,8 @@ impl Remote<'_> {
 
     fn command(&mut self, command: &str) -> Result<Option<String>, String> {
         if command.starts_with("qSupported") {
-            let mut features = String::from(
-                "PacketSize=1000;QStartNoAckMode+;qXfer:features:read+;vContSupported+",
+            let mut features = format!(
+                "PacketSize={PACKET:x};QStartNoAckMode+;qXfer:features:read+;vContSupported+",
             );
             if self.target.memory_map.is_some() {
                 features.push_str(";qXfer:memory-map:read+");
@@ -620,7 +622,8 @@ impl Remote<'_> {
             }
             _ if command.starts_with('m') => {
                 let (address, len) = pair(&command[1..])?;
-                let mut bytes = vec![0; limited(len)?];
+                // An m reply contains only hex digits, with no command header.
+                let mut bytes = vec![0; limited(len, 0)?];
                 self.arm.debug_memory(address, &mut bytes, true)?;
                 hex_bytes(bytes)
             }
@@ -628,7 +631,7 @@ impl Remote<'_> {
                 let (range, bytes) = command[1..].split_once(':').ok_or("Invalid memory write")?;
                 let (address, len) = pair(range)?;
                 let mut bytes = unhex(bytes)?;
-                if bytes.len() != limited(len)? {
+                if bytes.len() != limited(len, 32)? {
                     return Err("Invalid memory write length".into());
                 }
                 if len == 0 {
@@ -683,10 +686,13 @@ impl Remote<'_> {
                     self.breakpoints.clear();
                     self.hit = None;
                     self.fpb_owned = false;
+                    self.arm.halt()?;
+                } else if self.target.psoc6 {
+                    self.clear_breakpoints()?;
+                    self.arm.reset_psoc6(true, Duration::from_secs(3))?;
                 } else {
                     return Err("The target profile has no ResetTarget script".into());
                 }
-                self.arm.halt()?;
                 "OK".into()
             }
             _ => String::new(),
@@ -888,9 +894,9 @@ fn pair(value: &str) -> Result<(u32, u32), String> {
         .ok_or("Expected two hexadecimal fields")?;
     Ok((hex(a)?, hex(b)?))
 }
-fn limited(len: u32) -> Result<usize, String> {
+fn limited(len: u32, header: usize) -> Result<usize, String> {
     let len = len as usize;
-    if len > (PACKET - 32) / 2 {
+    if len > (PACKET - header) / 2 {
         Err("Cortex-M RSP request exceeds packet limit".into())
     } else {
         Ok(len)
@@ -953,6 +959,13 @@ fn xfer_reply(xml: &str, offset: usize, length: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gdb_can_read_a_full_hex_reply_without_expanding_the_write_limit() {
+        assert_eq!(limited(0x800, 0).unwrap() * 2, PACKET);
+        assert!(limited(0x801, 0).is_err());
+        assert!(limited(0x800, 32).is_err());
+    }
 
     #[test]
     fn cortex_routing_matches_the_gdb_target_description() {

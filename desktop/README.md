@@ -122,6 +122,7 @@ Start a local GDB server in a few clicks for GDB CLI, VS Code, or CLion:
 - Click **Start server** to see the listening address, then **Copy command** to paste the connection command into GDB. The page includes a CPU memory map and a filterable event log.
 - **Inspect SVD** loads a local file and lists peripherals, base addresses and register counts without reading the target. **Inspector** uses the same file for register and field access. Stop GDB Server before reading the same probe in Inspector.
 - **Direct flashing via GDB (`load`)**: Check **Allow GDB load** so running `load` in GDB triggers erase, program, and verify with a live **Flash program & verify** progress dialog. `monitor reset halt` and `monitor reset init` are also supported.
+- For a single RISC-V hart, GDB `detach` clears breakpoints and resumes execution. Closing the connection or stopping the server preserves the current run state.
 - For CY8C624ABZI-S2D44 downloads over Arm JTAG, route P6.4/5 to SWJ and set BYPASS IR bits to 18 in GDB Server before selecting main Flash. Restore SWJ routing before reconnecting if the application switches these pins to UART at boot.
 
 On HPM6E00EVK with both harts already available, select four-wire JTAG and Hart 0, then enable **Attach both harts on one port**. This mode skips startup scripts, disables GDB `load`, and presents the harts as threads 1 and 2. Use `info threads` and `thread 2` in GDB. Clients supporting [`qProbeXContext`](../crates/probex-gdbserver/README.md) can batch-read six registers of the selected hart in all-stop mode.

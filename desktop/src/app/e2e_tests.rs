@@ -10,6 +10,10 @@ mod safety;
 pub(crate) mod tcp;
 
 pub(super) fn mock_app(ctx: &egui::Context) -> App {
+    mock_app_with_settings(ctx, None)
+}
+
+fn mock_app_with_settings(ctx: &egui::Context, settings: Option<PathBuf>) -> App {
     App::with_daemon(
         ctx,
         Preferences::default(),
@@ -17,7 +21,7 @@ pub(super) fn mock_app(ctx: &egui::Context) -> App {
             IpcRequest::ListProbes => IpcResponse::Probes { probes: vec![] },
             _ => IpcResponse::Ok,
         })),
-        None,
+        settings,
     )
 }
 
@@ -695,4 +699,81 @@ pub(crate) fn plus_wch_hil(mut runtime: RuntimeClient) {
         assert_eq!(actual, expected);
         assert_eq!(wch.chip_id, Some(0x3150_0010));
     }
+}
+
+#[test]
+fn psoc6_kit_offers_the_builtin_gdb_loader_on_both_debug_cores() {
+    let mut app = mock_app(&egui::Context::default());
+    let kit = probex_cortex::development_boards::supported()
+        .iter()
+        .find(|board| board.name == "CY8CKIT-062S2-43012")
+        .unwrap();
+    let catalog = app.cortex.catalog.as_ref().unwrap();
+    for ap in [1, 2] {
+        let index = catalog
+            .devices
+            .iter()
+            .position(|d| kit.matches(d) && d.ap == ap && d.banks.iter().any(|b| b.is_psoc6()))
+            .unwrap();
+        app.gdb_target.select_board_device(kit, index);
+        assert_eq!(app.gdb_device().unwrap().1.ap, ap);
+        assert!(app.gdb_flash_choices(Link::ArmSwd) == [GdbFlashChoice::Flm(0)]);
+    }
+}
+
+#[test]
+fn reimporting_a_board_pack_updates_programmer_and_gdb_together() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("desktop.json");
+    let mut app = mock_app_with_settings(&ctx, Some(settings.clone()));
+    await_frame(&mut app, &ctx, |a| a.can_select_target());
+    let catalog = Catalog::bundled_shared();
+    let d = catalog
+        .devices
+        .iter()
+        .find(|d| d.name == "MKE14Z128VLH7" && d.banks.len() == 2)
+        .unwrap();
+    let manifest = dir.path().join("pack.json");
+    std::fs::write(
+        &manifest,
+        r#"{"id":"test","version":"1.0","vendor":"NXP","boards":"boards.json"}"#,
+    )
+    .unwrap();
+    let selection: Selection = serde_json::from_value(serde_json::json!({
+        "vendor": d.vendor, "label": format!("Test Board · {}", device_label(d)),
+        "arm": true, "board": true, "core_ap": [d.core, d.ap]
+    }))
+    .unwrap();
+    for bank in [0, 1] {
+        let boards = serde_json::json!([{
+            "id": "test", "name": "Test Board", "vendor": d.vendor, "part_refs": [d.name],
+            "boot_bases": [d.banks[bank].start]
+        }]);
+        std::fs::write(dir.path().join("boards.json"), boards.to_string()).unwrap();
+        app.load_cortex_pack(&manifest, None);
+        await_frame(&mut app, &ctx, |a| {
+            !a.async_ops.in_flight(async_ops::Operation::PackImport)
+        });
+        assert!(app.error.is_none(), "{:?}", app.error);
+        if bank == 0 {
+            app.sync_target_selection(Some(selection.clone())).unwrap();
+        }
+        await_frame(&mut app, &ctx, |a| !a.loader_pending);
+        assert!(app.cortex.loader.is_some(), "{:?}", app.error);
+        assert_eq!(app.cortex.bank, bank);
+        assert!(app.gdb_flash_choices(Link::ArmSwd) == [GdbFlashChoice::Flm(bank)]);
+        assert_eq!(app.prefs.device_packs.len(), 1);
+    }
+    std::fs::write(dir.path().join("boards.json"), "[]").unwrap();
+    app.load_cortex_pack(&manifest, None);
+    await_frame(&mut app, &ctx, |a| {
+        !a.async_ops.in_flight(async_ops::Operation::PackImport)
+    });
+    assert!(app.program_target.target().is_none());
+    assert!(app.gdb_target.target().is_none());
+    assert!(app.cortex.loader.is_none() && app.cortex.pack_board.is_none());
+    app.prefs_writer.finish();
+    let saved: Preferences = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+    assert_eq!(saved.device_packs, app.prefs.device_packs);
 }

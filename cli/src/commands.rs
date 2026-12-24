@@ -256,8 +256,8 @@ pub fn connect(target: &Target, held: &mut Option<Session>) -> Result<(), Failur
         );
         return Ok(());
     }
-    let wire = crate::Wire::value_variants()
-        .iter()
+    let wire = crate::Wire::RISCV
+        .into_iter()
         .find(|wire| wire.transport() == target.transport)
         .expect("CLI transport");
     crate::outln!(

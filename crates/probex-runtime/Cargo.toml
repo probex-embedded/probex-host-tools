@@ -29,6 +29,7 @@ thiserror = "1.0"
 tracing = "0.1"
 
 [dev-dependencies]
+probex-cortex = { path = "../../third_party/probex-backend/crates/probex-cortex", features = ["bundled-catalog"] }
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

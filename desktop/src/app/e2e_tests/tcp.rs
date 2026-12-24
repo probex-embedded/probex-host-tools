@@ -132,14 +132,12 @@ fn wifi_pinout_follows_advertised_tunnels() {
     assert!(!pinout::Board::Lite.modes(hw.pinout()).any(|m| m == Gpio));
 }
 
-#[test]
-#[ignore = "requires PROBEX_TCP_HIL pointing at a ProbeX WiFi ESP32-C6"]
-fn esp32c6_wifi_pinout_renders_real_probe() {
+pub(crate) fn esp32c6_wifi_pinout_renders_real_probe(runtime: RuntimeClient) {
     use pinout::Mode::*;
     let ctx = test_ctx();
     let mut app = mock_app(&ctx);
     await_frame(&mut app, &ctx, |app| !app.pending);
-    app.runtime = RuntimeClient::open();
+    app.runtime = runtime;
     app.page = Page::Debugger;
     let endpoint = std::env::var("PROBEX_TCP_HIL").unwrap();
     if let Some(ip) = endpoint

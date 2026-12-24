@@ -37,7 +37,9 @@ pub use gpio_control::{
     GpioMeasurement, GpioPinMode, GpioReleaseReceipt, GpioRunRequest, GpioSpiConfig,
     GpioStepRequest,
 };
-pub use probe_identity::{describe_probe, probe_keys, select_probe_index};
+pub use probe_identity::{
+    describe_probe, probe_keys, select_probe_index, ESP32C6_BOARD_NAME, PROBEX_WIFI_PRODUCT,
+};
 pub use probex_core::{RiscvCodeFlash, WchCodeFlash};
 pub use rtt::{
     CoreKey, RttBridge, RttReadResult, RttReadStatus, RttRing, RttRingKey, RttRingStatus,

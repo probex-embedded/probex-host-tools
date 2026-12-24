@@ -8,6 +8,9 @@ use probex_proto::{ProbeHandle, ProbeInfo, ProbeKey, UsbLocation};
 
 use crate::errors::SessionError;
 
+pub const ESP32C6_BOARD_NAME: &str = "esp32c6-devkitc-1 v1.2";
+pub const PROBEX_WIFI_PRODUCT: &str = "ProbeX WiFi";
+
 /// The standard firmware assigns these fixed serials by probe type.
 const PLACEHOLDER_SERIALS: &[&str] = &[
     "PROBER0001",
@@ -109,6 +112,20 @@ pub fn describe_probe(probe: probex_core::ProbeInfo) -> ProbeInfo {
     }
 }
 
+/// A TCP endpoint has no USB product descriptor. Identify it only after
+/// the firmware replies, keeping its address and machine profile intact.
+pub(crate) fn identify_tcp_probe(
+    probe: Option<&mut ProbeInfo>,
+    profile_id: Option<u8>,
+) -> Option<&'static str> {
+    let probe = probe?;
+    if !probe.handle.0.starts_with("tcp://") || profile_id != Some(16) {
+        return None;
+    }
+    probe.product = Some(PROBEX_WIFI_PRODUCT.into());
+    Some(ESP32C6_BOARD_NAME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +144,26 @@ mod tests {
             serial: trustworthy_serial(Some(serial.into())),
             firmware: None,
         }
+    }
+
+    #[test]
+    fn wifi_names_require_a_tcp_probe_and_a_confirmed_c6_profile() {
+        let mut info = probe(17, "test");
+        info.product = Some("USB product".into());
+        assert_eq!(identify_tcp_probe(Some(&mut info), Some(16)), None);
+        assert_eq!(info.product.as_deref(), Some("USB product"));
+
+        info.handle = ProbeHandle("tcp://192.0.2.7:7799".into());
+        info.product = Some("ProbeX Stream Proxy".into());
+        for id in [None, Some(7), Some(255)] {
+            assert_eq!(identify_tcp_probe(Some(&mut info), id), None);
+            assert_eq!(info.product.as_deref(), Some("ProbeX Stream Proxy"));
+        }
+        assert_eq!(
+            identify_tcp_probe(Some(&mut info), Some(16)),
+            Some("esp32c6-devkitc-1 v1.2")
+        );
+        assert_eq!(info.product.as_deref(), Some("ProbeX WiFi"));
     }
 
     #[test]

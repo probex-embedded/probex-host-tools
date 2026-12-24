@@ -30,8 +30,19 @@ pub(super) fn endpoint(input: &str) -> Option<ProbeInfo> {
     }
     let uri = format!("tcp://{}:{port}", host.to_ascii_lowercase());
     let mut probe = probex_transport_native::resolve_proxy_probe(&uri)?.description();
-    probe.label = "ProbeX Ethernet".into();
+    probe.label = "ProbeX TCP".into();
     Some(probe)
+}
+
+pub(super) fn identify(probe: &mut ProbeInfo, profile: Option<u8>) {
+    // An address can be reused by a different board between inspections.
+    let product = match profile {
+        Some(16) => probex_runtime::PROBEX_WIFI_PRODUCT,
+        Some(7) => "ProbeX Ethernet",
+        _ => "ProbeX TCP",
+    };
+    probe.label = product.into();
+    probe.product = Some(product.into());
 }
 
 pub(crate) fn label(probe: &ProbeInfo) -> String {
@@ -300,6 +311,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_product_follows_the_last_inspection() {
+        let mut probe = endpoint("lab.local").unwrap();
+        assert_eq!(probe.label, "ProbeX TCP");
+        for (id, name) in [
+            (Some(16), "ProbeX WiFi"),
+            (Some(7), "ProbeX Ethernet"),
+            (None, "ProbeX TCP"),
+        ] {
+            identify(&mut probe, id);
+            assert_eq!(probe.label, name);
+            assert_eq!(probe.product.as_deref(), Some(name));
+            assert_eq!(probe.id, "tcp://lab.local:7799");
+        }
+    }
 
     #[test]
     fn accepts_probe_endpoints_only() {

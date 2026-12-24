@@ -302,11 +302,19 @@ probex-cli --non-interactive --probe "$PROBEX_SERIAL" --device hpm5100evk \
   ram-speed "$SCRATCH_RAM_ADDR" 4096 --method sba --runs 3
 ```
 
-- Choose `--method auto` to use the same firmware selection as ordinary memory reads and writes. To force a supported path, specify `sba`, `progbuf` or `abstract`. The option is required.
+For Cortex-M, use a CLI built with the `cortex-m` feature. Select `swd` or `arm-jtag` and use `--method auto` for MEM-AP. Use `--ap` to select the core's access port.
+
+```sh
+probex-cli --non-interactive --probe "$PROBE" --transport swd --ap 0 --clock-hz 10000000 \
+  ram-speed "$SCRATCH_RAM_ADDR" 4096 --method auto --runs 3
+```
+
+- `--method` is required. On RISC-V, `auto` follows ordinary memory access routing. You can also force a supported path with `sba`, `progbuf` or `abstract`.
 - On WCH, `auto` can still use the program buffer. Aligned RAM transfers use 4-byte accesses in auto mode. Forced `progbuf` uses 1-byte accesses when the probe does not advertise word access. This can affect throughput.
 - **Alignment & size**: Word-aligned hex address (`% 4 == 0`) and `256`–`65536` bytes in multiples of `4`.
 - `--runs`: Passes per direction (`1`–`20`, default `1`).
-- **Safety behavior**: Halts the target hart, backs up the scratch range, verifies test writes, and restores and re-checks the original RAM contents (returning a nonzero exit code if restoration verification fails). Reported `B/s` numbers exclude backup and restore time. Always target a dedicated scratch RAM region.
+- Reserve the entire range for this test. The CLI halts the selected core only. Other cores and DMA must leave the buffer untouched. The CLI saves the bytes, times each direction, verifies every read, then restores and checks the original bytes. Rates in B/s exclude backup and restoration.
+- A previously halted core stays halted. If restoration cannot be verified, the command fails and does not resume the core. On Cortex-M, Ctrl+C requests cancellation between passes and triggers cleanup. With `--json`, read `data.read_bytes_per_second`, `data.write_bytes_per_second`, `data.verified` and `data.restored`.
 
 ---
 

@@ -341,6 +341,10 @@ Exit codes are stable for automation: `0` success, `1` invalid arguments/input, 
   ```bash
   probex-cli --non-interactive --device hpm5100evk \
     ram-speed 0x00080000 4096 --method sba --runs 3
+
+  # Cortex-M via MEM-AP. Reserve the buffer on all cores.
+  probex-cli --non-interactive --probe "$PROBE" --transport swd --ap 0 \
+    ram-speed "$SCRATCH_RAM_ADDR" 4096 --method auto --runs 3
   ```
 - **Standalone probe GPIO / PIN measurement & pulsing** (no target debug attachment needed; firmware-timed):
   ```bash

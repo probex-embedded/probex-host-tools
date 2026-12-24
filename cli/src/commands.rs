@@ -487,6 +487,10 @@ pub fn ram_speed(
         IpcResponse::RamSpeed { speed } => speed,
         other => return Err(output::unexpected("ram_speed_test", &other)),
     };
+    report_ram_speed(&speed, name)
+}
+
+pub(crate) fn report_ram_speed(speed: &probex_proto::RamSpeed, name: &str) -> Result<(), Failure> {
     crate::outln!(
         "RAM {:#010x}, {} bytes, {}, {} pass(es) per direction",
         speed.addr,

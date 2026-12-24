@@ -341,6 +341,10 @@ probex-cli --non-interactive --device hpm5100evk run session.probex
   ```bash
   probex-cli --non-interactive --device hpm5100evk \
     ram-speed 0x00080000 4096 --method sba --runs 3
+
+  # Cortex-M 通过 MEM-AP 测速，请确保其他核心和 DMA 不使用测试区。
+  probex-cli --non-interactive --probe "$PROBE" --transport swd --ap 0 \
+    ram-speed "$SCRATCH_RAM_ADDR" 4096 --method auto --runs 3
   ```
 - **探针独立 GPIO / PIN 测量与脉冲**（无需连接目标 MCU 调试口，定时由固件精确执行）：
   ```bash

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 mod core_info;
+mod ram_speed;
 mod session_features;
 
 use std::io::{self, BufRead, BufReader, Write};
@@ -207,6 +208,15 @@ fn check_command(command: &Command) -> Result<(), Failure> {
         {
             Err(Failure::usage("stop context requires RISC-V"))
         }
+        Command::RamSpeed { method, .. } => {
+            if *method != crate::RamMethod::Auto {
+                return Err(Failure::usage(
+                    "Cortex-M ram-speed requires --method auto (MEM-AP)",
+                ));
+            }
+            // Share alignment, length and overflow checks with the RISC-V CLI.
+            crate::to_invocation(command).map(|_| ())
+        }
         Command::Connect
         | Command::CoreInfo
         | Command::Status
@@ -336,6 +346,11 @@ fn execute(
         Command::Halt(_) => show_status(client.arm_core_halt(id, hz, ap)?),
         Command::Resume { .. } => show_status(client.arm_core_resume(id, hz, ap)?),
         Command::Step { n, .. } => show_status(client.arm_core_step(id, hz, ap, *n)?),
+        Command::RamSpeed {
+            addr, len, runs, ..
+        } => {
+            ram_speed::run(session, link, dispatch::address(addr)?, *len, *runs)?;
+        }
         Command::Read { addr, len } => {
             let addr = dispatch::address(addr)?;
             aligned(addr, *len)?;

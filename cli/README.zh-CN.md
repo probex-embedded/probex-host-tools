@@ -302,11 +302,19 @@ probex-cli --non-interactive --probe "$PROBEX_SERIAL" --device hpm5100evk \
   ram-speed "$SCRATCH_RAM_ADDR" 4096 --method sba --runs 3
 ```
 
-- 必须指定 `--method`。选 `auto` 时与普通内存读写一样，由固件选择访问路径。也可指定探针和目标均支持的 `sba`、`progbuf` 或 `abstract`。
+Cortex-M 需要启用 `cortex-m` 功能的 CLI。选择 `swd` 或 `arm-jtag`，使用 `--method auto` 通过 MEM-AP 测速。`--ap` 指定核心的访问端口。
+
+```sh
+probex-cli --non-interactive --probe "$PROBE" --transport swd --ap 0 --clock-hz 10000000 \
+  ram-speed "$SCRATCH_RAM_ADDR" 4096 --method auto --runs 3
+```
+
+- 必须指定 `--method`。RISC-V 的 `auto` 使用普通内存读写路径，也可指定探针和目标均支持的 `sba`、`progbuf` 或 `abstract`。
 - WCH 的 `auto` 也可能使用程序缓冲区。测速时，`auto` 对齐访问 RAM 的宽度为 4 字节。如果探针未声明支持程序缓冲区按字访问，指定 `progbuf` 时会按 1 字节访问，这会影响吞吐率。
 - **地址与长度限制**：地址必须按 4 字节对齐；长度范围 `256`–`65536` 字节且为 `4` 的倍数。
 - `--runs`：每个方向重复测试轮数（`1`–`20`，默认 `1`）。
-- **测试安全性**：测速前会暂停选中 Hart、备份原始 RAM，测试期间临时覆盖这段区域，最后自动还原并校验原有数据（校验失败会以非零退出码报错）；输出带宽（`B/s`）不包含备份与恢复时间。请务必填入预留的临时测试 RAM 区间。
+- 请预留整段测试 RAM。CLI 只暂停选中的核心，其他核心和 DMA 不应访问这段 RAM。CLI 先备份原值，分别计时写入和读取，核对每轮读回的数据，再恢复并校验原值。吞吐率以 B/s 表示，计时不含备份和恢复。
+- 原本暂停的核心会保持暂停。如果无法确认恢复成功，命令返回失败且不会自动恢复运行。Cortex-M 测速时按 Ctrl+C 会在轮次间取消并执行恢复。使用 `--json` 时，可读取 `data.read_bytes_per_second`、`data.write_bytes_per_second`、`data.verified` 和 `data.restored`。
 
 ---
 

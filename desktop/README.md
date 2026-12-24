@@ -14,6 +14,8 @@ On akaLink Lite, SN74LVC1T45 level shifters translate between the 3.3 V probe si
 
 The Linux archive includes menu entries for ProbeX Desktop, SPI NOR Programmer and FPGA Programmer. To install them, keep the bundle together and put the three executable names on the desktop session’s `PATH`, for example with symlinks in `/usr/bin`. Install the contents of `share/applications/` and `share/icons/hicolor/128x128/apps/` at the same paths under `/usr` or `~/.local`. Each launcher has its own icon name and uses the bundled ProbeX artwork. Unpacking the archive alone leaves the system menus unchanged.
 
+All three apps first try `PROBEX_CJK_FONT` if set. Otherwise they use Fontconfig’s `fc-match` to find a Simplified Chinese font and its face in a collection. If the override or match is unusable, discovery continues through the remaining options, including common Noto and Droid font paths. On Arch Linux, install `fontconfig` and `noto-fonts-cjk` and restart the app. No wrapper script is needed for fonts.
+
 ## Desktop workspace
 
 - **Command palette and split console.** Use **Ctrl+K** (**Cmd+K** on macOS) to search pages, actions, recent targets, and themes. The Help page lists the same shortcuts used by the app. The dock button in the top bar or **Ctrl+Backtick** (**Cmd+Backtick** on macOS) opens the resizable console below the current workspace. The dock and full console share the same RTT and UART sessions, buffer, and selected tab. Sidebar badges show background activity.

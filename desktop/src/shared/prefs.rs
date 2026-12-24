@@ -435,6 +435,12 @@ fn resolves_chinese_system_font_without_fixed_path() {
     assert!(macos_cjk_font().is_some());
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::load_cjk_font;
+
+#[cfg(not(target_os = "linux"))]
 fn load_cjk_font() -> Option<(Vec<u8>, u32)> {
     if let Some(bytes) =
         std::env::var_os("PROBEX_CJK_FONT").and_then(|path| std::fs::read(path).ok())

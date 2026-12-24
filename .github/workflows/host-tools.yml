@@ -46,7 +46,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libudev-dev libusb-1.0-0-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev zlib1g-dev desktop-file-utils
+          sudo apt-get install -y libudev-dev libusb-1.0-0-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev zlib1g-dev desktop-file-utils fontconfig fonts-noto-cjk
       - name: Check Linux desktop integration
         if: runner.os == 'Linux'
         run: |
@@ -80,6 +80,12 @@ jobs:
           PROBEX_CJK_FONT: ${{ github.workspace }}/ci-font.otf
         working-directory: desktop
         run: cargo test --locked --features embedded-mcp-http
+      - name: Test Linux system font discovery
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        env:
+          PROBEX_BUNDLE_VERSION: 9.8.7-rc.1
+        run: cargo test --locked --features embedded-mcp-http --lib shared::prefs::linux -- --ignored
       - name: Install Windows FPGA build tools
         if: runner.os == 'Windows' && github.event_name != 'pull_request'
         id: msys

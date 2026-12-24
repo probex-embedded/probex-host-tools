@@ -10,6 +10,10 @@
 
 akaLink Lite 的 SN74LVC1T45 将探针侧 3.3 V 信号转换为目标侧电平。目标侧由 J103.1 的 VTref 供电，调试范围为 1.7–5.0 V。固件上报只读 Auto（`preset_mask=0x0020`，`supports_preset_config=false`），目标侧 `io_mv` 跟随有效的 `vref_mv`。仍上报固定档的旧固件需升级后才能显示自动跟随。
 
+## Linux 桌面集成
+
+Linux 压缩包包含 ProbeX Desktop、SPI NOR 烧录器和 FPGA 烧录器的菜单启动项。安装时请保留程序包的目录结构，让桌面会话能通过 `PATH` 找到三个可执行文件，例如在 `/usr/bin` 中创建同名符号链接。将包内 `share/applications/` 和 `share/icons/hicolor/128x128/apps/` 的内容按相同目录结构安装到 `/usr` 或 `~/.local` 下。三个启动项各有独立的图标名称，共用包内的 ProbeX 图案。仅解压不会修改系统菜单。
+
 ## 桌面工作流
 
 - **命令面板与分屏控制台。** 用 **Ctrl+K**（macOS 为 **Cmd+K**）搜索页面、操作、最近目标和主题。帮助页的快捷键速查与应用使用同一份定义。点击顶栏停靠按钮或按 **Ctrl+反引号**（macOS 为 **Cmd+反引号**）可打开可调高度的底部控制台。停靠与独立页面共享 RTT/UART 会话、日志及所选标签。导航角标显示后台服务状态。

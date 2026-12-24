@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ProbeX FPGA Programmer
+Name[zh_CN]=ProbeX FPGA 烧录器
+Comment=Configure and program FPGAs with ProbeX
+Comment[zh_CN]=使用 ProbeX 配置和烧录 FPGA
+Exec=probex-fpga-programmer
+Icon=probex-fpga-programmer
+Terminal=false
+Categories=Development;Electronics;
+StartupWMClass=probex-fpga-programmer

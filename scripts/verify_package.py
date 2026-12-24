@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
 """Verify an archive built by this checkout and smoke-test its CLI."""
+import configparser
 import hashlib
 import json
 import os
@@ -12,7 +13,21 @@ import tempfile
 
 DESKTOP = Path(__file__).resolve().parents[1] / "desktop"
 sys.path.insert(0, str(DESKTOP / "tools"))
-from build_all_in_one import bundle_version
+from build_all_in_one import LINUX_GUI_APPS, bundle_version
+
+
+def verify_linux_launchers(root: Path) -> None:
+    for app in LINUX_GUI_APPS:
+        launcher = root / "share/applications" / f"{app}.desktop"
+        icon = root / "share/icons/hicolor/128x128/apps" / f"{app}.png"
+        entry = configparser.ConfigParser(interpolation=None)
+        entry.optionxform = str
+        entry.read_string(launcher.read_text(encoding="utf-8"))
+        for key in ("Exec", "Icon", "StartupWMClass"):
+            if entry.get("Desktop Entry", key) != app:
+                raise ValueError(f"{launcher.name}: expected {key}={app}")
+        if not icon.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError(f"Invalid launcher icon: {icon.name}")
 
 
 def verify(archive: Path) -> None:
@@ -37,6 +52,8 @@ def verify(archive: Path) -> None:
                     files[path.relative_to(root).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
         if files != info["files"]:
             raise ValueError("Archive does not match BUILD-INFO.json")
+        if sys.platform.startswith("linux"):
+            verify_linux_launchers(root)
         suffix = ".exe" if os.name == "nt" else ""
         binaries = ["probex-" + name + suffix for name in (
             "desktop", "spi-programmer", "fpga-programmer", "cli", "mcp", "gdbserver"

@@ -16,12 +16,8 @@ mod rtt_ui;
 mod uart;
 mod uart_ui;
 
+use shared::brand_icon;
 use std::path::Path;
-
-fn brand_icon() -> eframe::egui::IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!("../assets/probex-128.png"))
-        .expect("embedded ProbeX icon must be a valid PNG")
-}
 
 fn main() -> std::process::ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -69,7 +65,7 @@ fn main() -> std::process::ExitCode {
                     // completion events off the blocking swap interval.
                     vsync: !cfg!(target_os = "windows"),
                     viewport: eframe::egui::ViewportBuilder::default()
-                        .with_app_id("probex-desktop")
+                        .with_app_id(env!("CARGO_BIN_NAME"))
                         .with_icon(brand_icon())
                         .with_inner_size([1220., 790.])
                         .with_min_inner_size([360., 270.])

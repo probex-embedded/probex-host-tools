@@ -46,7 +46,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libudev-dev libusb-1.0-0-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev zlib1g-dev
+          sudo apt-get install -y libudev-dev libusb-1.0-0-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev zlib1g-dev desktop-file-utils
+      - name: Check Linux desktop integration
+        if: runner.os == 'Linux'
+        run: |
+          desktop-file-validate desktop/assets/*.desktop
+          python scripts/test_linux_launchers.py
       - name: Check architecture and formatting
         if: runner.os == 'Linux'
         run: |

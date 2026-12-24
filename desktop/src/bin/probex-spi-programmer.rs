@@ -20,6 +20,8 @@ fn main() -> std::process::ExitCode {
         eframe::NativeOptions {
             vsync: !cfg!(target_os = "windows"),
             viewport: eframe::egui::ViewportBuilder::default()
+                .with_app_id(env!("CARGO_BIN_NAME"))
+                .with_icon(probex_desktop_ui::shared::brand_icon())
                 .with_inner_size([1040., 700.])
                 .with_min_inner_size([640., 460.])
                 .with_decorations(native)

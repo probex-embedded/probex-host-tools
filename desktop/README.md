@@ -10,6 +10,10 @@ Use **About** in any of the three apps to view or copy the bundle version. Run `
 
 On akaLink Lite, SN74LVC1T45 level shifters translate between the 3.3 V probe side and the target side supplied by VTref on J103.1 (1.7–5.0 V for debugging). The firmware advertises read-only Auto (`preset_mask=0x0020`, `supports_preset_config=false`). Target-side `io_mv` follows valid `vref_mv` readings. Older firmware reporting a fixed preset requires an update to advertise Auto.
 
+## Linux desktop integration
+
+The Linux archive includes menu entries for ProbeX Desktop, SPI NOR Programmer and FPGA Programmer. To install them, keep the bundle together and put the three executable names on the desktop session’s `PATH`, for example with symlinks in `/usr/bin`. Install the contents of `share/applications/` and `share/icons/hicolor/128x128/apps/` at the same paths under `/usr` or `~/.local`. Each launcher has its own icon name and uses the bundled ProbeX artwork. Unpacking the archive alone leaves the system menus unchanged.
+
 ## Desktop workspace
 
 - **Command palette and split console.** Use **Ctrl+K** (**Cmd+K** on macOS) to search pages, actions, recent targets, and themes. The Help page lists the same shortcuts used by the app. The dock button in the top bar or **Ctrl+Backtick** (**Cmd+Backtick** on macOS) opens the resizable console below the current workspace. The dock and full console share the same RTT and UART sessions, buffer, and selected tab. Sidebar badges show background activity.

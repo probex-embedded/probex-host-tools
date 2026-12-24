@@ -2,9 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) · [← 返回上位机工具](../README.zh-CN.md)
 
-**ProbeX Desktop**（`probex-desktop`）及其独立的配套烧录应用（**`probex-spi-programmer`** 与 **`probex-fpga-programmer`**）是面向 Windows、macOS 和 Linux 的原生跨平台桌面客户端。插上 ProbeX 调试器后，即可完成探针状态检查、引脚接线核对、MCU / 开发板烧录、SPI NOR 读写、FPGA 烧录、GDB 调试服务、SEGGER RTT 和 USB CDC 串口日志、目标变量实时采样以及 AI Agent MCP 配置。
+**ProbeX Desktop**（`probex-desktop`）可在 Windows、macOS 和 Linux 上通过 USB 或 TCP 连接探针，支持 MCU 烧录、GDB 调试、RTT、在线检视、实时采样和 MCP 配置。UART (CDC) 使用本机串口。独立的 `probex-spi-programmer` 和 `probex-fpga-programmer` 使用各自的 USB 探针列表。
 
-从下一次发布起，可在三个应用的“关于”页查看或复制发布版本。运行 `probex-desktop --version`、`probex-spi-programmer --version` 或 `probex-fpga-programmer --version` 可在不开启窗口、不连接探针的情况下查询相同版本。
+可在三个应用的“关于”页查看或复制发布版本。运行 `probex-desktop --version`、`probex-spi-programmer --version` 或 `probex-fpga-programmer --version` 可在不开启窗口、不连接探针的情况下查询相同版本。
 
 **ProbeX Lite 系列**共用 USB 产品名。按序列号选择探针后，Desktop 根据固件板型显示 HSLink Pro（J1）或 akaLink Lite（J103）的接线。SPI 烧录需要兼容的 SPI 1.3 隧道和实例 0。支持 SPI NOR 的探针不一定具备 FPGA 配置 GPIO。更新固件后请刷新设备。
 
@@ -18,14 +18,14 @@ akaLink Lite 的 SN74LVC1T45 将探针侧 3.3 V 信号转换为目标侧电平�
 - **项目文件与固件监视。** 从烧录器或设置页打开、导出项目，也可直接拖入 `.probex-project.json`。版本 1 保存目标、文件相对路径、烧录器/GDB/RTT 设置、命令宏和 Direct Watch 变量。固件变更默认只提示。显式开启自动烧录后，桌面端会对当前探针和镜像进行稳态检测、CRC32 比对并烧录已校验的快照。烧录失败或急停后会暂停自动模式。切换 Flash Bank、烧录方式或基址会取消排队中的烧录并暂停自动模式。请核对写入位置后再启用。项目还保存采样率、采样方式及手动指定的架构、Hart 和 MEM-AP，未指定时沿用目标默认设置。项目文件最大为 1 MiB。
 - **RTT 与 UART 日志。** 支持 ANSI SGR 颜色、匹配跳转和通过右键复制单行、选中行或匹配结果。**录制…** 将收到的原始字节持续写入磁盘，不受可见日志容量限制。**快捷命令**可保存最多 12 条文本或十六进制宏，并支持给文本宏设置行尾。
 
-本手册使用模拟探针 `DEMO-0001` 截取界面，图中的电压、标识和探针能力仅供演示。
+以下截图来自当前桌面程序，使用模拟的 USB 探针和 ProbeX Ethernet。地址、电压、时钟、接口能力、镜像和波形均为示例，请以实际设备上报的信息为准。
 
 ---
 
 ## 快速上手与界面导览
 
-1. **连接探针**：通过 USB 将 ProbeX 接入电脑，打开 ProbeX Desktop。
-2. **选择设备**：软件会自动进入 **调试器（Debugger）** 页面并列出已识别的 USB 设备；如果接入后未立即显示，点击 **刷新 USB** 后在列表中选择目标探针。
+1. 打开 ProbeX Desktop。**调试器** 页默认列出本机 USB 探针。可在此页或顶栏探针菜单中切换到 **TCP**。
+2. 选择 USB 设备，或按下文[连接网络探针](#tcp-连接与局域网发现)。在 **连接与固件** 中核对探针型号和地址，再选择目标板和调试接口。
 3. **切换工作区**：从可收起的左侧导航切换工作区。顶栏显示当前探针、可用的 VTref 读数、目标及 AI 状态。
    - **调试器** 显示探针状态、电平控制、状态灯亮度和交互式引脚图。
    - **烧录器** 支持 MCU 与开发板烧录、设备包导入和固件文件监视。
@@ -45,22 +45,34 @@ akaLink Lite 的 SN74LVC1T45 将探针侧 3.3 V 信号转换为目标侧电平�
 
 ## 1. 调试器（Debugger）与交互式引脚图（Pinout）
 
-**USB / TCP 切换**　Desktop 每次启动默认使用 USB。在调试器页或顶部探针菜单中切换连接方式。切回 USB 时，若之前选中的探针仍在线，会自动恢复选择。
+### TCP 连接与局域网发现
 
-TCP 模式下输入 IP、主机名或 `tcp://192.168.11.30:7799` 这样的地址，按回车或点击**连接**。默认端口为 `7799`，应用会记住上次成功连接的地址。在**网卡 / 网段**中查看网卡名称、本机 IPv4 和实际网段。只有一个可用网段时会自动选中。多网卡时先选择探针所在的网段，再点击**扫描局域网**。扫描仅在该网段通过 TCP 7799 识别 ProbeX，支持随时停止。点击结果即可连接。切换网络后点击**刷新**重新读取网卡。使用自定义端口时请直接输入地址和端口。UF2 维护需要使用 USB。
+使用 ProbeX Ethernet 时，先确认电脑能访问探针所在的网络。可以直接连接已知地址，也可以在本地网段查找探针。
 
-展开**原生调试原语**，按架构查看**公共原语**与**架构扩展**。连接目标前可查询探针公布的操作，实际比较器支持取决于所选核心。
+- **已知地址**　在 **TCP** 输入框填写 `192.168.11.30`、能解析的 DHCP 主机名（如 `probex-abcdef`）或 `tcp://192.168.11.30:7799`，按回车或点击 **连接**。省略端口时使用 `7799`。自定义端口请写成 `主机名:端口`，端口范围为 1–65535。
+- **查找探针**　在 **网卡 / 网段** 中核对网卡、本机 IPv4 和网段。仅有一个可用网段时会自动选中。点击 **扫描局域网**，应用只在选定网段的 TCP `7799` 端口检查 ProbeX 协议应答。点击 **停止** 可取消扫描。更换网络后，点击网卡旁的 **刷新**。
+- **选择探针**　在探针列表中点击对应行的 **连接**，也可以在顶栏探针菜单选择扫描结果。发现设备后仍需选择，尤其要留意同一网段上的多台探针。
 
-![调试器主页](docs/screenshots/debugger.png)
+![选定网卡后扫描到两台 ProbeX Ethernet](docs/screenshots/discovery.zh-CN.png)
 
-选中探针后，页面会展示当前连接状态、固件/硬件版本、序列号、支持的调试接口（Arm SWD/JTAG、RISC-V JTAG/cJTAG、WCH SDI/RVSWD 等）以及各接口支持的最高时钟频率。
+连接成功后，顶栏显示 `TCP · 地址:端口`，**连接与固件** 显示完整网络地址。点击 **重新连接** 可重新读取探针信息。Desktop 会记住上次成功的地址，下次启动仍默认使用 USB。停止当前任务后，可点击 **断开** 或切回 **USB**，之前选中的 USB 探针仍在线时会恢复选择。
 
-- **交互式引脚图（Pinout）**：在「连接与固件」卡片中点击 **引脚分布…**，可打开对应探针板卡的接线图，并按调试或外设模式（`JTAG`、`cJTAG`、`SWD`、`SDI`、`RVSWD`、`UART`、`SPI`、电源等）高亮显示实际引脚位置，接线核对非常直观。
+![通过 TCP 连接 ProbeX Ethernet 后的固件、调试接口与运维选项](docs/screenshots/ethernet.zh-CN.png)
+
+烧录器、GDB 服务器、SEGGER RTT、在线检视和本地实时采样使用当前探针。JTAG、cJTAG 或 SWD 仍按探针与目标板的接线选择。更新探针自身固件时请改用 USB，TCP 下 **进入 UF2 Bootloader…** 不可用。连接失败时请参阅[故障排查](../docs/USER-GUIDE.zh-CN.md#5-常见问题与故障排查)。
+
+### USB 与探针信息
+
+在 **USB** 模式选择本机探针。若设备未出现，可点击 **刷新探针** 或顶栏刷新按钮。**连接与固件** 显示 USB 序列号和 VID:PID。两种连接方式都可查看固件上报的调试接口与最高时钟。展开 **原生调试原语** 可查看各架构支持的操作。
+
+![通过 USB 连接 HSLink Pro，显示序列号与引脚图入口](docs/screenshots/debugger.zh-CN.png)
+
+- **交互式引脚图（Pinout）**：当固件板型有对应的接线图时，在「连接与固件」卡片中点击 **引脚分布…**，可打开对应探针板卡的接线图，并按调试或外设模式（`JTAG`、`cJTAG`、`SWD`、`SDI`、`RVSWD`、`UART`、`SPI`、电源等）高亮显示实际引脚位置，接线核对非常直观。
 - **目标电压与电平设置**：支持电压检测与可调电平的探针（如 HSLink Pro）会实时显示 **目标 VTref** 电压与电平匹配状态，支持检查兼容范围、VTref 掉压保护状态，并可在下拉框中选择固定电平或 **自动跟随 VTref**，点击 **应用电平** 后，固定电平须经确认。探针空闲时，调试器页面会自动刷新 VTref。
 - **探针运维**：点击 **USB 诊断** 查看固件重试和看门狗计数。支持 UF2 的探针可在确认后通过 **进入 UF2 Bootloader…** 重启到固件更新模式。
 - **状态灯亮度**：支持灯光调节的探针可在 **状态灯** 卡片中拖动滑块调节亮度（`0%–100%`，`0%` 为熄灭）。
 
-![交互式引脚图（Pinout）](docs/screenshots/pinout.png)
+![交互式引脚图（Pinout）](docs/screenshots/pinout.zh-CN.png)
 
 ![akaLink Lite J103 引脚图（JTAG 和 SWD + VCOM）](docs/akalink-pinout-zh-CN.png)
 
@@ -68,7 +80,7 @@ TCP 模式下输入 IP、主机名或 `tcp://192.168.11.30:7799` 这样的地址
 
 ## 2. 芯片烧录（Programmer）
 
-![芯片烧录（Programmer）界面](docs/screenshots/programmer.png)
+![芯片烧录（Programmer）界面](docs/screenshots/programmer.zh-CN.png)
 
 Programmer 支持按**开发板**或 **MCU / SoC 型号**直接烧录，主要操作流程如下：
 
@@ -82,7 +94,7 @@ Programmer 支持按**开发板**或 **MCU / SoC 型号**直接烧录，主要�
    - CH32V407VET6 和 CH32X315 均可选择 WCH SDI 或 RVSWD，双线模式需另接 SWCLK。
    - 在调试器信息中展开接口查看 PLUS RV72 的全部 22 个 SDI 参考档和 27 个 RVSWD 档。自动优先选择 8 MHz 和 30 MHz。GDB、检查器和编程器保留固定值，若探针不支持，请重新选档。用目标识别核对实际频率和芯片 ID。
    - 软件会按型号和内核自动匹配内置 `.hpscript` 初始化脚本，也支持切换为自定义 `.hpscript`、导出当前档案脚本，或载入本地设备包序列。
-4. **校验与烧录**：点击 **校验配置** 可提前核对参数与目标状态；点击 **烧录并校验（Program & Verify）** 即自动执行擦除、编程与读回校验。对扇区进行局部更新时，软件会自动保留扇区中镜像未覆盖的原有数据。
+4. **检查镜像与烧录**　点击 **检查镜像** 在本机核对文件及地址范围。Flash 映射分别显示镜像覆盖范围和当前操作范围。点击 **连接并读 ID** 可检查目标连接。确认探针、目标板与地址后，点击 **烧录并校验** 写入并回读校验。
 5. **烧录结束后**可复制日志。成功后可选择 **复位并运行…**、**停靠 RTT**、**停靠 UART** 或 **打开 GDB**。中途需要退出时，请点击 **取消**，等待当前操作到达可取消的位置并停止，再关闭窗口。传输结束后按 **Esc** 关闭结果窗。自动烧录成功后显示通知，并继续监视下次变更。取消也会暂停自动烧录。
 
 目标选择器显示最近使用的五个目标。搜索后可用 **↑**、**↓** 和 **Enter** 选择，多核目标还需选择内核。按 **Esc** 关闭选择器。桌面端按目标记忆固件路径、基址、调试时钟、GDB 端口和脚本、SVD、RTT ELF 和扫描范围，以及各烧录页使用的镜像路径。可将固件、目标脚本、SVD、设备包或 FPGA 镜像拖到相应页面。
@@ -100,10 +112,11 @@ Programmer 支持按**开发板**或 **MCU / SoC 型号**直接烧录，主要�
 
 **Cortex-M Flash 软断点**：勾选“允许 GDB load”，选择内置 FLM Bank，在“Flash 软断点备份”中填写新的私有 `.json` 路径。留空时使用硬件断点。继续和停机会触发擦写。请先核对[适用芯片和异常恢复说明](../docs/flash-support.zh-CN.md)。
 
-![GDB Server 界面](docs/screenshots/gdb-server.png)
+![GDB Server 界面](docs/screenshots/gdb-server.zh-CN.png)
 
 如果你习惯使用 GDB 命令行、VS Code 或 CLion 进行断点调试，可以在这里快速拉起本地 GDB 服务：
 
+- **网络探针**　先在 **调试器** 页选中 TCP 探针。GDB 客户端连接本页显示的监听地址（默认 `127.0.0.1:3333`）。探针端口 `7799` 使用 ProbeX 协议。
 - **图形化配置**：按厂商/开发板/型号选择目标与内核，软件会自动带出默认初始化脚本与可用调试接口（默认按当前探针支持能力选择最高稳定时钟，也可手动调低）。
 - 点击 **启动服务** 后查看监听地址，再点 **复制命令** 粘贴到 GDB 客户端。页面还提供 CPU 内存映射和可筛选的事件日志。
 - **查看 SVD** 只解析本地文件，列出外设、基址和寄存器数量。**在线检视** 复用同一文件读取寄存器和位域。使用同一探针时，请先停止 GDB 服务器。
@@ -114,7 +127,7 @@ Programmer 支持按**开发板**或 **MCU / SoC 型号**直接烧录，主要�
 
 ### 在线检视内存与外设
 
-![在线检视与底部 RTT 控制台](docs/screenshots/dock.png)
+![在线检视与底部 RTT 控制台](docs/screenshots/dock.zh-CN.png)
 
 在 **在线检视 → 内存** 选择调试接口，输入地址，或打开 ELF 后输入符号。点击 **读取** 获取快照，再次读取相同区域可对比变化。在 **外设 (SVD)** 中选择寄存器查看位域。连接外部 Daemon 时，写入前需完成 Human 核验。写回并成功回读后，已提交的字段会清空，避免下次编辑时重复提交 W1C、W0C 等清零指令。普通刷新会保留待提交的编辑。
 
@@ -124,7 +137,7 @@ Programmer 支持按**开发板**或 **MCU / SoC 型号**直接烧录，主要�
 
 Arm JTAG 模式下，**BYPASS IR 位数**填写额外 TAP 的 IR 长度。PSoC 6 的 DAP + IOSS 双 TAP 链填 18，单 TAP 填 0。
 
-![SEGGER RTT 终端界面](docs/screenshots/rtt.png)
+![SEGGER RTT 终端界面](docs/screenshots/rtt.zh-CN.png)
 
 打开 **控制台 → SEGGER RTT**，可连接 **Arm（SWD / JTAG）** 与 **RISC-V（JTAG / cJTAG）**；如果目标型号不在目录中，可选择 **通用目标** 并手动指定内存访问参数。
 目标选择与 **烧录器**、**在线检视** 和 **GDB 服务器** 共享；在任一页面切换到 HPM5100EVK、PSoC 6 或目录中的其他目标后，RTT 的架构、RAM 范围、目标核与接口会立即同步。
@@ -139,13 +152,15 @@ Arm JTAG 模式下，**BYPASS IR 位数**填写额外 TAP 的 IR 长度。PSoC 6
 
 ### UART（CDC）
 
+此页使用操作系统识别的串口。通过 TCP 选择探针不会在本机创建 CDC 串口。RTT 和 UART 的 TCP / Telnet 桥接选项用于转发已有的终端会话。
+
 打开 **控制台 → UART (CDC)**。桌面端按 USB 序列号或 USB 拓扑高亮与当前探针关联的串口。选择标准波特率预设（9600 至 3000000）或输入自定义速率，并配置串口 `termios` 帧格式（`5–8` 数据位、无/奇/偶校验、`1/2` 停止位及无流控 / `XON/XOFF` / `RTS/CTS` 流控），然后点击 **连接**。控制台支持 **日志** 与交互式 **终端** 两种模式（终端聚焦时直接发送回车 `CR`/`LF`/`CRLF`、退格 `DEL`/`BS`、方向/导航键、`Esc` 与 `Ctrl+A`–`Ctrl+Z`，并可选 **本地回显**），同时提供 **RTS** / **DTR**、250 ms **发送 Break**、时间戳、十六进制显示、文本筛选、原始日志导出与流式录制。在独立控制台页面右侧，还可开启 **TCP / Telnet 桥接** 或 Unix **本地 PTY**，在不中断桌面端日志与录制的前提下将实时 CDC-UART 数据流直接暴露给本机 `termios` 终端程序（如 `minicom`、`picocom`、`screen`、`pyserial`）。退出时先等待串口读取结束，再写完录制文件。如需保留完整数据流，请先停止发送端。
 
 ---
 
 ## 5. 独立 SPI NOR 烧录器（`probex-spi-programmer`）
 
-![SPI NOR 烧录界面](docs/screenshots/spi-nor.png)
+![SPI NOR 烧录界面](docs/screenshots/spi-nor.zh-CN.png)
 
 直接启动 **`probex-spi-programmer`**，将支持 SPI 接口的 ProbeX 探针连接到外部 SPI NOR Flash 后即可直接读写闪存，无需经过 MCU：
 
@@ -169,7 +184,7 @@ Arm JTAG 模式下，**BYPASS IR 位数**填写额外 TAP 的 IR 长度。PSoC 6
 
 ### Vivado XVC
 
-![Vivado XVC 监听配置](docs/screenshots/fpga.png)
+![Vivado XVC 监听配置](docs/screenshots/fpga.zh-CN.png)
 
 无需额外驱动或第三方桥接程序，在 **Vivado XVC** 标签页设置端口（默认本地 `127.0.0.1`）与最高 TCK 时钟并启动服务后，即可直接在 Xilinx Vivado Hardware Manager 中通过 **Add Xilinx Virtual Cable（XVC）** 连接目标 FPGA 进行在线调试与烧录。
 
@@ -188,7 +203,7 @@ Arm JTAG 模式下，**BYPASS IR 位数**填写额外 TAP 的 IR 长度。PSoC 6
 
 ### 本地实时采样
 
-![RISC-V 本地实时采样配置](docs/screenshots/live-view.png)
+![RISC-V 本地实时采样配置](docs/screenshots/live-view.zh-CN.png)
 
 1. 打开 **实时视图 → 本地实时采样**。载入带调试符号的 32 位 Arm 或 RISC-V ELF，复用烧录器 ELF，或输入 RAM 地址与标量类型。最多选择 8 个变量。切换目标会清除上一轮采样、ELF、变量和 Hart 或 MEM-AP 选择。
 2. Arm 选择 MEM-AP，RISC-V 选择 Hart。支持固件定时的 Arm SWD 和 RISC-V JTAG/cJTAG 链路可选 **探针定时采样**，设置范围为 4–5000 Hz。**主机轮询** 可设置 4–100 Hz，也支持 Arm JTAG。实际速率取决于探针、链路和变量。Arm JTAG 采样沿用已配置的旁路 IR 位数。指定完整 JTAG TAP 链或 SWD TARGETSEL 映射时请使用 GDB 服务器。
@@ -202,27 +217,27 @@ Arm JTAG 模式下，**BYPASS IR 位数**填写额外 TAP 的 IR 长度。PSoC 6
 cargo build --locked --features embedded-mcp-http
 ```
 
-启用后可在 **AI 控制中心** 的 MCP 卡片中打开本机回环端点并查看自动生成的 Bearer Token；未启用该特性时，仍可使用下文的独立 `probex-mcp` stdio 配置。
+在 **AI 控制中心 → 接入 AI 助手（MCP）→ 内嵌 HTTP（可选）** 中可设置本机端口（默认 `8765`，范围 1024–65535）并按需启用 Bearer 令牌。监听地址为 `127.0.0.1`，路径为 `/mcp`。未编译该特性时仍可使用独立 `probex-mcp` 的 stdio 配置。
 
 ---
 
 ## 8. AI 助手接入（MCP）
 
-![AI 助手 MCP 接入卡片](docs/screenshots/mcp.png)
+![AI 助手 MCP 接入卡片](docs/screenshots/mcp.zh-CN.png)
 
 **AI 控制中心**中的 **接入 AI 助手（MCP）** 卡片用于管理面向 Claude Code、Cursor、Codex、Antigravity 等 AI 编程助手的 `probex-mcp` 服务：
 
-1. 在 **可执行程序** 栏选择本机的 `probex-mcp`。生成的 `--probe` 参数采用顶栏选中的探针标识，未选择时使用 `any`。
-2. 在 **配置预览** 中检查生成的标准 stdio JSON 配置，点击 **复制配置** 粘贴到你的 AI 客户端配置文件中。
-3. 点击 **测试连接**，桌面端会启动一次本地握手测试，验证连接是否正常并显示当前可用的 MCP 工具数量。
+1. 先在顶栏选中探针，再选择 `probex-mcp` 可执行程序。stdio 配置中的 `--probe` 使用当前探针标识，例如 `tcp://192.168.11.30:7799`。未选择时使用 `any`，只匹配本机单台 USB 探针。
+2. 核对 **配置预览**，点击 **一键复制配置** 并粘贴到 AI 客户端。更换探针地址后，请重新复制配置。
+3. **测试连接** 检查本机 MCP 握手与工具列表。要确认网络探针可达，请调用 `probex_probe_discover`，参数为 `{"action":"status","probe":"tcp://192.168.11.30:7799"}`。
 
-在同一卡片切换到 **内嵌 HTTP（可选）** 可管理由特性开关控制的本地 HTTP 监听器；它以受限 `Agent` 身份运行，Desktop 保持 Human 审批者身份。PIDs、Daemon 会话、命令行与最近任务历史默认收纳在 **后台服务与高级诊断** 折叠区。
+内嵌 HTTP 服务默认使用 `any`。使用网络探针时，请在查询或 `probex_session_open` 中明确传入 `probe` 地址。参见 [MCP 网络探针示例](../crates/probex-mcp/README.zh-CN.md#probex-ethernet)。
 
 ---
 
 ## 9. 语言与外观设置（Settings）
 
-![语言与外观设置界面](docs/screenshots/settings.png)
+![语言与外观设置界面](docs/screenshots/settings.zh-CN.png)
 
 在 **设置（Settings）** 页面可以随时调整界面习惯：
 

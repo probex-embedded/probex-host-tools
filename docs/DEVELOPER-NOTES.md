@@ -19,6 +19,12 @@ This document collects release packaging rules, board-specific hardware notes, l
 
 ## 2. Board & Target Hardware Notes
 
+### ProbeX Ethernet
+
+- `firmware.profile_id = 7` identifies `hpm5e00evk`. `probex-transport-native` resolves `tcp://HOST:PORT` without USB enumeration. `probexd` keys network probes by URI. Different hostnames, IPs and a USB serial can refer to one device, so use the same URI across clients.
+- [Desktop discovery](../desktop/src/app/tcp/lan.rs) checks the selected IPv4 subnet for ProbeX replies on TCP `7799`, skipping local addresses. Manual connections are independent of discovery and can use other ports.
+- From `desktop/`, run `cargo test --locked --bin probex-desktop tcp` to check address parsing, USB/TCP switching, protocol replies and UI behavior. Hardware tests are ignored by default. To check a known, idle ProbeX Ethernet, substitute its IP in `PROBEX_TCP_HIL=tcp://192.168.11.30:7799 cargo test --locked --bin probex-desktop desktop_tcp_inspect -- --ignored`.
+
 ### ProbeX Lite Family & akaLink Lite Level Shifters
 
 - **ProbeX Lite** is a USB product family. Check `firmware.profile_id` in `probe-info` for the board (`3` for HSLink Pro v1.2.1, `6` for akaLink Lite). Use the connected firmware's tunnel list and per-instance capabilities to decide which operations are available.
@@ -54,7 +60,7 @@ This document collects release packaging rules, board-specific hardware notes, l
 - On a dual-mode RISC-V target supporting 30 MHz cJTAG and 100 kHz / 30 MHz JTAG, run the following from `./` with exclusive access to the probe. The test checks the first IDCODE read after each handoff without host recovery:
 
 ```sh
-PROBEX_HIL_PROBE='YOUR_PROBE_SERIAL' cargo test --locked -p probex-core --lib cjtag_to_jtag_first_read_hil -- --ignored
+PROBEX_HIL_PROBE='YOUR_PROBE_SERIAL' cargo test --manifest-path third_party/probex-backend/Cargo.toml --locked -p probex-transport-native --test session_sampler_hil cjtag_to_jtag_first_read_hil -- --ignored
 ```
 
 - The CLI, shell, and scripts support [`primitive-read`](../cli/README.md#primitive-read) over direct USB with `--daemon off`.
@@ -68,14 +74,14 @@ PROBEX_HIL_PROBE='YOUR_PROBE_SERIAL' cargo test --locked -p probex-core --lib cj
 
 ### HPM5100 Bench Examples
 
-- **Primitive latency**: On an HPM5100 bench, run `cargo run --release -p probex-core --example primitive_latency -- BUS:ADDR` from `./` with the probe ID. The default is 50 MHz JTAG; append `cjtag 30000000` for 30 MHz OScan1. The example temporarily halts a running hart, checks replies, restores the run state, and reports window latency and requests per second separately.
-- **SBA word write latency**: On the reserved HPM5100EVK fixture, `cargo run --release -p probex-core --example sba_word_latency -- BUS:ADDR BUILD_UTC NEW_OUTPUT_DIR 8192 --allow-scratch` measures individual 25 MHz JTAG writes through `Session::write_memory_via`. The example temporarily halts hart 0 and overwrites one word at `0x011B0000`. Each write is read back outside the timed interval; it restores the word, verifies registers, and restores the initial run state. Output includes `ns.json` in acquisition order after 64 warmups.
-- **OScan1 pair/window trend**: On the HPM5100 fixture, run `cargo run --release -p probex-core --example oscan_pairs -- BUS:ADDR BUILD_UTC --trend --auto` with the probe ID and firmware UTC build timestamp. This compares serial and automatic scheduling over groups of 1, 2, 3, 4, 5, 9, and 12 scans at every advertised OScan1 frequency (each JSON time covers the entire group in nanoseconds). The example temporarily halts hart 0, checks its registers, and restores its run state. Use `--trend` alone to compare serial and paired submissions or `--trend --window` for the three-way comparison over 12 scans.
+- **Primitive latency**: On an HPM5100 bench, run `cargo run --manifest-path third_party/probex-backend/Cargo.toml --release -p probex-transport-native --example primitive_latency -- BUS:ADDR` from `./` with the probe ID. The default is 50 MHz JTAG; append `cjtag 30000000` for 30 MHz OScan1. The example temporarily halts a running hart, checks replies, restores the run state, and reports window latency and requests per second separately.
+- **SBA word write latency**: On the reserved HPM5100EVK fixture, `cargo run --manifest-path third_party/probex-backend/Cargo.toml --release -p probex-transport-native --example sba_word_latency -- BUS:ADDR BUILD_UTC NEW_OUTPUT_DIR 8192 --allow-scratch` measures individual 25 MHz JTAG writes through `Session::write_memory_via`. The example temporarily halts hart 0 and overwrites one word at `0x011B0000`. Each write is read back outside the timed interval; it restores the word, verifies registers, and restores the initial run state. Output includes `ns.json` in acquisition order after 64 warmups.
+- **OScan1 pair/window trend**: On the HPM5100 fixture, run `cargo run --manifest-path third_party/probex-backend/Cargo.toml --release -p probex-transport-native --example oscan_pairs -- BUS:ADDR BUILD_UTC --trend --auto` with the probe ID and firmware UTC build timestamp. This compares serial and automatic scheduling over groups of 1, 2, 3, 4, 5, 9, and 12 scans at every advertised OScan1 frequency (each JSON time covers the entire group in nanoseconds). The example temporarily halts hart 0, checks its registers, and restores its run state. Use `--trend` alone to compare serial and paired submissions or `--trend --window` for the three-way comparison over 12 scans.
 
 ---
 
 ## 5. `RuntimeClient` Session Lifecycle & Cancellation
 
-- Frontends use the injected `RuntimeClient` for both direct USB and daemon connections. `open_target` covers memory and register access. Use `open_cortex_wire` for Cortex scripts, `open_riscv_flash` for loader-backed programming and erase, and `open_spi_port` or `open_jtag_port` for queued transfers. Call `finish()` on target and RISC-V flash sessions to report cleanup errors; early returns also trigger cleanup. GDB uses `open_riscv_target` to keep its lease through multi-hart setup and deferred discovery.
+- Frontends use `RuntimeClient` to access USB and TCP probes in process or through the local daemon. `open_target` covers memory and register access. Use `open_cortex_wire` for Cortex scripts, `open_riscv_flash` for loader-backed programming and erase, and `open_spi_port` or `open_jtag_port` for queued transfers. Call `finish()` on target and RISC-V flash sessions to report cleanup errors; early returns also trigger cleanup. GDB uses `open_riscv_target` to keep its lease through multi-hart setup and deferred discovery.
 - Desktop cancels individual tasks cooperatively. Queued SPI and JTAG transfers stop submitting new packets and drain outstanding replies. Emergency Stop also sends cancellation requests for the shared daemon connection.
 - In daemon mode, normal detach releases only the calling client's leases; the last lease closes the engine. If target restoration fails while the engine is still available, use the session ID to retry `detach(session, false)`. A lost engine requires a new attach.

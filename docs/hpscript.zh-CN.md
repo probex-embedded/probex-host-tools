@@ -2,7 +2,7 @@
 
 [English](hpscript.md) | [简体中文](hpscript.zh-CN.md) · [← 返回上位机工具首页](../README.zh-CN.md)
 
-`.hpscript` 是 ProbeX 上位机套件内置的**安全、资源受限、设备无关**的类 C 目标初始化与生命周期脚本引擎（实现于 [`crates/probex-script`](../crates/probex-script/)）。脚本由纯 Rust 内存解释器执行，**绝不会**编译或作为本地机器码运行，无需依赖 OpenOCD Tcl 解释器或第三方动态库。
+`.hpscript` 是 ProbeX 上位机套件内置的**安全、资源受限、设备无关**的类 C 目标初始化与生命周期脚本引擎（实现于 [`third_party/probex-backend/crates/probex-script`](../third_party/probex-backend/crates/probex-script/)）。脚本由纯 Rust 内存解释器执行，**绝不会**编译或作为本地机器码运行，无需依赖 OpenOCD Tcl 解释器或第三方动态库。
 
 通过编写 `.hpscript`，开发者可以在**连接目标、复位、暂停/恢复运行、Flash 烧录前后以及内存读写前后**插入自定义逻辑，完成时钟/外设初始化、XPI NOR Flash 参数绑定、自定义 CSR 暴露、多核释放以及 Arm Cortex-M 自定义 DP/AP 接入等任务。
 
@@ -31,9 +31,9 @@
 
 仓库内已随附大量可直接参考或使用的脚本资源：
 
-- **HPMicro 组合目标脚本（推荐参考）**：[`crates/probex-script/board/scripts/targets/`](../crates/probex-script/board/scripts/targets/)（27 个 Board + SoC 组合脚本）
-- **HPMicro 板级基础脚本与清单**：[`crates/probex-script/board/scripts/`](../crates/probex-script/board/scripts/)（[说明文档](../crates/probex-script/board/scripts/README.zh-CN.md)）
-- **内置 API 原型参考文件**：[`crates/probex-script/board/hpscript-api.hpscript`](../crates/probex-script/board/hpscript-api.hpscript)（运行时已自动预声明，仅供查阅或复制到脚本中做 IDE/语义参考）
+- **HPMicro 组合目标脚本（推荐参考）**：[`third_party/probex-backend/crates/probex-script/board/scripts/targets/`](../third_party/probex-backend/crates/probex-script/board/scripts/targets/)（27 个 Board + SoC 组合脚本）
+- **HPMicro 板级基础脚本与清单**：[`third_party/probex-backend/crates/probex-script/board/scripts/`](../third_party/probex-backend/crates/probex-script/board/scripts/)（[说明文档](../third_party/probex-backend/crates/probex-script/board/scripts/README.zh-CN.md)）
+- **内置 API 原型参考文件**：[`third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript`](../third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript)（运行时已自动预声明，仅供查阅或复制到脚本中做 IDE/语义参考）
 - **Arm Cortex-M 示例与板级脚本**：[`desktop/examples/cortex-m-attach.hpscript`](../desktop/examples/cortex-m-attach.hpscript)、[`desktop/tools/scripts/`](../desktop/tools/scripts/)
 
 ---
@@ -83,7 +83,7 @@ probex-gdbserver \
   --harts 0 \
   --transport jtag \
   --clock-hz 25000000 \
-  --script ./crates/probex-script/board/scripts/targets/hpm6p00evk.hpscript
+  --script ./third_party/probex-backend/crates/probex-script/board/scripts/targets/hpm6p00evk.hpscript
 
 # 方式 3：Arm Cortex-M 自定义附加脚本
 probex-gdbserver \
@@ -248,7 +248,7 @@ Cortex-M 烧录与 GDB 调试的典型执行链路为：
 
 ## 5. 内置 `PROBEX_*` API 完整参考
 
-所有内置函数均位于 `PROBEX_` 命名空间并**自动预声明**（无需 `#include`）。完整 C 原型可查阅 [`crates/probex-script/board/hpscript-api.hpscript`](../crates/probex-script/board/hpscript-api.hpscript)。
+所有内置函数均位于 `PROBEX_` 命名空间并**自动预声明**（无需 `#include`）。完整 C 原型可查阅 [`third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript`](../third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript)。
 
 > **错误返回约定**：
 > - 在 RISC-V 宿主中，`PROBEX_RISCV_DMI_*` 失败时返回负数错误码（`-1` 一般错误、`-2` 超时、`-3` 异常/中止/`io_fault`）；`PROBEX_MEM_Write*`、`PROBEX_MEM_Preserve/Restore/Fill`、`PROBEX_TARGET_Halt/IsHalted` 失败时返回 `-1`；其余 API 失败时会直接中止当前钩子并上报错误信息。
@@ -464,7 +464,7 @@ int SetupTarget(void) {
 无需连接实物探针，在仓库根目录即可运行完整测试套件验证语法解析、安全边界与全部随附脚本：
 
 ```sh
-cargo test --locked -p probex-script --lib
+cargo test --manifest-path third_party/probex-backend/Cargo.toml --locked -p probex-script --lib
 ```
 
 ### 8.2 常见报错对照表

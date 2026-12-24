@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! ProbeX session engine and typed clients for direct USB and the local daemon.
+//! ProbeX session engine and typed clients for USB and TCP probes, accessed
+//! directly or through the local daemon.
 //!
 //! Use [RuntimeClient::open_target] for memory and register access. Scripted
 //! Cortex operations, RISC-V flash loaders and queued peripherals use dedicated
-//! handles so the runtime owns the USB claim or daemon lease throughout.
+//! handles so the runtime owns the probe connection or daemon lease throughout.
 
 pub mod daemon;
 mod debug;

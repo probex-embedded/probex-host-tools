@@ -2,7 +2,7 @@
 
 [English](USER-GUIDE.md) | [简体中文](USER-GUIDE.zh-CN.md) · [← Back to Host Tools](../README.md)
 
-This is a practical, human-friendly guide to the entire **ProbeX host-tools suite**. Whether you are plugging in a ProbeX adapter for the first time, flashing an MCU/SPI NOR/FPGA, debugging with GDB or VS Code, streaming SEGGER RTT logs, scripting CI/HIL tests, or connecting an AI coding agent safely to real hardware, start here and jump straight to your workflow.
+Connect a probe over USB or TCP, check the firmware and target wiring, then choose a workflow for flashing, debugging, logging, automation or AI collaboration. Already have the portable bundle? Start with [your first connection](#3-first-5-minutes-check-probe--wiring).
 
 ---
 
@@ -11,6 +11,7 @@ This is a practical, human-friendly guide to the entire **ProbeX host-tools suit
 1. [Pick the Right Tool in 30 Seconds](#1-pick-the-right-tool-in-30-seconds)
 2. [Setup, Build & USB Permissions](#2-setup-build--usb-permissions)
 3. [First 5 Minutes (Check Probe & Wiring)](#3-first-5-minutes-check-probe--wiring)
+   - [Connect over Ethernet](#probex-ethernet)
 4. [Common Workflows](#4-common-workflows)
    - [Workflow A: Flash Firmware (MCU / Board / SPI NOR / FPGA)](#workflow-a-flash-firmware-mcu--board--spi-nor--fpga)
    - [Workflow B: Debug with GDB / VS Code / CLion](#workflow-b-debug-with-gdb--vs-code--clion)
@@ -25,19 +26,20 @@ This is a practical, human-friendly guide to the entire **ProbeX host-tools suit
 
 ## 1. Pick the Right Tool in 30 Seconds
 
-`./` ships 5 core executables plus upstream patches for third-party open-source debuggers. Choose the tool that matches what you want to do:
+Choose the tool for your task. The portable bundle includes Desktop and both standalone programmers.
 
 | What you want to do | Recommended tool | Summary |
 |---|---|---|
-| Check pinouts, program MCUs/SPI NOR/FPGAs, run GDB, view RTT/UART logs, sample variables, inspect memory or approve AI requests | **`probex-desktop`** | Native GUI with portable projects and firmware file monitoring |
+| Check pinouts, program MCUs, run GDB, view RTT/UART logs, sample variables, inspect memory or approve AI requests | **`probex-desktop`** | Select a USB or TCP probe. UART uses a local serial port. |
+| Program external SPI NOR or FPGAs, or run Vivado XVC | **`probex-spi-programmer` / `probex-fpga-programmer`** | Standalone applications with their own USB probe lists |
 | Quick terminal memory/register inspection, flashing, RAM benchmarks, GPIO control, or CI/HIL scripts | **`probex-cli`** | Interactive shell plus `--non-interactive` + JSON/JSONL automation |
-| Source-level breakpoint debugging and `load` flashing from GDB, VS Code, or CLion | **`probex-gdbserver`** | Direct-USB GDB RSP server for RISC-V and Arm Cortex-M |
+| Source-level breakpoint debugging and `load` flashing from GDB, VS Code, or CLion | **`probex-gdbserver`** | USB or TCP probe access via GDB RSP for RISC-V and Arm Cortex-M |
 | Let Claude Code, Cursor, Antigravity, or Codex debug hardware, inspect peripherals, and plot live variables | **`probex-mcp`** | MCP server (stdio / Streamable HTTP) exposing 29 safety-annotated debug tools |
 | Share one probe across tools (Desktop + MCP + CLI) with foreground human approval for risky actions | **`probexd`** | Unix daemon that Desktop can launch and manage |
 | Keep using OpenOCD, `probe-rs`, or `openFPGALoader` | **`patches/`** | Upstream ProbeX USB V2.0 driver patches |
 
-> **Direct USB vs. Shared Daemon (`probexd`)**
-> - With **direct USB**, only one process at a time can hold the probe interface. A second tool may report that the interface is busy.
+> **Probe connection and sharing**
+> - USB or TCP selects the connection to the probe. Close other sessions holding the same probe before opening it directly.
 > - For **shared access on Unix**, Desktop checks for an existing `probexd` endpoint and otherwise tries to launch a managed daemon. An external daemon requires Human verification before Desktop can approve requests. With `--daemon auto`, CLI and MCP can share the daemon for probe access, Live View and approvals. Desktop uses an in-process runtime on Windows or if the daemon is unavailable.
 
 ---
@@ -46,12 +48,12 @@ This is a practical, human-friendly guide to the entire **ProbeX host-tools suit
 
 ### 2.1 Rust Toolchains (Two Separate Workspaces)
 
-`./` and `desktop/` are separate Cargo workspaces pinned to different Rust toolchains via `rust-toolchain.toml`:
+Before building from source, run `git submodule update --init --recursive` at the repository root to populate `third_party/probex-backend`. The root and Desktop workspaces each pin their own toolchain in `rust-toolchain.toml`.
 
 | Workspace directory | Pinned Rust version | Binaries |
 |---|---|---|
 | `./` | `1.87.0` | `probex-cli`, `probex-gdbserver`, `probex-mcp`, `probexd`, and shared crates |
-| `desktop/` | `1.98.1` | `probex-desktop` GUI |
+| `desktop/` | `1.98.1` | `probex-desktop`, `probex-spi-programmer`, `probex-fpga-programmer` |
 
 > **Always run `cargo` from inside `./` or `desktop/`**.
 
@@ -77,17 +79,19 @@ Binaries are emitted to `./target/release/` (`probex-cli`, `probex-gdbserver`, `
 ```bash
 # 2. Build Desktop from its own workspace.
 cd desktop
-cargo build --release --locked
+cargo build --release --locked --bins
 
 # Optional: include the opt-in embedded loopback Streamable HTTP MCP server
 cargo build --release --locked --features embedded-mcp-http
 ```
 
-The GUI binary is emitted to `desktop/target/release/probex-desktop`.
+All three GUI executables are emitted to `desktop/target/release/`.
 
 > On Unix, place `probexd` next to `probex-desktop` or set `PROBEX_PROBEXD` to its executable path to let Desktop manage it.
 
 ### 2.3 USB Permissions
+
+Skip this section for TCP connections. USB probes and USB firmware updates require local device access.
 
 - **Windows**: ProbeX uses standard WinUSB interfaces and is typically recognized out of the box.
 - **macOS**: Works out of the box with no extra driver.
@@ -110,21 +114,43 @@ Unplug and replug the probe after reloading udev rules.
 
 ## 3. First 5 Minutes (Check Probe & Wiring)
 
-After plugging in your ProbeX adapter, verify that the host sees it, firmware is healthy, and target voltage (VTref) looks right.
+### ProbeX Ethernet
 
-### Option 1: Using `probex-desktop` (Visual)
+Connect the probe to a network reachable from your computer. Replace `192.168.11.30` with the probe’s actual address. Use a LAN you have permission to access and verify the endpoint before working on the target.
 
-1. Launch `probex-desktop`; it opens on the **Debugger** tab.
-2. Select your adapter from the device list (click **Refresh USB** if it does not appear immediately).
-3. Check three things:
-   - **Connection & Firmware**: Confirm product name, serial number, firmware version, supported transports, and maximum clocks.
-   - **Interactive Pinout**: Click **Pinout…** and pick your interface (`SWD`, `JTAG`, `cJTAG`, `WCH SDI`, `UART`, `SPI`) to highlight the exact pins on your probe board before wiring.
+1. In Desktop, open **Debugger** and switch to **TCP**. If you know the IPv4 address or resolvable hostname, enter it and click **Connect**. The default port is `7799`. Use `host:port` for other ports.
+2. To find a probe, select its IPv4 network under **Interface / subnet** and click **Scan LAN**. Click **Connect** beside the correct result. Discovery checks only TCP `7799` on that subnet.
+3. Check the endpoint and firmware under **Connection & firmware**. Choose JTAG, cJTAG or SWD according to the target wiring. See the [Desktop connection guide](../desktop/README.md#tcp-connection-and-lan-discovery).
+
+![Desktop displaying two probes on the selected subnet using simulated data](../desktop/docs/screenshots/discovery.png)
+
+The CLI needs the full address including scheme and port. This command reads probe information without attaching to a target.
+
+```sh
+probex-cli --probe tcp://192.168.11.30:7799 probe-info
+```
+
+| Connection | Default port or example | Where to configure it |
+|---|---|---|
+| Host tool or `probexd` → Ethernet probe | `192.168.11.30:7799` | Desktop TCP field or `--probe tcp://192.168.11.30:7799` |
+| GDB / IDE → GDB Server | `127.0.0.1:3333` | GDB `target remote` and server `--bind` / `--port` |
+| AI client → optional MCP HTTP server | `http://127.0.0.1:8765/mcp` | MCP client configuration. Stdio needs no HTTP port. |
+
+`probex-cli probes`, `probex-gdbserver --list-probes`, MCP `list` and `--probe any` use the USB inventory only. TCP supports target debugging and programming. [UF2 updates of the probe itself](../cli/README.md#update-probex-ethernet-firmware-over-usb) require USB.
+
+### USB probes and wiring
+
+1. Connect the probe to the computer by USB and open **Debugger** in `probex-desktop`.
+2. Select the probe in **USB** mode. Use **Refresh probes** or the top refresh button if needed.
+3. Check the probe and target.
+   - Verify the model, serial number, firmware version and supported clocks under **Connection & firmware** and **Debug interfaces**.
+   - On boards with a wiring diagram, click **Pinout…** and select your interface to highlight its pins.
    - **Target Voltage & Logic Level**: On adapters with voltage sensing/level control (such as HSLink Pro), check live **VTref** and undervoltage status; pick a fixed voltage or **Auto-follow VTref** and click **Apply Level**.
 
-### Option 2: Using `probex-cli` (Terminal)
+### Check a USB probe from a terminal
 
 ```bash
-# 1. List connected ProbeX adapters (product name, serial number, BUS:ADDR handle)
+# 1. List local USB probes, serial numbers and handles
 probex-cli probes
 
 # 2. Print full probe capabilities, firmware build, VTref/IO telemetry, and USB diagnostics as JSON
@@ -134,7 +160,7 @@ probex-cli --probe any probe-info
 probex-cli devices
 ```
 
-### Selecting Among Multiple Probes
+### Selecting among multiple USB probes
 
 When more than one ProbeX is connected, pass `--probe`:
 
@@ -150,17 +176,17 @@ When more than one ProbeX is connected, pass `--probe`:
 
 #### 1. Graphical Flashing (Recommended)
 
-Open `probex-desktop` and choose the tab for your target:
+Choose the application for your target. The **Programmer** page in `probex-desktop` uses the selected USB or TCP probe. Each standalone programmer uses its own USB selection.
 
 - **MCU / Development Board (Programmer tab)**:
   1. Search by vendor, chip model, or board name (built-in profiles cover HPMicro, STM32, NXP i.MX RT/MCX/LPC, Renesas RA, GD32/GD32VF, WCH CH32, Nordic nRF, Infineon PSoC 6, ArteryTek, NSING, XHSC, and more). Multi-core parts let you pick the target core.
   2. Pick an image: `.elf` / `.axf` (programmed automatically by load segments), `.hex`, or `.bin` (editable base address).
   3. For unlisted Cortex-M devices or extra Flash regions (e.g., external QSPI / Data Flash), expand **Import a device pack** to load a local CMSIS `.pack` / `.zip` / `.pdsc` / `.flm` or J-Link XML.
-  4. Click **Validate**, then **Program & Verify**. After success, **Open GDB** takes you to the server settings. **Dock RTT** or **Dock UART** opens a console below Programmer.
+  4. Click **Check image** to validate the file and address ranges locally. Confirm the target and Flash range before choosing **Program & Verify**. After success you can open GDB Server or dock RTT or UART.
   5. For repeated builds, enable **Watch file**. Changes trigger a notification by default. **Automatically program changed image** requires explicit opt-in and pauses after a programming failure or emergency stop. Automatic success shows a notification and keeps watching. Cancellation pauses automatic mode. Changing the Flash bank, programming method or base address cancels queued programming and pauses automatic mode. Check the destination before enabling it again. Press **Esc** to close a finished transfer.
   6. Use **Export project…** in Programmer or Settings to save a `.probex-project.json` file. Keep its referenced images, scripts and symbols with the project. Reopen the file with **Open project…** or drop it onto Desktop. Close any erase or reset prompt first. Projects retain explicit Direct Watch architecture, hart and MEM-AP selections.
-- **Standalone SPI NOR Flash (SPI NOR tab)**: Reads JEDEC ID and SFDP directly without an MCU, supports erase/program/verify, generic 3-/4-byte SFDP flashing, and QE / Block Protection status bits.
-- **FPGA (FPGA tab)**: Supports AMD/Xilinx, Gowin, Lattice, Efinix, Anlogic, Intel/Altera, GateMate, and ForgeFPGA boards for volatile SRAM load or persistent Flash programming, with onboard-debugger isolation reminders.
+- **Standalone SPI NOR Flash (`probex-spi-programmer`)**: Reads JEDEC ID and SFDP directly without an MCU, supports erase/program/verify, generic 3-/4-byte SFDP flashing, and QE / Block Protection status bits.
+- **FPGA (`probex-fpga-programmer`)**: Supports AMD/Xilinx, Gowin, Lattice, Efinix, Anlogic, Intel/Altera, GateMate, and ForgeFPGA boards for volatile SRAM load or persistent Flash programming, with onboard-debugger isolation reminders.
 
 #### 2. Command-Line Flashing (`probex-cli`)
 
@@ -215,7 +241,7 @@ probex-gdbserver --probe any --device CY8C624ABZI-S2D44 \
   --transport swd --clock-hz 30000000
 ```
 
-> **Lazy USB attachment**: `probex-gdbserver` only binds the TCP port on startup and **does not open the USB probe until a GDB client connects**, releasing the probe when GDB disconnects.
+> For Ethernet, replace `--probe any` with `--probe tcp://192.168.11.30:7799`. The server opens the probe when GDB connects and releases the session on disconnect. [GDB still connects to the local listener](../crates/probex-gdbserver/README.md#probex-ethernet).
 
 #### 2. Connect a GDB Client
 
@@ -250,6 +276,8 @@ Open **Consoles → SEGGER RTT** for Arm SWD/JTAG or RISC-V JTAG/cJTAG. The targ
    - Or enter a RAM start address and range to scan memory.
 2. **View or bridge**: Use the built-in interactive terminal directly, or enable **Raw TCP**, **Telnet**, or **Unix PTY** bridges for `nc`, PuTTY, or serial terminal tools.
 
+Selecting a TCP probe does not create a local CDC port. TCP and Telnet console bridges forward existing console sessions.
+
 For USB serial logs, open **Consoles → UART (CDC)**. Both terminals support search, recording raw bytes and sending command macros. **Ctrl+Backtick** (**Cmd+Backtick** on macOS) docks the current session. Use **Ctrl+K** (**Cmd+K** on macOS) to find pages and actions. In a focused RTT terminal with local input, **Ctrl+C** and **Ctrl+D** send control bytes. On exit Desktop finishes UART reads before flushing the log.
 
 #### 2. Using `probex-cli`
@@ -268,7 +296,7 @@ probex-cli --non-interactive --device hpm5100evk rtt read 0 --bytes 128
 
 #### 1. Interactive Shell
 
-Run `probex-cli` with no arguments to pick a probe, target board (searchable window on desktop, text prompt in headless terminals), transport, and clock, then issue commands in one persistent session:
+Run `probex-cli` with no arguments to select a USB probe, target board, debug link and clock. For [Ethernet](../cli/README.md#probex-ethernet), specify `--probe` explicitly with a single command, `run` or a non-interactive `shell`.
 
 ```text
 probex> halt
@@ -334,9 +362,9 @@ To let **Claude Code, Cursor, Antigravity, or Codex** diagnose faults, inspect S
 
 #### Step 1: Register `probex-mcp` in Your AI Client
 
-The quickest way is in `probex-desktop` → **AI Control** → **Connect AI Assistant (MCP)** card: choose your `probex-mcp` binary, click **Copy Config**, and click **Test Connection** to run a live handshake check.
+Select the probe in Desktop first. In **AI Control → Connect an AI assistant (MCP)**, choose the `probex-mcp` executable and click **Copy configuration**. **Test connection** checks the MCP handshake and tool catalog. For Ethernet, verify the generated `--probe` address and check the probe with [`probex_probe_discover` and `status`](../crates/probex-mcp/README.md#probex-ethernet).
 
-Or add this entry manually to your AI client's MCP configuration:
+This manual configuration assumes one USB probe. For Ethernet, replace `any` with a full address such as `tcp://192.168.11.30:7799`.
 
 ```json
 {
@@ -372,16 +400,17 @@ allow_erase_chip = false
 allowed_artifact_root = "/home/you/projects"
 ```
 
-Both `probex-cli` and `probex-mcp` accept `--daemon auto|required|off|<path>`:
-- `auto` (default): Uses a running `probexd` if present, otherwise falls back to direct USB (never auto-spawns `probexd`).
-- `required`: Fails with exit code `2` if `probexd` is unreachable (never falls back silently).
-- `off`: Bypasses `probexd` and opens USB directly.
+`probex-cli`, `probex-gdbserver` and `probex-mcp` accept `--daemon`. Use the same TCP address in all clients [sharing a network probe](Linux-Daemon.md).
+
+- `auto` (default) tries a local `probexd` and falls back to the in-process runtime if the default socket is absent or refuses connections.
+- `required` or an explicit socket path fails if the daemon is unreachable.
+- `off` bypasses the daemon and opens the USB or TCP probe specified by `--probe` directly.
 
 ---
 
 ### Workflow F: Use OpenOCD / `probe-rs` / `openFPGALoader` / Vivado XVC
 
-- **Vivado XVC**: No extra driver needed — start the local XVC server in `probex-desktop` under **FPGA → Vivado XVC**, then connect via **Add Xilinx Virtual Cable (XVC)** in Xilinx Vivado Hardware Manager.
+- **Vivado XVC**: No extra driver needed — start the local XVC server in `probex-fpga-programmer` under **Vivado XVC**, then connect via **Add Xilinx Virtual Cable (XVC)** in Xilinx Vivado Hardware Manager.
 - **OpenOCD / `probe-rs` / `openFPGALoader`**: Upstream patches and build notes live in [`./patches/`](../patches/):
   - OpenOCD: [`patches/openocd/`](../patches/openocd/)
   - `probe-rs`: [`patches/probe-rs/`](../patches/probe-rs/)
@@ -393,6 +422,9 @@ Both `probex-cli` and `probex-mcp` accept `--daemon auto|required|off|<path>`:
 
 | Symptom / Error | Likely Cause | Fix |
 |---|---|---|
+| **LAN discovery finds nothing** | Wrong interface, different subnet or custom port | Refresh interfaces and select the correct IPv4 subnet. For a routed network or custom port, enter `host:port` manually. |
+| **TCP connection fails** | Address changed, hostname does not resolve or port unreachable | Check the DHCP address and port. Try the numeric IP with `probex-cli --probe tcp://192.168.11.30:7799 probe-info` and check routing and firewall rules. |
+| **Probe busy after switching from USB to TCP** | An active or interrupted session owns the probe | Stop debugging or capture and close the previous session. After a client crash, ProbeX Ethernet may need the 30-second idle timeout. |
 | **USB interface busy** (CLI exit code `4`) | Another tool (Desktop, CLI, GDB Server, MCP) holds the probe via direct USB | Either close/`disconnect` the other tool, or run `probex-desktop` with `probexd` so tools share the probe |
 | **Linux Permission denied / no probes found** | Missing USB device permissions | Install `/etc/udev/rules.d/99-probex.rules` from Section 2.3 and replug the probe |
 | **Duplicate probe serial number** | Multiple attached adapters share the same serial | Run `probex-cli probes` to find each `BUS:ADDR` handle and pass `--probe 1:17` |
@@ -411,6 +443,6 @@ For full flag references, protocol details, and advanced options, see the dedica
 - **Desktop GUI**: [`desktop/README.md`](../desktop/README.md) ([简体中文](../desktop/README.zh-CN.md))
 - **Command-Line Tool**: [`cli/README.md`](../cli/README.md) ([简体中文](../cli/README.zh-CN.md))
 - **GDB Server**: [`crates/probex-gdbserver/README.md`](../crates/probex-gdbserver/README.md) ([简体中文](../crates/probex-gdbserver/README.zh-CN.md))
-- **`.hpscript` Scripting Guide**: [`docs/hpscript.md`](hpscript.md) ([简体中文](hpscript.zh-CN.md)) · [HPM Board Scripts](../crates/probex-script/board/scripts/README.md)
+- **`.hpscript` Scripting Guide**: [`docs/hpscript.md`](hpscript.md) ([简体中文](hpscript.zh-CN.md)) · [HPM Board Scripts](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.md)
 - **AI MCP Server**: [`crates/probex-mcp/README.md`](../crates/probex-mcp/README.md) ([简体中文](../crates/probex-mcp/README.zh-CN.md))
 - **HPM XPI NOR Flashloader**: [`flashloader/README.md`](../flashloader/README.md) ([简体中文](../flashloader/README.zh-CN.md))

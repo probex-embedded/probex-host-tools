@@ -3,7 +3,7 @@
 ProbeX Desktop builds the pinned XVC client with the numbered patch series,
 skipping `0003`, which `0004` supersedes. The desktop process owns the selected
 USB debugger. The portable archive records the source, applied patches, and
-FPGA resources in `fpga/BUILD-INFO.json`. See the [Desktop FPGA documentation](../../desktop/README.md#6-fpga-programmer--vivado-xvc).
+FPGA resources in `fpga/BUILD-INFO.json`. See the [Desktop FPGA documentation](../../desktop/README.md#6-standalone-fpga-programmer--vivado-xvc-probex-fpga-programmer).
 
 The patch is based on [openFPGALoader `ea44bb1`](https://github.com/trabucayre/openFPGALoader/commit/ea44bb1beab9057da40815ef34df3e5b05938e76).
 With libusb development headers installed, run from the openFPGALoader

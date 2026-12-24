@@ -8,9 +8,21 @@
 
 ---
 
-## 快速上手：两种使用方式
+## 快速上手
 
-### 1. 交互模式（适合桌面手调）
+### ProbeX Ethernet
+
+网络探针使用完整的 `--probe tcp://主机:端口`。先把示例地址改为探针的 IPv4 地址或可解析的主机名。`probe-info` 读取探针信息，无需连接目标芯片。第二条命令以接在探针上的 HPM5100EVK 为例。
+
+```sh
+probex-cli --probe tcp://192.168.11.30:7799 probe-info
+probex-cli --non-interactive --probe tcp://192.168.11.30:7799 \
+  --device hpm5100evk --transport jtag --clock-hz 1000000 status
+```
+
+`--probe` 选择上位机到探针的连接，`--transport` 选择探针到目标的调试接口。`probes`、`any` 和交互式连接向导只使用 USB 设备列表。地址未知时，可用 [Desktop 扫描局域网](../desktop/README.zh-CN.md#tcp-连接与局域网发现)。多条命令共用会话时，带上相同的连接参数并使用 `run commands.txt` 或 `--non-interactive shell`。
+
+### 1. USB 交互模式
 
 接好探针并连上目标板后，在终端直接运行：
 
@@ -42,7 +54,7 @@ probex-cli --non-interactive --probe PXLITE-FB71D740 --device hpm5100evk \
 
 - `--probe` 建议优先填**完整 USB 序列号**，这样拔插或换 USB 口之后依然能自动重新定位；如果有两台设备恰好序列号相同，工具会列出冲突的 USB 句柄并拒绝连接，此时改用 `BUS:ADDR`（例如 `1:17`）精确指定即可。
 - 用 `--clock-hz auto` 或 `0` 自动选频。WCH 依接口选择推荐档位。
-- 一行里只跑单条命令时，命令执行完就会自动释放 USB 会话；如果想在**同一个会话里连续跑多条命令**（比如设完断点再继续运行、读取快照），把末尾的命令换成 `run commands.txt` 或通过管道传给 `shell`。
+- 一行里只跑单条命令时，命令执行完就会自动释放探针会话；如果想在**同一个会话里连续跑多条命令**（比如设完断点再继续运行、读取快照），把末尾的命令换成 `run commands.txt` 或通过管道传给 `shell`。
 
 ---
 
@@ -52,7 +64,7 @@ probex-cli --non-interactive --probe PXLITE-FB71D740 --device hpm5100evk \
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `--probe <标识>` | `any` | 指定探针：填完整 USB 序列号、`BUS:ADDR` 句柄，或 `any`（仅接一台探针时自动匹配） |
+| `--probe <标识>` | `any` | 以太网用 `tcp://主机:端口`，USB 用完整序列号、`BUS:ADDR` 或 `any`，Unix 流代理用 `unix:///路径` |
 | `--device <名称>` | 无 | 预选目标板卡名或无歧义芯片型号（例如 `hpm5100evk`、`STM32F030C6`）；同时用于匹配 Flash 算法与配置 |
 | `--transport <接口>` | 按目标选择 | 物理调试接口：RISC-V/WCH 支持 `jtag`、`cjtag`、`wch-sdi`、`wch-rvswd`（及完整别名 `jtag4_wire`、`cjtag2_wire_oscan1`、`wch_sdi`、`wch_rvswd`）；Arm Cortex-M 支持 `swd`、`arm-jtag` |
 | `--clock-hz <Hz>` | 按配置 | 十进制 Hz、`auto` 或 `0`。WCH 非零值须精确匹配支持档位。 |
@@ -96,7 +108,7 @@ probex-cli --non-interactive --format jsonl rtt read 0 --bytes 128
 
 ### Daemon 选择
 
-`--daemon auto|required|off|<路径>` 控制 `probexd` 发现策略。`auto` 不会自动拉起 Daemon；`required` 与显式路径失败时返回退出码 `2`，不会静默回退到 In-Process USB。
+`--daemon auto|required|off|<路径>` 控制 `probexd` 发现策略。`auto` 不会自动拉起 Daemon；`required` 与显式路径失败时返回退出码 `2`，不会静默回退到 进程内运行时。
 用 `probex-cli --daemon required sessions --json` 查看控制端和观察端数量。在 `status`、`read` 或 `regs` 上加 `--observe` 可加入已有兼容的 RISC-V 会话，不申请控制权。 [Linux](../docs/Linux-Daemon.zh-CN.md)
 
 ---
@@ -164,7 +176,7 @@ STM32F1 烧录失败时，诊断信息可能包含芯片容量或选项字节状
 
 | 命令 | 说明 |
 |---|---|
-| `probes` | 列出本机当前识别到的 ProbeX 探针（产品名、序列号与 USB 句柄） |
+| `probes` | 列出本机 USB 探针（产品名、序列号与 USB 句柄） |
 | `uf2-update <IMAGE>` | 通过 USB 更新 HPM5E00EVK 探针固件并核对重启后的版本。 |
 | `enter-uf2` | 关闭调试会话后，让支持此功能的 USB 探针重启进入 UF2 模式。将匹配的应用 UF2 复制到升级盘。 |
 | `probe-info` | 以 JSON 输出所选探针的身份信息、支持的调试接口与时钟列表、固件/硬件版本、调试口状态、VTref / IO 电压及 USB 诊断信息；支持在连接目标前或调试过程中查询。探针无法上报的字段会在 `query_errors` 中给出原因 |
@@ -173,7 +185,17 @@ STM32F1 烧录失败时，诊断信息可能包含芯片容量或选项字节状
 | `status` | 查看当前调试会话与目标核运行/停机状态 |
 | `disconnect` | 释放当前持有的目标调试会话，随后可重新 `connect` 切换目标 |
 
-**通过 USB 更新 ProbeX Ethernet 固件**
+用 `probes` 列出的 USB 句柄检查指定探针，无需连接目标芯片。下例使用 `1:17`。
+
+```sh
+probex-cli --probe 1:17 probe-info
+```
+
+#### 在 USB 和 TCP 之间切换
+
+持有 ProbeX Ethernet 的 USB 会话正常关闭时，主机发送 `RESET_SESSION`。使用 `--daemon off` 时，独立的 USB `probe-info` 命令结束后可立即通过 TCP 执行 `probe-info`。调试会话存续期间继续持有 USB。若连接由 probexd 管理，请同步更新守护进程。客户端异常中断时仍可能需要等待 30 秒空闲超时。
+
+#### 通过 USB 更新 ProbeX Ethernet 固件
 
 适用于使用 64 KiB 引导程序的 HPM5E00EVK。将示例序列号替换为 `probes` 列出的 USB 序列号。命令会自动进入 UF2 模式，在同一 USB 端口写入固件，重启后核对构建信息。
 
@@ -183,14 +205,6 @@ probex-cli --daemon off --probe PXETH-9B6FCEF2 uf2-update probex-eth.uf2
 ```
 
 Linux 直接通过 USB MSC WRITE(10) 写入，无需 UDisks2 或挂载，需有 34b7:8003 和 34b7:2001 的 USB 读写权限。Windows 和 macOS 优先直连 USB MSC，系统驱动占用接口时分别使用 SCSI 透传和 MSC 原始扇区写入。无需盘符或挂载目录，可能需要管理员或 sudo 权限。macOS 设备忙时会尝试卸载目标升级盘。
-
-ProbeX Ethernet 在持有 USB 的会话关闭时发送 `RESET_SESSION`。使用 `--daemon off` 时，独立的 USB `probe-info` 命令结束后可立即通过 TCP 执行 `probe-info`。调试会话存续期间继续持有 USB。若连接由 probexd 管理，请同步更新守护进程。客户端异常中断时仍可能需要等待 30 秒空闲超时。
-
-单独用另一终端看探针状态（无需连目标芯片）：
-
-```sh
-probex-cli --probe 1:17 probe-info
-```
 
 ---
 
@@ -300,7 +314,7 @@ probex-cli --non-interactive --probe "$PROBEX_SERIAL" --device hpm5100evk \
 
 ### JTAG 与 cJTAG 调试原语批读 (`primitive-read`)
 
-使用直连 USB。第一条命令读取调试模块及靶核状态。第二条命令要求选定的 RV32 靶核已暂停，命令不会自动暂停或恢复靶核。
+使用 `--daemon off` 直连探针。以下示例通过 USB 序列号选择探针。第一条命令读取调试模块及靶核状态。第二条命令要求选定的 RV32 靶核已暂停，命令不会自动暂停或恢复靶核。
 
 ```sh
 probex-cli --daemon off --probe "$PROBEX_SERIAL" --device hpm5100evk --transport jtag --clock-hz 50000000 --json primitive-read dmstatus hart
@@ -316,7 +330,7 @@ probex-cli --daemon off --probe "$PROBEX_SERIAL" --device hpm5100evk --transport
 
 ### 32 位字周期采集（`periodic-dump`）
 
-使用直连 USB 采集一个四字节对齐的 RISC-V RAM 地址。示例中的地址属于 HPM5100EVK 测试区域，请换成靶板可安全读取的 RAM。持续 500 kHz 需要支持该速率的探针固件和靶板。
+使用 `--daemon off` 直连探针，从四字节对齐的 RISC-V RAM 地址采集一个 32 位字。下例使用 USB。示例中的地址属于 HPM5100EVK 测试区域，请换成靶板可安全读取的 RAM。持续 500 kHz 需要支持该速率的探针固件和靶板。
 
 ```sh
 probex-cli --daemon off --probe "$PROBEX_SERIAL" --transport jtag --clock-hz 50000000 \

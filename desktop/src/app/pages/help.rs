@@ -8,8 +8,10 @@ impl App {
         kit::page_title(ui, l.t("Help", "帮助"), "");
         super::super::command_palette::shortcut_help(ui, l);
         kit::card(ui, l.t("Connect a debugger", "连接调试器"), |ui| {
-            ui.label(l.t("Select a USB debugger in the toolbar. Its reported interfaces and electrical capabilities appear on the Debugger page.",
-                "在工具栏选择 USB 调试器。调试器页面会显示接口和电气能力。"));
+            ui.label(l.t("On the Debugger page, select a USB probe or switch to TCP and enter an IPv4 address or hostname. The default port is 7799.",
+                "在调试器页选择 USB 探针，或切换到 TCP 并输入 IPv4 地址或主机名。默认端口为 7799。"));
+            ui.label(l.t("To find a probe, choose the interface and subnet, click Scan LAN, then Connect. For a custom port, enter host:port. UF2 maintenance requires USB.",
+                "查找探针时，先选择网卡和网段，点击“扫描局域网”，再点击“连接”。自定义端口请直接输入“主机名:端口”。UF2 运维需要 USB 连接。"));
         });
         kit::card(ui, l.t("Program a target", "烧录目标设备"), |ui| {
             ui.label(l.t("Choose a device definition, a Flash bank and an image. Add a target script if the device needs additional initialization.",

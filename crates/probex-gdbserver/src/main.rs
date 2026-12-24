@@ -70,7 +70,7 @@ impl Wire {
 
 #[derive(Parser, Clone)]
 #[command(name = "probex-gdbserver")]
-#[command(about = "GDB Remote Serial Protocol server for RISC-V targets over ProbeX USB")]
+#[command(about = "GDB Remote Serial Protocol server for ProbeX USB and TCP probes")]
 #[command(
     after_help = "Try --list-devices, --device hpm6e00evk, or --script board.hpscript. A terminal can prompt for connection settings."
 )]
@@ -124,7 +124,7 @@ struct Args {
     #[arg(long)]
     non_interactive: bool,
 
-    /// Probe USB serial number, BUS:ADDR handle, or `any` for a single probe.
+    /// Probe selector. Use tcp://HOST:PORT for Ethernet, or a serial number, BUS:ADDR or `any` for USB.
     #[arg(long, default_value = "any")]
     probe: String,
 
@@ -471,7 +471,7 @@ fn run(mut args: Args) -> Result<(), String> {
     if args.list_probes {
         let probes = args.runtime()?.list_probes().map_err(|e| e.to_string())?;
         if probes.is_empty() {
-            println!("No ProbeX probes found. Check the USB cable, device mode and USB driver.");
+            println!("No USB probes found. For Ethernet use --probe tcp://HOST:PORT --probe-info.");
         }
         for probe in probes {
             println!(
@@ -533,7 +533,7 @@ fn run(mut args: Args) -> Result<(), String> {
     let backend = if runtime.is_daemon() {
         "probexd"
     } else {
-        "direct USB"
+        "in-process runtime"
     };
     let server = Server::bind_with_runtime(config, args.runtime_options(), runtime)?;
     println!(

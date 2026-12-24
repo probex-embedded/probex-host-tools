@@ -94,9 +94,7 @@ pub fn run(target: &Target, held: &mut Option<Session>, opts: Options) -> Result
     let clock = session.clock_hz();
     let (client, id) = session.runtime();
     if client.is_daemon() {
-        return Err(Failure::usage(
-            "periodic-dump requires direct USB (--daemon off)",
-        ));
+        return Err(Failure::usage("periodic-dump requires --daemon off"));
     }
     let io_failure = |e: io::Error| failed(format!("{}: {e}", opts.output.display()));
     let file = File::create_new(&opts.output).map_err(io_failure)?;

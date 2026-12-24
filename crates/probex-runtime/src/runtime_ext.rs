@@ -955,7 +955,7 @@ impl RuntimeClient {
         })
     }
 
-    /// Read probe identity, capabilities, and status using one USB claim.
+    /// Read probe identity, capabilities and status in one probe session.
     pub fn probe_status(&self, selector: &str) -> Result<ProbeStatus, ClientError> {
         #[cfg(unix)]
         if let ClientBackend::Daemon(client) = &self.backend {
@@ -971,8 +971,8 @@ impl RuntimeClient {
         ))
     }
 
-    /// Query the probe through the owning debug session without another USB
-    /// claim or HELLO, which would release the configured transport.
+    /// Query the probe through the owning debug session without another
+    /// connection or HELLO, which would release the configured transport.
     pub fn session_probe_status(&self, session: SessionId) -> Result<ProbeStatus, ClientError> {
         #[cfg(unix)]
         if let ClientBackend::Daemon(client) = &self.backend {
@@ -1649,7 +1649,7 @@ impl RuntimeClient {
         session: SessionId,
         ops: Vec<probex_core::PrimitiveRead>,
     ) -> Result<probex_core::PrimitiveBatch, ClientError> {
-        let rt = map_live(self, "primitive-read requires direct USB (--daemon off)")?;
+        let rt = map_live(self, "primitive-read requires --daemon off")?;
         let tx = map_err(rt.command_tx(session))?;
         map_err(call_engine(&tx, |respond_to| {
             EngineCommand::ReadPrimitives { ops, respond_to }
@@ -1663,7 +1663,7 @@ impl RuntimeClient {
         request: RegionDumpRequest,
         output: probex_core::CaptureOutput,
     ) -> Result<probex_core::CaptureReport, ClientError> {
-        let rt = map_live(self, "periodic-dump requires direct USB (--daemon off)")?;
+        let rt = map_live(self, "periodic-dump requires --daemon off")?;
         let tx = map_err(rt.command_tx(session))?;
         map_err(call_engine(&tx, |respond_to| EngineCommand::CaptureWords {
             request,

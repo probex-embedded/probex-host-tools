@@ -4,7 +4,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) · [← 返回上位机工具](../../README.zh-CN.md)
 
-`probex-gdbserver` 是 ProbeX 的 **GDB Remote Serial Protocol（RSP）** 调试服务端，用来把 **RISC-V 与 Arm Cortex-M** 目标板接入 `riscv64-unknown-elf-gdb`、`arm-none-eabi-gdb` 或各类支持标准 GDB 协议的 IDE。它直接对接底层硬件探针，内置多款开发板与 Cortex-M 器件的 Flash 烧录算法及 `.hpscript` 板级初始化脚本，插上 USB 就能直接 `load` 下载并单步调试。
+`probex-gdbserver` 是 ProbeX 的 **GDB Remote Serial Protocol（RSP）** 调试服务端，用来把 **RISC-V 与 Arm Cortex-M** 目标板接入 `riscv64-unknown-elf-gdb`、`arm-none-eabi-gdb` 或各类支持标准 GDB 协议的 IDE。它直接对接底层硬件探针，内置多款开发板与 Cortex-M 器件的 Flash 烧录算法及 `.hpscript` 板级初始化脚本，可通过 USB 或 TCP 探针执行 `load` 下载与单步调试。
 
 RISC-V 和 Cortex-M 服务均启用 `TCP_NODELAY`，避免发送 RSP 确认后等待对端 TCP 确认才发出响应。Desktop 内置服务同样生效。
 
@@ -36,7 +36,19 @@ probex-gdbserver --device hpm6e00evk --probe any --transport jtag --clock-hz 100
 ```
 
 - 也可以直接传一个顶部声明了 `probex-target:` 的 `.hpscript` 初始化脚本（`--script board.hpscript`），服务端会自动按脚本里的目标配置启动。
-- **按需占用探针**：默认监听 `127.0.0.1:3333`。服务端启动时仅完成参数校验与端口绑定，**等到 GDB 客户端真正连入时才会去打开 USB 探针和目标芯片**，调试结束后断开即可释放。
+- **按需连接**　默认监听 `127.0.0.1:3333`。GDB 客户端连入时服务端才打开探针并连接目标，断开后释放会话。
+
+### ProbeX Ethernet
+
+将 `--probe` 设为探针的 TCP 地址，`--device` 和 `--transport` 按实际目标板与接线填写。先单独执行 `--probe-info` 核对探针，再启动调试服务。
+
+```sh
+probex-gdbserver --probe tcp://192.168.11.30:7799 --probe-info
+probex-gdbserver --probe tcp://192.168.11.30:7799 \
+  --device hpm5100evk --transport jtag --clock-hz 1000000
+```
+
+在 GDB 中执行 `target remote 127.0.0.1:3333`。`--bind` 和 `--port` 控制 GDB 客户端连接的监听地址。`7799` 是探针端口。`--list-probes` 和 `any` 只查找本机 USB 探针。
 
 ### PSoC 6 Cortex-M4
 
@@ -66,7 +78,7 @@ Cortex-M 服务在继续运行后立即检查一次停核状态，若仍在运�
 | `--non-interactive` | 关闭 | 缺少目标配置时直接报错，避免 IDE 启动时弹出选择器 |
 | `--list-devices` | — | 列出所有支持的板卡及其默认调试接口后退出 |
 | `--daemon` | `auto` | `auto`, `required`, `off`, [Linux 套接字](../../docs/Linux-Daemon.zh-CN.md) |
-| `--probe <标识>` | `any` | 探针 USB 序列号、`BUS:ADDR` 句柄，或 `any`（仅接一台探针时自动匹配） |
+| `--probe <标识>` | `any` | 以太网使用 `tcp://主机:端口`，USB 使用完整序列号、`BUS:ADDR` 句柄或 `any`（单台 USB 探针） |
 | `--transport <接口>` | 按板卡默认 | 调试接口：RISC-V/WCH 支持 `jtag`、`cjtag`、`wch-sdi`、`wch-rvswd`（及完整别名 `jtag4_wire`、`cjtag2_wire_oscan1`、`wch_sdi`、`wch_rvswd`）；Arm Cortex-M 支持 `swd`、`arm-jtag` |
 | `--clock-hz <Hz>` | 按配置 | 十进制 Hz、`auto` 或 `0`。WCH 非零值须精确匹配支持档位。 |
 | `--port <端口>` | `3333` | GDB 连接端口（常见 IDE 与 OpenOCD 默认端口） |
@@ -108,7 +120,7 @@ riscv64-unknown-elf-gdb build/demo.elf
 
 ## RISC-V 停机回包
 
-直连 USB、只有一个事件订阅者且没有 `AfterHalt` 钩子时，GDBServer 会请求 RV32 停机寄存器。对支持该能力的 JTAG 和 cJTAG 探针，运行时按 hart 判断。`WAIT_STOP_SNAPSHOT` 观察当前选中的 RV32 hart。切核先用 `SELECT_HART`，回包已包含运行状态。all-stop 模式仍会上报命中的 hart 并停住其他 hart。在支持快照的会话中，常规继续运行成功后立即检查一次停机状态。后续轮询间隔为 2 ms，实际延迟还包括调度和线传输时间。
+GDB Server 直连探针时，如果它是唯一的事件订阅者且没有 `AfterHalt` 钩子，停机回包中可附带 RV32 寄存器。对支持该能力的 JTAG 和 cJTAG 探针，运行时按 hart 判断。`WAIT_STOP_SNAPSHOT` 观察当前选中的 RV32 hart。切核先用 `SELECT_HART`，回包已包含运行状态。all-stop 模式仍会上报命中的 hart 并停住其他 hart。在支持快照的会话中，常规继续运行成功后立即检查一次停机状态。后续轮询间隔为 2 ms，实际延迟还包括调度和线传输时间。
 
 快照 PC 与停机事件一致时，RSP 的 `T` 回包按目标描述中的编号附带可用的 `sp`、`ra`、`s0`、`a0` 和 `a1`。显式 `p` 和 `g` 请求仍实时读寄存器。通过守护进程转发的事件和启用了 `AfterHalt` 钩子的会话保留普通停机回包。
 
@@ -171,7 +183,7 @@ arm-none-eabi-gdb build/app.elf
 
 - 如需替换成自己的初始化步骤，传 `--script my_board.hpscript`；
 - 如果不想在连接或复位时跑任何默认序列，加 `--no-script` 即可完全跳过；
-- 脚本语法、生命周期回调以及在文件头用 `probex-target:` 声明设备的方式，详见 [板级初始化脚本使用指南](../probex-script/board/scripts/README.zh-CN.md)（[English](../probex-script/board/scripts/README.md)）。
+- 脚本语法、生命周期回调以及在文件头用 `probex-target:` 声明设备的方式，详见 [板级初始化脚本使用指南](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.zh-CN.md)（[English](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.md)）。
 
 ---
 

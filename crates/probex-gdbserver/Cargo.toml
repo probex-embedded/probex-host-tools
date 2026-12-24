@@ -1,7 +1,7 @@
 [package]
 name = "probex-gdbserver"
 version = "0.2.1"
-description = "GDB Remote Serial Protocol server for ProbeX direct-USB targets"
+description = "GDB Remote Serial Protocol server for ProbeX USB and TCP probes"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

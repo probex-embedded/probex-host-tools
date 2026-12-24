@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Session error types for the in-process direct-USB runtime.
+//! Session error types for the in-process USB and TCP runtime.
 
 use probex_proto::{DaemonError, SessionId};
 use thiserror::Error;

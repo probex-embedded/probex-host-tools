@@ -8,9 +8,21 @@ You can launch it interactively from a terminal to pick a board and step through
 
 ---
 
-## Quick Start: Interactive vs. Automation
+## Quick Start
 
-### 1. Interactive Mode (Desktop / Bench Work)
+### ProbeX Ethernet
+
+Use the full `--probe tcp://HOST:PORT` selector. Replace the example IP with the probe’s IPv4 address or resolvable hostname. `probe-info` works without attaching to a target. The second example assumes an HPM5100EVK wired to the probe.
+
+```sh
+probex-cli --probe tcp://192.168.11.30:7799 probe-info
+probex-cli --non-interactive --probe tcp://192.168.11.30:7799 \
+  --device hpm5100evk --transport jtag --clock-hz 1000000 status
+```
+
+`--probe` selects the host-to-probe connection. `--transport` selects the debug link to the target. `probes`, `any` and the interactive connection wizard use only the USB inventory. [Scan the LAN in Desktop](../desktop/README.md#tcp-connection-and-lan-discovery) to find an unknown address. For a persistent session, use the same connection options with `run commands.txt` or `--non-interactive shell`.
+
+### 1. USB interactive mode
 
 Connect your probe to the target board and run:
 
@@ -42,7 +54,7 @@ probex-cli --non-interactive --probe PXLITE-FB71D740 --device hpm5100evk \
 
 - **Probe matching**: Passing a full USB serial number to `--probe` survives USB replugs and port changes. If two attached probes share the exact same serial number, `probex-cli` prints their handles and refuses the ambiguous match—select one explicitly via `BUS:ADDR` (e.g. `1:17`).
 - Pass `--clock-hz auto` or `0` for automatic selection. WCH uses the interface recommendation.
-- **One-shot vs. held session**: A single subcommand opens the session and releases USB on exit. To run multiple commands in the same debug session (keeping breakpoints or stop snapshots intact), pass `run commands.txt` or pipe lines into `shell`.
+- **One-shot vs. held session**: A single subcommand opens the session and releases it on exit. To run multiple commands in the same debug session (keeping breakpoints or stop snapshots intact), pass `run commands.txt` or pipe lines into `shell`.
 
 ---
 
@@ -52,7 +64,7 @@ Global options can appear either before or after the subcommand:
 
 | Option | Default | Description |
 |---|---|---|
-| `--probe <HANDLE>` | `any` | Probe selector: full USB serial number, `BUS:ADDR` handle, or `any` (auto-picks when one probe is connected) |
+| `--probe <SELECTOR>` | `any` | `tcp://HOST:PORT` for Ethernet, a serial number, `BUS:ADDR` or `any` for USB, or `unix:///path` for a Unix stream proxy |
 | `--device <NAME>` | None | Board name or unambiguous catalog part number (e.g. `hpm5100evk`, `STM32F030C6`); also supplies Flash configuration |
 | `--transport <WIRE>` | Target/prompt | Physical debug wire: `jtag`, `cjtag`, `wch-sdi`, `wch-rvswd` for RISC-V/WCH (plus `jtag4_wire`, `cjtag2_wire_oscan1`, `wch_sdi`, `wch_rvswd`), and `swd` or `arm-jtag` for Arm Cortex-M |
 | `--clock-hz <HZ>` | From configuration | Decimal Hz, `auto` or `0`. Nonzero WCH values must match an advertised rate. |
@@ -96,7 +108,7 @@ Failures preserve the documented exit code and use:
 
 ### Daemon Selection
 
-`--daemon auto|required|off|<path>` controls `probexd` discovery. `auto` never starts a daemon; `required` and explicit paths fail with exit code `2` instead of falling back to in-process USB.
+`--daemon auto|required|off|<path>` controls `probexd` discovery. `auto` never starts a daemon; `required` and explicit paths fail with exit code `2` instead of falling back to the in-process runtime.
 Run `probex-cli --daemon required sessions --json` to inspect control and observation leases. Add `--observe` to `status`, `read` or `regs` to join an existing compatible RISC-V session without requesting control. [Linux](../docs/Linux-Daemon.md)
 
 ---
@@ -164,7 +176,7 @@ On STM32F1, a failed operation may report the device capacity or option byte sta
 
 | Command | Behavior |
 |---|---|
-| `probes` | List connected ProbeX adapters with product name, serial number, and USB `BUS:ADDR` handle |
+| `probes` | List attached USB probes with product name, serial number, and USB `BUS:ADDR` handle |
 | `uf2-update <IMAGE>` | Update an HPM5E00EVK probe over USB and verify the running firmware. |
 | `enter-uf2` | Restart a supported USB probe in UF2 mode after closing debug sessions. Copy the matching application UF2 to its mounted drive. |
 | `probe-info` | Print JSON describing probe identity, advertised debug interfaces and supported clocks, firmware/hardware version, debug port state, VTref/IO voltage, and USB diagnostics. Works both standalone and mid-session; fields the probe cannot report appear under `query_errors` |
@@ -173,7 +185,17 @@ On STM32F1, a failed operation may report the device capacity or option byte sta
 | `status` | Show current session and target halt/run status |
 | `disconnect` | Release the currently held debug session so you can `connect` to another target |
 
-**Update ProbeX Ethernet firmware over USB**
+To inspect a USB probe without attaching to the target, replace `1:17` with its handle from `probes`.
+
+```sh
+probex-cli --probe 1:17 probe-info
+```
+
+#### Switching between USB and TCP
+
+The host releases ProbeX Ethernet USB ownership with `RESET_SESSION` when the owning session closes. With `--daemon off`, a standalone USB `probe-info` can be followed immediately by TCP `probe-info`. Active debug sessions keep ownership. Update probexd as well if it owns the connection. An interrupted client may leave the 30-second idle timeout in effect.
+
+#### Update ProbeX Ethernet firmware over USB
 
 Use an HPM5E00EVK image built for the 64 KiB bootloader. Replace the example serial with the USB serial from `probes`. The command enters UF2 mode, writes on the same USB port and checks the running build after restart.
 
@@ -183,14 +205,6 @@ probex-cli --daemon off --probe PXETH-9B6FCEF2 uf2-update probex-eth.uf2
 ```
 
 Linux uses USB MSC WRITE(10) directly and needs USB access to 34b7:8003 and 34b7:2001. No mount or UDisks2 is required. Windows and macOS first try direct USB MSC. When the system owns the interface, Windows uses SCSI pass-through and macOS writes raw sectors via the MSC driver. No drive letter or mount point is needed. Administrator or sudo access may be required. macOS may unmount the selected loader if busy.
-
-ProbeX Ethernet releases USB ownership with `RESET_SESSION` when the owning session closes. With `--daemon off`, a standalone USB `probe-info` can be followed immediately by TCP `probe-info`. Active debug sessions keep ownership. Update probexd as well if it owns the connection. An interrupted client may leave the 30-second idle timeout in effect.
-
-Inspect a probe from another terminal without attaching to a target chip:
-
-```sh
-probex-cli --probe 1:17 probe-info
-```
 
 ---
 
@@ -300,7 +314,7 @@ probex-cli --non-interactive --probe "$PROBEX_SERIAL" --device hpm5100evk \
 
 ### Batching JTAG and cJTAG primitive reads (`primitive-read`)
 
-Use direct USB. The first command reads debug module and hart status. The second requires an already halted RV32 hart. Neither command halts or resumes the hart automatically.
+Use a direct connection (`--daemon off`). These examples use a USB serial number. The first command reads debug module and hart status. The second requires an already halted RV32 hart. Neither command halts or resumes the hart automatically.
 
 ```sh
 probex-cli --daemon off --probe "$PROBEX_SERIAL" --device hpm5100evk --transport jtag --clock-hz 50000000 --json primitive-read dmstatus hart
@@ -316,7 +330,7 @@ The supported reads are `dmcontrol`, `dmstatus`, `hart`, `dpc`, `dcsr` and `gpr1
 
 ### Periodic word capture (`periodic-dump`)
 
-Capture one aligned 32-bit RISC-V RAM word over direct USB. Replace the HPM5100EVK test address with safe readable RAM on your target. Sustained 500 kHz requires a compatible probe image and target.
+Use a direct connection (`--daemon off`) to capture one aligned 32-bit RISC-V RAM word. This example uses USB. Replace the HPM5100EVK test address with safe readable RAM on your target. Sustained 500 kHz requires a compatible probe image and target.
 
 ```sh
 probex-cli --daemon off --probe "$PROBEX_SERIAL" --transport jtag --clock-hz 50000000 \

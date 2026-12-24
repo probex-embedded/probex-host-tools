@@ -4,18 +4,18 @@
 
 [![Host tools](https://github.com/probex-embedded/probex-host-tools/actions/workflows/host-tools.yml/badge.svg)](https://github.com/probex-embedded/probex-host-tools/actions/workflows/host-tools.yml)
 
-**All-in-one direct-USB host suite for ProbeX USB V2.0 debug probes.**  
-One portable bundle covers flashing, debugging, logging, and live telemetry across **Arm Cortex-M, RISC-V, WCH, standalone SPI NOR Flash, and multi-vendor FPGAs**—shipping a native Desktop GUI, CLI, GDB Server, AI MCP server, and the shared local daemon `probexd`.
+**Connect to ProbeX debug probes over USB or Ethernet (TCP).**
+Desktop, CLI, GDB Server and MCP share a runtime for flashing, debugging, logging and live sampling on Arm Cortex-M, RISC-V and WCH targets. The portable bundle also includes standalone SPI NOR and FPGA programmers.
 
-![ProbeX Desktop Preview](desktop/docs/screenshots/debugger.png)
+![ProbeX Desktop showing a TCP connection, LAN probes and debug capabilities with simulated data](desktop/docs/screenshots/ethernet.png)
 
-> **New here?** Start with the [ProbeX Host Tools User Guide](docs/USER-GUIDE.md) ([简体中文](docs/USER-GUIDE.zh-CN.md)) — choose the right tool in 30 seconds, configure USB permissions, and run your first flash/debug workflow.
+> [First connection](docs/USER-GUIDE.md#3-first-5-minutes-check-probe--wiring) · [LAN discovery and manual connection](desktop/README.md#tcp-connection-and-lan-discovery) · [CLI examples](cli/README.md#probex-ethernet)
 
 ---
 
 ## Why ProbeX Host Tools?
 
-Instead of stitching together separate vendor drivers, flash utilities, serial/RTT monitors, and debug servers, ProbeX Host Tools unifies the full bench workflow on a single direct-USB V2.0 runtime:
+Use the same tools with a local USB probe or a ProbeX Ethernet endpoint. The connected firmware determines available interfaces, clocks and sampling capabilities.
 
 - **One Suite Across Your Whole Hardware Bench**  
   Switch targets without switching toolchains: a single portable package natively supports **Arm Cortex-M** (SWD / JTAG), **RISC-V** (JTAG / cJTAG OScan1), **WCH** (SDI / RVSWD), **standalone SPI NOR Flash without an MCU** (JEDEC / SFDP identification & programming), **multi-vendor FPGAs** (SRAM/Flash programming + Vivado XVC), **SEGGER RTT / UART consoles**, and **probe GPIO control**.
@@ -41,16 +41,33 @@ Download a prebuilt archive from [GitHub Releases](https://github.com/probex-emb
 
 Keep the extracted directory intact. Each bundle includes `probex-desktop`, the standalone SPI and FPGA programmers, `probex-cli`, `probex-gdbserver`, `probex-mcp`, and the FPGA backend (Linux and macOS also include `probexd`). These builds have no distribution signature or notarization.
 
-> On Linux, add a udev rule once so regular users can access ProbeX USB probes without `sudo`. See [User Guide · USB Permissions](docs/USER-GUIDE.md#23-usb-permissions).
+> On Linux, configure [USB permissions](docs/USER-GUIDE.md#23-usb-permissions) for local USB access. TCP connections need no udev rule.
 
 ### Option 2: Quick Source Check (No Probe Required)
 
-Run these commands from the repository root to build and inspect the CLI without hardware:
+From the repository root, initialize the pinned `probex-backend` submodule before building either workspace.
 
 ```sh
+git submodule update --init --recursive
 cargo build --locked -p probex-cli
 ./target/debug/probex-cli --help
 ```
+
+### Connect a probe
+
+Open **Debugger** in `probex-desktop`. USB mode lists local probes. For ProbeX Ethernet, switch to **TCP** and enter an IPv4 address or resolvable hostname, or choose **Interface / subnet** and click **Scan LAN**. The default port is `7799`.
+
+To check firmware and capabilities, run the command for your connection. Replace the example IP with the probe’s address. These examples assume `probex-cli` is on your `PATH`. For the source build above, use `./target/debug/probex-cli`.
+
+```sh
+# One attached USB probe
+probex-cli --probe any probe-info
+
+# ProbeX Ethernet
+probex-cli --probe tcp://192.168.11.30:7799 probe-info
+```
+
+`probex-cli probes` and `any` only use the USB inventory. With TCP, still choose JTAG or SWD according to the target wiring. [UF2 updates of the probe itself](cli/README.md#update-probex-ethernet-firmware-over-usb) require USB.
 
 ---
 
@@ -66,13 +83,13 @@ cargo build --locked -p probex-cli
 | **`probex-mcp`** | AI MCP server | Connecting Claude Code, Cursor, Antigravity, or Codex to debug hardware, inspect peripherals, flash firmware, and stream live telemetry | [English](crates/probex-mcp/README.md) · [简体中文](crates/probex-mcp/README.zh-CN.md) |
 | **`probexd`** | Shared local daemon (`probex-runtime`) | Coordinating multi-tool probe access through leases with Desktop as the foreground human approver | [Linux Daemon Guide](docs/Linux-Daemon.md) · [User Guide](docs/USER-GUIDE.md#workflow-e-connect-ai-coding-agents-with-human-oversight-probex-mcp--desktop--probexd) |
 
-> **Direct USB vs. Shared Daemon (`probexd`)**: Direct USB grants exclusive probe access to one process at a time. On Linux and macOS, `probexd` lets Desktop, CLI, GDB Server, and MCP share one probe via leases. See the [Linux daemon guide](docs/Linux-Daemon.md).
+> **Sharing a probe.** USB or TCP selects the connection to the probe. On Linux and macOS, [`probexd`](docs/Linux-Daemon.md) coordinates clients through a local socket. Use the same TCP address and port across clients sharing a network probe.
 
 ---
 
 ## Supported Hardware & Ecosystem
 
-- **Probe Family**: **ProbeX Lite** USB product family, including **HSLink Pro v1.2.1** (`profile_id = 3`) and **akaLink Lite** (`profile_id = 6`). Available operations are negotiated automatically from the connected firmware's tunnel list and per-instance capabilities.
+- **Probes** include ProbeX Ethernet (HPM5E00EVK, `profile_id = 7`), ProbeX PLUS, onboard ProbeX OB, and the ProbeX Lite USB family (HSLink Pro v1.2.1, `3` and akaLink Lite, `6`).
 - **Target Coverage**:
   - **MCUs / SoCs**: HPMicro, STM32, NXP (i.MX RT / MCX / LPC / Kinetis), Renesas RA, GD32 / GD32VF, WCH CH32 (`wch-sdi` / `wch-rvswd`; see [WCH core families](docs/WCH-cores.md)), Nordic nRF, Infineon PSoC 6, ArteryTek, NSING, XHSC, and more—plus external CMSIS-Pack / `.flm` / J-Link XML import.
   - **External Memory & FPGAs**: Generic SPI NOR Flash (JEDEC / SFDP) and AMD/Xilinx, Gowin, Lattice, Efinix, Anlogic, Intel/Altera, GateMate, and ForgeFPGA boards.
@@ -94,6 +111,7 @@ cargo build --locked -p probex-cli
 
 ```bash
 # Run inside ./
+git submodule update --init --recursive
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
@@ -118,27 +136,28 @@ cargo build --release --locked --bins
 
 ---
 
-## Rust Workspace Packages
+## Rust Workspaces and Backend Packages
 
-Configured in [`Cargo.toml`](Cargo.toml) (`edition = "2021"`, `rust-version = "1.87"`, `BSD-3-Clause`); the Desktop GUI lives in its standalone [`desktop/Cargo.toml`](desktop/Cargo.toml):
+The [root Cargo workspace](Cargo.toml) and [Desktop workspace](desktop/Cargo.toml) both depend on the [probex-backend](https://github.com/probex-embedded/probex-backend) submodule. The table includes host and backend components.
 
 | Crate | Type | Description | Docs |
 |---|---|---|---|
 | `probex-cli` | Binary | Probe diagnostics, interactive/scripted debugging, memory access, flashing, RTT, and GPIO | [English](cli/README.md) · [简体中文](cli/README.zh-CN.md) |
-| `probex-gdbserver` | Binary + Lib | Direct-USB GDB RSP server with built-in flash engines and `.hpscript` board init scripts | [English](crates/probex-gdbserver/README.md) · [简体中文](crates/probex-gdbserver/README.zh-CN.md) |
+| `probex-gdbserver` | Binary + Lib | GDB RSP server for USB and TCP probes with built-in flash engines and `.hpscript` board init scripts | [English](crates/probex-gdbserver/README.md) · [简体中文](crates/probex-gdbserver/README.zh-CN.md) |
 | `probex-mcp` | Binary + Lib | AI Model Context Protocol server (stdio / Streamable HTTP) with 29 safety-annotated tools | [English](crates/probex-mcp/README.md) · [简体中文](crates/probex-mcp/README.zh-CN.md) |
 | `probex-runtime` | Lib + `probexd` | Shared session engine, client runtime, and multi-tool local daemon `probexd` | — |
-| `probex-core` | Library | Native `nusb` USB V2.0 driver, protocol codecs, and ARM/RISC-V/WCH/Raw/cJTAG/RTT engines | [INTERFACE.md](crates/probex-core/INTERFACE.md) |
+| `probex-transport-native` | Library | Native `nusb` USB transport, TCP and Unix stream proxies | [Backend integration](https://github.com/probex-embedded/probex-backend/blob/main/docs/INTEGRATION.md) |
+| `probex-core` | Library | ProbeX V2.0 protocol codecs and Arm/RISC-V/WCH/Raw/cJTAG/RTT engines | [INTERFACE.md](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-core/INTERFACE.md) |
 | `probex-proto` | Library | Shared host-side protocol, session, target state, electrical, and structured error types | — |
 | `probex-cortex` | Library | Portable Cortex-M image, CMSIS DFP/FLM, and flash programming engine | — |
 | `probex-devices` | Library | Standalone SPI NOR and FPGA programming engines and offline catalogs | — |
 | `probex-symbols` | Library | ELF/DWARF symbol, SEGGER RTT discovery, and CMSIS-SVD peripheral services | — |
-| `probex-script` | Library | Device-independent `.hpscript` target script parser and virtual machine | [English](docs/hpscript.md) · [简体中文](docs/hpscript.zh-CN.md) ([HPM Scripts](crates/probex-script/board/scripts/README.md)) |
+| `probex-script` | Library | Device-independent `.hpscript` target script parser and virtual machine | [English](docs/hpscript.md) · [简体中文](docs/hpscript.zh-CN.md) ([HPM Scripts](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.md)) |
 | `probex-device-picker` | Library | Shared searchable target selection window for CLI and GDB Server | — |
-| `probex-targets` | Library | Shared RISC-V board profiles and connection information | [Catalog](crates/probex-targets/boards.json) |
+| `probex-targets` | Library | Shared RISC-V board profiles and connection information | [Catalog](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-targets/boards.json) |
 | `rsp` | Library | GDB Remote Serial Protocol server/client codec | — |
 | `hpm-rtt` | Library | Software SEGGER RTT transport helper for HPMicro targets | — |
-| `rv32-breakpoint-step` | Library | RV32 breakpoint instruction & single-step planner | [README (中文)](crates/rv32-breakpoint-step/README.md) |
+| `rv32-breakpoint-step` | Library | RV32 breakpoint instruction & single-step planner | [README (中文)](https://github.com/probex-embedded/probex-backend/blob/main/crates/rv32-breakpoint-step/README.md) |
 
 ---
 

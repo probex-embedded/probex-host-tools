@@ -12,14 +12,14 @@ use std::path::PathBuf;
 #[command(
     name = "probex-mcp",
     version = probex_proto::host_version(env!("CARGO_PKG_VERSION")),
-    about = "Model Context Protocol (MCP) stdio server for ProbeX direct-USB debugging, RTT, periodic region sampling, ARM/RISC-V, and raw JTAG/cJTAG"
+    about = "Model Context Protocol (MCP) server for ProbeX USB and TCP debugging, RTT, periodic region sampling, ARM/RISC-V, and raw JTAG/cJTAG"
 )]
 struct Cli {
-    /// Print a ready-to-merge stdio mcpServers JSON entry, then exit without opening USB.
+    /// Print a ready-to-merge stdio mcpServers JSON entry, then exit without opening a probe.
     #[arg(long, conflicts_with_all = ["auth_token", "bind", "port"])]
     print_config: bool,
 
-    /// Default probe USB serial number, BUS:ADDR handle, or `any` for a single probe.
+    /// Default probe selector. Use tcp://HOST:PORT for Ethernet, or a serial number, BUS:ADDR or `any` for USB.
     #[arg(long, default_value = "any")]
     probe: String,
 

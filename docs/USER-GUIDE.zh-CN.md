@@ -2,7 +2,7 @@
 
 [English](USER-GUIDE.md) | [简体中文](USER-GUIDE.zh-CN.md) · [← 返回上位机工具首页](../README.zh-CN.md)
 
-这是一份面向日常开发者的 **ProbeX 上位机全家桶使用指南**。无论你是第一次插上 ProbeX 调试器，还是想用它烧录芯片、接 GDB/VS Code 断点调试、看 SEGGER RTT 日志、写自动化测试脚本，或者让 AI 编程助手安全地操作真机，都可以从这里按场景直接上手。
+先用 USB 或 TCP 连接探针，确认固件、调试接口和目标供电，再按任务选择烧录、调试、日志、自动化或 AI 协作流程。已下载便携包的用户可直接从[首次连接](#3-5-分钟首次上手自检与认探针)开始。
 
 ---
 
@@ -11,6 +11,7 @@
 1. [30 秒选对工具](#1-30-秒选对工具)
 2. [环境准备与编译安装](#2-环境准备与编译安装)
 3. [5 分钟首次上手（自检与认探针）](#3-5-分钟首次上手自检与认探针)
+   - [通过以太网连接 ProbeX](#probex-ethernet)
 4. [常见场景实战](#4-常见场景实战)
    - [场景 A：烧录固件（MCU / 开发板 / SPI NOR / FPGA）](#场景-a烧录固件mcu--开发板--spi-nor--fpga)
    - [场景 B：连接 GDB / VS Code / CLion 断点调试](#场景-b连接-gdb--vs-code--clion-断点调试)
@@ -25,19 +26,20 @@
 
 ## 1. 30 秒选对工具
 
-`./` 提供了 5 个核心可执行程序，以及面向第三方开源调试器的补丁。日常使用只需按你的目标挑选即可：
+按任务选择工具。桌面主程序和两个独立烧录器都位于发布包中。
 
 | 我想做什么 | 推荐工具 | 一句话说明 |
 |---|---|---|
-| 查看引脚图、烧录 MCU/SPI NOR/FPGA、运行 GDB、查看 RTT/UART 日志、采样变量、检视内存或审批 AI 请求 | **`probex-desktop`** | 跨平台桌面客户端，支持项目文件和固件监视 |
+| 查看引脚图、烧录 MCU、运行 GDB、查看 RTT/UART、采样变量、检视内存或审批 AI 请求 | **`probex-desktop`** | 可选择 USB 或 TCP 探针，UART 使用本机串口 |
+| 烧录外部 SPI NOR 或 FPGA、启动 Vivado XVC | **`probex-spi-programmer`** / **`probex-fpga-programmer`** | 独立应用，各自选择本机 USB 探针 |
 | 终端里快速读写内存/寄存器、烧录、测 RAM 速度、操作 GPIO 或写 CI/HIL 脚本 | **`probex-cli`** | 支持交互式 Shell，也支持 `--non-interactive` + JSON/JSONL 自动化 |
-| 用 GDB 命令行、VS Code、CLion 等 IDE 单步断点调试并 `load` 烧录 | **`probex-gdbserver`** | 直连 USB 的标准 GDB RSP 服务，支持 RISC-V 与 Arm Cortex-M |
+| 用 GDB 命令行、VS Code、CLion 等 IDE 单步断点调试并 `load` 烧录 | **`probex-gdbserver`** | 支持 USB 与 TCP 探针的标准 GDB RSP 服务，支持 RISC-V 与 Arm Cortex-M |
 | 让 Claude Code、Cursor、Antigravity、Codex 等 AI 助手调试真机、看外设与画实时波形 | **`probex-mcp`** | MCP（stdio / Streamable HTTP）服务端，提供 29 个带安全标注的调试工具 |
 | 让多个工具（如 Desktop + MCP + CLI）安全共享探针并由人类前台审批高危操作 | **`probexd`** | Unix 上的共享后台服务，可由 Desktop 启动并托管 |
 | 继续使用既有 OpenOCD / `probe-rs` / `openFPGALoader` 工作流 | **`patches/`** | 针对上游开源工具的 ProbeX USB V2.0 驱动补丁 |
 
-> **关于探针独占与共享的小知识**
-> - 使用 **USB 直连** 时，同一时刻只能有一个进程占用探针接口。其他工具尝试打开已占用的接口时会提示繁忙。
+> **探针连接与共享**
+> - USB 或 TCP 决定如何访问探针。直接连接时，请先结束占用同一探针的其他会话。
 > - 使用 **Unix 共享模式** 时，Desktop 会先检查已有的 `probexd` 端点，未发现可用端点时尝试启动受管服务。连接外部服务后，须先完成 Human 核验才能审批。CLI 和 MCP 使用 `--daemon auto` 时可通过该服务共享探针、同步实时视图并提交审批。Windows 或 Daemon 不可用时，Desktop 使用进程内运行时。
 
 ---
@@ -46,12 +48,12 @@
 
 ### 2.1 Rust 工具链注意（两个独立工作区）
 
-仓库内有两个独立的 Cargo 工作区，各自通过 `rust-toolchain.toml` 锁定了不同的 Rust 版本：
+从源码构建前，在仓库根目录执行 `git submodule update --init --recursive`，获取 `third_party/probex-backend`。根目录和 `desktop/` 工作区各自通过 `rust-toolchain.toml` 锁定 Rust 版本。
 
 | 工作区目录 | 锁定 Rust 版本 | 包含的工具 |
 |---|---|---|
 | `./` | `1.87.0` | `probex-cli`、`probex-gdbserver`、`probex-mcp`、`probexd` 及底层库 |
-| `desktop/` | `1.98.1` | `probex-desktop` 桌面客户端 |
+| `desktop/` | `1.98.1` | `probex-desktop`、`probex-spi-programmer`、`probex-fpga-programmer` |
 
 > **务必进入对应目录再运行 `cargo`**。
 
@@ -77,17 +79,19 @@ cargo build --release -p probex-runtime --bin probexd --features cortex-flash
 ```bash
 # 2. 进入独立工作区编译 Desktop。
 cd desktop
-cargo build --release --locked
+cargo build --release --locked --bins
 
 # 如需在 Desktop 内置开启可选的本机 Streamable HTTP MCP：
 cargo build --release --locked --features embedded-mcp-http
 ```
 
-编译产物位于 `desktop/target/release/probex-desktop`。
+三个桌面应用的编译产物位于 `desktop/target/release/`。
 
 > 在 Unix 上，可将 `probexd` 放在 `probex-desktop` 同一目录下，或用 `PROBEX_PROBEXD` 指定可执行文件路径，由 Desktop 启动并托管。
 
 ### 2.3 系统 USB 权限配置
+
+只通过 TCP 连接时可以跳过本节。使用 USB 探针或通过 USB 更新探针固件时再配置相应的设备权限。
 
 - **Windows**：ProbeX 使用标准 WinUSB 接口，通常插上即可识别。
 - **macOS**：开箱即用，无需额外驱动。
@@ -110,21 +114,43 @@ sudo udevadm trigger
 
 ## 3. 5 分钟首次上手（自检与认探针）
 
-插上 ProbeX USB 线后，先确认电脑已识别到探针、固件正常、目标板电压（VTref）无误。
+### ProbeX Ethernet
 
-### 方式一：用 `probex-desktop`（最直观）
+把网络探针接入电脑可访问的网络。下文用 `192.168.11.30` 举例，请替换为实际地址。使用有权访问的局域网，并在操作目标板前核对探针地址。
 
-1. 启动 `probex-desktop`，默认进入 **调试器（Debugger）** 页面。
-2. 在设备列表中选中你的探针（如果未立刻出现，点击 **刷新 USB**）。
-3. 重点检查三项信息：
-   - **连接与固件**：确认产品名、序列号、固件版本与支持的接口/最高时钟。
-   - **引脚分布（Pinout）**：点击 **引脚分布…**，选择你准备使用的接口（如 `SWD`、`JTAG`、`cJTAG`、`WCH SDI`、`UART`、`SPI`），对照高亮引脚核对杜邦线。
+1. 打开 Desktop 的 **调试器** 页，切换到 **TCP**。已知地址时输入 IPv4 地址或可解析的主机名，点击 **连接**。默认端口为 `7799`，其他端口请填写 `主机名:端口`。
+2. 地址未知时，在 **网卡 / 网段** 中选中探针所在的 IPv4 网段，点击 **扫描局域网**。核对结果中的地址后，点击对应行的 **连接**。扫描只检查所选网段的 TCP `7799`。
+3. 在 **连接与固件** 中确认网络地址和固件信息。再按目标板的接线选择 JTAG、cJTAG 或 SWD。详见 [Desktop 连接示例](../desktop/README.zh-CN.md#tcp-连接与局域网发现)。
+
+![Desktop 在所选网段发现两台网络探针（模拟数据）](../desktop/docs/screenshots/discovery.zh-CN.png)
+
+命令行使用带协议和端口的完整地址。以下命令读取探针信息，无需连接目标芯片。
+
+```sh
+probex-cli --probe tcp://192.168.11.30:7799 probe-info
+```
+
+| 连接方向 | 默认端口或示例 | 设置位置 |
+|---|---|---|
+| 上位机或 `probexd` → 以太网探针 | `192.168.11.30:7799` | Desktop 的 TCP 地址或 `--probe tcp://192.168.11.30:7799` |
+| GDB / IDE → GDB Server | `127.0.0.1:3333` | GDB 的 `target remote`，服务端的 `--bind` 与 `--port` |
+| AI 客户端 → 可选的 MCP HTTP 服务 | `http://127.0.0.1:8765/mcp` | MCP 客户端配置，使用 stdio 时无需此端口 |
+
+`probex-cli probes`、`probex-gdbserver --list-probes`、MCP 的 `list` 和 `--probe any` 只使用 USB 列表。TCP 可用于目标调试与烧录。探针自身的 [UF2 固件更新](../cli/README.zh-CN.md#通过-usb-更新-probex-ethernet-固件) 需要 USB。
+
+### USB 探针与接线检查
+
+1. 将探针通过 USB 连接到电脑，打开 `probex-desktop` 的 **调试器** 页。
+2. 在 **USB** 模式下选择探针。设备未出现时，点击 **刷新探针** 或顶栏刷新按钮。
+3. 核对探针与目标板信息。
+   - 在 **连接与固件** 中确认型号、序列号、固件版本与接口时钟。
+   - 对于有接线图的板型，点击 **引脚分布…** 并选择接口，按高亮引脚核对接线。
    - **目标电压与电平**：支持电平调节的探针（如 HSLink Pro）会实时显示目标板 **VTref**。确认电压正常且无掉压告警；需要切换固定电平或自动跟随 VTref 时，调整后点击 **应用电平**。
 
-### 方式二：用 `probex-cli`（最快终端自检）
+### 在终端检查 USB 探针
 
 ```bash
-# 1. 列出当前接入的 ProbeX 探针（产品名、序列号、USB BUS:ADDR 句柄）
+# 1. 列出本机 USB 探针及其序列号和句柄
 probex-cli probes
 
 # 2. 查看探针详细能力、固件版本、VTref/IO 电压和 USB 诊断（JSON 格式）
@@ -134,7 +160,7 @@ probex-cli --probe any probe-info
 probex-cli devices
 ```
 
-### 多台探针同时接入时怎么选？
+### 选择多台 USB 探针中的一台
 
 当电脑插着多台 ProbeX 时，建议通过 `--probe` 指定探针：
 
@@ -150,17 +176,17 @@ probex-cli devices
 
 #### 1. 图形化烧录（推荐）
 
-打开 `probex-desktop`，按目标类型选择页面：
+根据目标类型打开相应的应用。`probex-desktop` 的 **烧录器** 使用顶栏选中的 USB 或 TCP 探针。两个独立烧录器各自选择 USB 探针。
 
 - **MCU / 开发板（Programmer 页面）**：
   1. 按厂商（中英文均可）、芯片型号或开发板名搜索（内置覆盖先楫 HPMicro、STM32、NXP i.MX RT/MCX/LPC、Renesas RA、GD32/GD32VF、WCH CH32、Nordic nRF、Infineon PSoC 6、ArteryTek、NSING、XHSC 等）。多核芯片可切换目标核。
   2. 选择镜像文件：直接支持 `.elf` / `.axf`（自动按 Load Segment 物理地址写入）、`.hex` 和 `.bin`（可手动改写基址）。
   3. 需要目录外的 Cortex-M 芯片或外部 QSPI/Data Flash 时，展开 **导入设备包** 加载本地 CMSIS `.pack` / `.zip` / `.pdsc` / `.flm` / J-Link XML。
-  4. 点击 **校验配置**，再点 **烧录并校验**。成功后可点 **打开 GDB** 进入服务配置，或通过 **停靠 RTT**、**停靠 UART** 在烧录器下方打开控制台。
+  4. 点击 **检查镜像** 在本机核对文件和地址范围。确认目标与烧录范围后再点击 **烧录并校验**。成功后可打开 GDB 服务器或停靠 RTT、UART 控制台。
   5. 反复编译时可勾选 **监视固件文件**。文件变化默认只提示。**镜像变更后自动烧录** 需要单独勾选，烧录失败或急停后自动暂停。自动烧录成功后显示通知并继续监视。取消也会暂停自动模式。切换 Flash Bank、烧录方式或基址会取消排队中的烧录并暂停自动模式。请核对写入位置后再启用。传输结束后按 **Esc** 关闭结果窗。
   6. 在烧录器或设置页点击 **导出项目…** 保存 `.probex-project.json`。迁移时请一并保留引用的镜像、脚本和符号文件。点击 **打开项目…** 或拖入文件即可恢复。请先关闭擦除或复位确认窗。项目保留本地实时采样中手动选择的架构、Hart 和 MEM-AP。
-- **外部 SPI NOR Flash（SPI NOR 页面）**：无需经过 MCU，直接读取 JEDEC ID 与 SFDP 自动匹配芯片，支持擦写校验以及 QE / 区块保护位设置。
-- **FPGA（FPGA 页面）**：支持 Xilinx/AMD、高云、莱迪思、易灵思、安路、Intel/Altera、GateMate、ForgeFPGA 等开发板的 SRAM 易失性加载或 Flash 持久化烧录，并附带板载下载器隔离提示。
+- **外部 SPI NOR Flash（`probex-spi-programmer`）**：无需经过 MCU，直接读取 JEDEC ID 与 SFDP 自动匹配芯片，支持擦写校验以及 QE / 区块保护位设置。
+- **FPGA（`probex-fpga-programmer`）**：支持 Xilinx/AMD、高云、莱迪思、易灵思、安路、Intel/Altera、GateMate、ForgeFPGA 等开发板的 SRAM 易失性加载或 Flash 持久化烧录，并附带板载下载器隔离提示。
 
 #### 2. 命令行烧录（`probex-cli`）
 
@@ -215,7 +241,7 @@ probex-gdbserver --probe any --device CY8C624ABZI-S2D44 \
   --transport swd --clock-hz 30000000
 ```
 
-> **按需占用特性**：`probex-gdbserver` 启动后只绑定监听端口，**直到 GDB 客户端真正连入时才打开 USB 探针**，断开 GDB 后即自动释放。
+> 使用网络探针时，将示例中的 `--probe any` 换为 `--probe tcp://192.168.11.30:7799`。服务端在 GDB 客户端连入后才打开探针，断开后释放会话。[GDB 客户端仍连接本机监听地址](../crates/probex-gdbserver/README.zh-CN.md#probex-ethernet)。
 
 #### 2. 使用 GDB 客户端连接
 
@@ -250,6 +276,8 @@ riscv64-unknown-elf-gdb build/demo.elf
    - 没有 ELF 时，输入目标 RAM 起始地址与范围进行内存扫描。
 2. **查看与桥接**：可直接在内置交互终端查看彩色日志与输入命令，也可开启本地 **Raw TCP**、**Telnet** 或 **Unix PTY** 桥接，用 `nc`、PuTTY 或常用串口助手接入。
 
+TCP 探针不会在本机创建 CDC 串口。终端的 TCP 和 Telnet 桥接用于转发现有日志。
+
 USB 串口日志请打开 **控制台 → UART (CDC)**。两个终端都支持搜索、录制原始字节和发送快捷命令。按 **Ctrl+反引号** 可停靠当前会话，按 **Ctrl+K** 搜索页面与操作。macOS 用 **Cmd** 代替 **Ctrl**。由本地接管输入的 RTT 终端获得焦点后，**Ctrl+C** 和 **Ctrl+D** 发送控制字节。退出时桌面端会等串口读取结束再写完录制文件。
 
 #### 2. 在命令行读取（`probex-cli`）
@@ -268,7 +296,7 @@ probex-cli --non-interactive --device hpm5100evk rtt read 0 --bytes 128
 
 #### 1. 交互式手调
 
-直接运行 `probex-cli` 会按序引导选择探针、目标板（有桌面环境弹搜索框，纯终端切回命令行输入）、调试口与时钟，然后进入交互 Shell：
+直接运行 `probex-cli` 时，交互向导会列出 USB 探针，再引导选择目标板、调试接口和时钟。使用[网络探针](../cli/README.zh-CN.md#probex-ethernet)时，请显式指定 `--probe`，使用单条命令、`run` 或非交互式 `shell`。
 
 ```text
 probex> halt
@@ -334,9 +362,9 @@ probex-cli --non-interactive --device hpm5100evk run session.probex
 
 #### 第 1 步：把 `probex-mcp` 配进你的 AI 客户端
 
-最简单的方法是打开 `probex-desktop` → 进入 **AI 控制中心（AI Control）** → 在 **接入 AI 助手（MCP）** 卡片中选好本机 `probex-mcp` 路径，点击 **复制配置** 并点击 **测试连接** 验证握手。
+先在 Desktop 顶栏选中探针，再打开 **AI 控制中心 → 接入 AI 助手（MCP）**，选择 `probex-mcp`，点击 **一键复制配置**。**测试连接** 检查 MCP 握手与工具列表。使用网络探针时，请核对生成的 `--probe` 地址，再用 [`probex_probe_discover` 的 `status` 操作](../crates/probex-mcp/README.zh-CN.md#probex-ethernet)检查探针。
 
-也可以手动在 AI 客户端的 MCP 配置中加入：
+以下手动配置适用于一台 USB 探针。使用以太网时，把 `any` 换成完整地址，例如 `tcp://192.168.11.30:7799`。
 
 ```json
 {
@@ -373,16 +401,17 @@ allow_erase_chip = false
 allowed_artifact_root = "/home/you/projects"
 ```
 
-此外，`probex-cli` 与 `probex-mcp` 均支持 `--daemon auto|required|off|<路径>`：
-- `auto`（默认）：如果已有 `probexd` 在运行就接入，没有则回退到进程内直连 USB（不会自动拉起 `probexd`）。
-- `required`：强制必须经由 `probexd`，连不上直接以退出码 `2` 报错，绝不静默回退。
-- `off`：强制跳过 `probexd`，直接独占 USB。
+`probex-cli`、`probex-gdbserver` 和 `probex-mcp` 都支持 `--daemon`。使用网络探针时，[共享会话](Linux-Daemon.zh-CN.md)的各客户端请使用相同的 TCP 地址。
+
+- `auto`（默认）尝试连接本机 `probexd`，默认套接字不存在或拒绝连接时回退到进程内运行时。
+- `required` 或显式套接字路径要求守护进程可用，连接失败即报错。
+- `off` 跳过守护进程，按 `--probe` 指定的 USB 或 TCP 地址直连。
 
 ---
 
 ### 场景 F：配合 OpenOCD / `probe-rs` / `openFPGALoader` / Vivado XVC
 
-- **Vivado XVC**：无需装驱动，直接在 `probex-desktop` 的 **FPGA → Vivado XVC** 标签页启动本地服务，在 Xilinx Vivado Hardware Manager 中执行 **Add Xilinx Virtual Cable (XVC)** 连接即可。
+- **Vivado XVC**：无需装驱动，直接在 `probex-fpga-programmer` 的 **Vivado XVC** 标签页启动本地服务，在 Xilinx Vivado Hardware Manager 中执行 **Add Xilinx Virtual Cable (XVC)** 连接即可。
 - **OpenOCD / `probe-rs` / `openFPGALoader`**：对应上游源码补丁和说明位于 [`./patches/`](../patches/)：
   - OpenOCD：[`patches/openocd/`](../patches/openocd/)
   - `probe-rs`：[`patches/probe-rs/`](../patches/probe-rs/)
@@ -394,6 +423,9 @@ allowed_artifact_root = "/home/you/projects"
 
 | 现象 / 报错 | 常见原因 | 解决方法 |
 |---|---|---|
+| **扫描不到网络探针** | 网卡选错、跨网段或端口不同 | 刷新网卡并核对 IPv4 网段。对于可路由的其他网段或自定义端口，直接填写 `主机名:端口` |
+| **TCP 连接失败** | 地址已变化、主机名无法解析或端口不可达 | 核对 DHCP 分配的 IP 和端口，先用 IP 执行 `probex-cli --probe tcp://192.168.11.30:7799 probe-info`，再检查网络路径和防火墙 |
+| **从 USB 切到 TCP 后探针忙** | 其他会话仍持有探针 | 停止调试或采集并关闭原会话。客户端异常退出时，ProbeX Ethernet 可能需要等待 30 秒空闲超时 |
 | **USB 接口忙 / Probe busy**（CLI 退出码 `4`） | 另一个进程（Desktop、CLI、GDB Server、MCP）正在直连占用该探针 | 方案 1：关闭或 `disconnect` 占用方；方案 2：用 `probex-desktop` 启动托管 `probexd`，让各工具共享同一探针 |
 | **Linux 下提示 Permission denied / 找不到探针** | 缺少 USB 设备访问权限 | 配置第 2.3 节的 `/etc/udev/rules.d/99-probex.rules` 并重插探针 |
 | **找到多个相同序列号的探针** | 多台探针烧录了相同序列号 | 运行 `probex-cli probes` 获取每台的 `BUS:ADDR` 句柄，改用 `--probe 1:17` 精确指定 |
@@ -412,6 +444,6 @@ allowed_artifact_root = "/home/you/projects"
 - **桌面客户端**：[`desktop/README.zh-CN.md`](../desktop/README.zh-CN.md)（[English](../desktop/README.md)）
 - **命令行工具**：[`cli/README.zh-CN.md`](../cli/README.zh-CN.md)（[English](../cli/README.md)）
 - **GDB 调试服务**：[`crates/probex-gdbserver/README.zh-CN.md`](../crates/probex-gdbserver/README.zh-CN.md)（[English](../crates/probex-gdbserver/README.md)）
-- **`.hpscript` 脚本完整指南**：[`docs/hpscript.zh-CN.md`](hpscript.zh-CN.md)（[English](hpscript.md)） · [HPM 板级脚本目录](../crates/probex-script/board/scripts/README.zh-CN.md)
+- **`.hpscript` 脚本完整指南**：[`docs/hpscript.zh-CN.md`](hpscript.zh-CN.md)（[English](hpscript.md)） · [HPM 板级脚本目录](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.zh-CN.md)
 - **AI MCP 服务端**：[`crates/probex-mcp/README.zh-CN.md`](../crates/probex-mcp/README.zh-CN.md)（[English](../crates/probex-mcp/README.md)）
 - **HPM XPI NOR Flashloader**：[`flashloader/README.zh-CN.md`](../flashloader/README.zh-CN.md)（[English](../flashloader/README.md)）

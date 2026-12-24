@@ -69,7 +69,7 @@ On Cortex-M, the server temporarily removes its own DWT watchpoints while patchi
 
 ## HPM XPI
 
-The [XPI1 configuration](../crates/probex-targets/xpi-secondary.json) covers `hpm6300evk`, `hpm6750evk`, `hpm6750evk2`, `hpm6750evkmini`. The 32 MiB window at `0x90000000` describes address space. Confirm the second Flash chip’s wiring and capacity. HPM XPI accepts BIN, ELF/AXF and HEX/IHEX. Sparse images spanning XPI controllers are planned by address. Multiple write ranges require verification.
+The [XPI1 configuration](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-targets/xpi-secondary.json) covers `hpm6300evk`, `hpm6750evk`, `hpm6750evk2`, `hpm6750evkmini`. The 32 MiB window at `0x90000000` describes address space. Confirm the second Flash chip’s wiring and capacity. HPM XPI accepts BIN, ELF/AXF and HEX/IHEX. Sparse images spanning XPI controllers are planned by address. Multiple write ranges require verification.
 
 A single-hart GDB session can set software breakpoints in existing XPI code before `load`. The server selects a unique bank from the board profile and breakpoint address. **Installing and clearing points rewrites NOR Flash.** Start the server with `--no-flash` to disable XPI patching. Clear Flash software breakpoints before switching controllers.
 

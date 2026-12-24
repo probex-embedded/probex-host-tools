@@ -22,6 +22,6 @@
 
 V3V 在图中标为向量扩展，V5F + V3F 为双核。CH32V407 与 CH32V467 在同一栏，不能凭系列名称推断芯片 ID、观察点数量或调试时序。
 
-[共享分类表](../crates/probex-cortex/wch-cores.tsv)按系列精确匹配内置器件。图中未列出的 CH32V004、CH32X033、CH32X034 保留原目录标签。未收录的订货号不会自动添加下载算法或调试配置。
+[共享分类表](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-targets/wch-cores.tsv)按系列精确匹配内置器件。图中未列出的 CH32V004、CH32X033、CH32X034 保留原目录标签。未收录的订货号不会自动添加下载算法或调试配置。
 
 本次实测的 CH32X315 支持执行断点，数据观察点未命中。CH32V407 的执行断点与数据观察点均通过验证。实际行为仍按芯片 ID、marchid、mimpid 及探测结果决定。

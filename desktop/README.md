@@ -47,15 +47,15 @@ These screenshots show the current applications with simulated USB and ProbeX Et
 
 ### TCP connection and LAN discovery
 
-For ProbeX Ethernet, make sure your computer can reach the probe’s network. Connect to a known address or look for probes on a local subnet.
+For ProbeX WiFi or ProbeX Ethernet, make sure your computer can reach the probe’s network. Connect to a known address or look for probes on a local subnet.
 
 - **Known address** — Select **TCP**, enter `192.168.11.30`, a resolvable DHCP hostname such as `probex-abcdef`, or `tcp://192.168.11.30:7799` and press Enter or click **Connect**. The default port is `7799`. For a custom port, enter `host:port` with a port from 1 to 65535.
 - **Find probes** — Under **Interface / subnet**, check the adapter name, local IPv4 address and subnet. Desktop selects the subnet automatically if only one is available. **Scan LAN** checks for ProbeX replies on TCP `7799` within that subnet. Use **Stop** to cancel or **Refresh** next to the interface list after changing networks.
-- **Choose a result** — Click **Connect** beside the correct address or select a discovered probe in the top probe menu. Finding a probe leaves the choice to you.
+- **Choose a result** — Desktop briefly handshakes with idle probes, reads the firmware profile and disconnects. The list shows **ProbeX WiFi** or **ProbeX Ethernet**. Confirmed probes with an unavailable or unknown profile appear as **ProbeX TCP**. Click **Connect** beside the correct address or select a discovered probe in the top probe menu.
 
 ![Two ProbeX Ethernet devices discovered on the selected IPv4 subnet](docs/screenshots/discovery.png)
 
-Once connected, the top bar shows `TCP · host:port` and **Connection & firmware** shows the full endpoint. Click **Reconnect** to read the probe again. Desktop remembers the last successful address but starts in USB mode. Stop active tasks before choosing **Disconnect** or switching back to **USB**. Desktop restores the previous USB selection if available.
+Once connected, the top bar shows the probe model and address, and **Connection & firmware** shows the full endpoint. Click **Reconnect** to read the probe again. Desktop remembers the last successful address but starts in USB mode. Stop active tasks before choosing **Disconnect** or switching back to **USB**. Desktop restores the previous USB selection if available.
 
 ![ProbeX Ethernet firmware, interfaces and maintenance controls over TCP](docs/screenshots/ethernet.png)
 

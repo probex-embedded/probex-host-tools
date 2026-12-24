@@ -30,7 +30,7 @@ pub(super) fn endpoint(input: &str) -> Option<ProbeInfo> {
     }
     let uri = format!("tcp://{}:{port}", host.to_ascii_lowercase());
     let mut probe = probex_transport_native::resolve_proxy_probe(&uri)?.description();
-    probe.label = "ProbeX TCP".into();
+    identify(&mut probe, None);
     Some(probe)
 }
 
@@ -46,10 +46,8 @@ pub(super) fn identify(probe: &mut ProbeInfo, profile: Option<u8>) {
 }
 
 pub(crate) fn label(probe: &ProbeInfo) -> String {
-    match probe.id.strip_prefix(PREFIX) {
-        Some(addr) => format!("TCP · {addr}"),
-        None => format!("{} · {}", probe.label, probe.id),
-    }
+    let addr = probe.id.strip_prefix(PREFIX).unwrap_or(&probe.id);
+    format!("{} · {addr}", probe.label)
 }
 
 impl App {
@@ -95,11 +93,12 @@ impl App {
         let Some(scan) = self.lan.scan.as_ref().filter(|_| self.tcp_mode) else {
             return Vec::new();
         };
-        let mut ips = scan.found.lock().unwrap().clone();
-        ips.sort_unstable();
-        ips.into_iter()
-            .filter_map(|ip| endpoint(&ip.to_string()))
+        scan.found
+            .lock()
+            .unwrap()
+            .values()
             .filter(|probe| !self.devices.iter().any(|p| p.id == probe.id))
+            .cloned()
             .collect()
     }
 
@@ -179,6 +178,7 @@ impl App {
                                 .as_ref()
                                 .is_some_and(|active| Arc::ptr_eq(active, &scan))
                             {
+                                scan.refresh_known(&mut app.devices);
                                 app.lan.error = result.err();
                             }
                         },
@@ -192,8 +192,8 @@ impl App {
                 format!("{} · {e}", l.t("LAN discovery failed", "局域网发现失败")),
             );
         } else if let Some(scan) = &self.lan.scan {
-            let found = scan.found.lock().unwrap().clone();
-            if found.is_empty() {
+            let count = scan.found.lock().unwrap().len();
+            if count == 0 {
                 if !self.async_ops.in_flight(Operation::LanDiscovery) {
                     ui.weak(l.t(
                         "No ProbeX replied on port 7799. For a custom port enter host:port above.",
@@ -204,20 +204,22 @@ impl App {
                 ui.strong(format!(
                     "{} · {}",
                     l.t("ProbeX devices found", "已发现 ProbeX 探针"),
-                    found.len()
+                    count
                 ));
             } else {
+                let found = scan.found.lock().unwrap().clone();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(l.t("LAN probes", "局域网探针"));
-                    for ip in found {
+                    for (ip, probe) in found {
                         if ui
-                            .add_enabled(enabled, egui::Button::new(format!("ProbeX · {ip}")))
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(format!("{} · {ip}", probe.label)),
+                            )
                             .clicked()
                         {
+                            self.connect_tcp(probe);
                             self.lan.cancel();
-                            if let Some(probe) = endpoint(&ip.to_string()) {
-                                self.connect_tcp(probe);
-                            }
                         }
                     }
                 });

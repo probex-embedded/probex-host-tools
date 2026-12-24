@@ -292,7 +292,7 @@ enum Command {
     PeriodicDump(periodic::Options),
     /// Measure read and write throughput over scratch RAM.
     #[command(
-        after_help = "Use a dedicated RAM range. This command temporarily overwrites it while the selected hart is halted."
+        after_help = "Use a dedicated RAM range. The selected core is halted during the test. Other cores and DMA must not use this range. Cortex-M requires --method auto (MEM-AP)."
     )]
     RamSpeed {
         /// Word-aligned scratch RAM address in hex.

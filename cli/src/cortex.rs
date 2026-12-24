@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 mod core_info;
+mod ram_speed;
 mod session_features;
+
+// Give the backend a sustained stream of frames. With a 4092-byte body,
+// every previous 4096-byte batch ended in a 16-byte request and a drain.
+const MEMORY_BATCH: usize = 64 * 1024;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
@@ -207,6 +212,15 @@ fn check_command(command: &Command) -> Result<(), Failure> {
         {
             Err(Failure::usage("stop context requires RISC-V"))
         }
+        Command::RamSpeed { method, .. } => {
+            if *method != crate::RamMethod::Auto {
+                return Err(Failure::usage(
+                    "Cortex-M ram-speed requires --method auto (MEM-AP)",
+                ));
+            }
+            // Share alignment, length and overflow checks with the RISC-V CLI.
+            crate::to_invocation(command).map(|_| ())
+        }
         Command::Connect
         | Command::CoreInfo
         | Command::Status
@@ -336,11 +350,16 @@ fn execute(
         Command::Halt(_) => show_status(client.arm_core_halt(id, hz, ap)?),
         Command::Resume { .. } => show_status(client.arm_core_resume(id, hz, ap)?),
         Command::Step { n, .. } => show_status(client.arm_core_step(id, hz, ap, *n)?),
+        Command::RamSpeed {
+            addr, len, runs, ..
+        } => {
+            ram_speed::run(session, link, dispatch::address(addr)?, *len, *runs)?;
+        }
         Command::Read { addr, len } => {
             let addr = dispatch::address(addr)?;
             aligned(addr, *len)?;
-            for offset in (0..*len).step_by(4096) {
-                let count = (*len - offset).min(4096);
+            for offset in (0..*len).step_by(MEMORY_BATCH) {
+                let count = (*len - offset).min(MEMORY_BATCH as u32);
                 let data = client.arm_mem_read(id, hz, ap, addr + offset, count / 4)?;
                 if data.len() != count as usize {
                     return Err(refused("short Cortex-M memory read"));
@@ -353,8 +372,14 @@ fn execute(
             let data = dispatch::bytes(bytes)?;
             let size = u32::try_from(data.len()).map_err(refused)?;
             aligned(addr, size)?;
-            for (index, piece) in data.chunks(4096).enumerate() {
-                client.arm_mem_write(id, hz, ap, addr + (index * 4096) as u32, piece.to_vec())?;
+            for (index, piece) in data.chunks(MEMORY_BATCH).enumerate() {
+                client.arm_mem_write(
+                    id,
+                    hz,
+                    ap,
+                    addr + (index * MEMORY_BATCH) as u32,
+                    piece.to_vec(),
+                )?;
             }
             crate::outln!("wrote {size} bytes at {addr:#010x}");
         }

@@ -48,7 +48,7 @@ fn failed(message: impl Into<String>) -> Failure {
     }
 }
 
-fn interrupt() -> Result<Arc<AtomicBool>, Failure> {
+pub(crate) fn interrupt() -> Result<Arc<AtomicBool>, Failure> {
     static STOP: OnceLock<Result<Arc<AtomicBool>, String>> = OnceLock::new();
     let signal = STOP
         .get_or_init(|| {

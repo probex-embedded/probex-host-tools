@@ -2,11 +2,11 @@
 
 ProbeX 有两个独立的使用入口。VS Code 扩展提供 ELF 源码调试以及人工与 AI 的控制权交接。本地 MCP 可按指令直接打开独立仪表窗口，在目标运行时显示 RTT、读数和实时曲线。
 
-共享会话的设计由 runtime 持有 USB。MCP 接收调试、采集、信号组合和打开仪表的请求。当前已实现 ARM DP/AP 和精确离散读取批次、AP 描述、停机守卫，以及 ARM/RISC-V 统一 RTT 后台排空。独立窗口已实现 ARM ELF 变量组合、配置复用和录制回放。跨进程会话共享、统一订阅及调试扩展按下文推进。[已实现的面板接口 v1](view-v1.zh-CN.md)
+共享会话由 runtime 持有 USB 或 TCP 探针连接。MCP 接收调试、采集、信号组合和打开仪表的请求。当前已实现 ARM DP/AP 和精确离散读取批次、AP 描述、停机守卫，以及 ARM/RISC-V 统一 RTT 后台排空。独立窗口已实现 ARM ELF 变量组合、配置复用和录制回放。跨进程会话共享、统一订阅及调试扩展按下文推进。[已实现的面板接口 v1](view-v1.zh-CN.md)
 
 ## 当前基线
 
-PSoC 6 CY8C624ABZI-S2D44 的 SYS-AP 为 AP0，M0+ 和 M4 的核调试端口分别为 AP1、AP2。用 MCP 提交包含 DPIDR、CTRL/STAT、SELECT、posted AP IDR、RDBUFF 和恢复 SELECT 的 12 项原始 DP/AP 序列。在 25 和 30 MHz 下各比较 8 次旧路径、自动路径和强制原生路径，固件计数从 `0x02` 的 12 对降至 `0x0B` 的 1 对收发帧，读回值一致。握手和初次能力查询在计数区间之外。[MCP 分派](../src/tools/arm_dap.rs) · [固件批次绑定](../../probex-core/src/session/arm_batch.rs)
+PSoC 6 CY8C624ABZI-S2D44 的 SYS-AP 为 AP0，M0+ 和 M4 的核调试端口分别为 AP1、AP2。用 MCP 提交包含 DPIDR、CTRL/STAT、SELECT、posted AP IDR、RDBUFF 和恢复 SELECT 的 12 项原始 DP/AP 序列。在 25 和 30 MHz 下各比较 8 次旧路径、自动路径和强制原生路径，固件计数从 `0x02` 的 12 对降至 `0x0B` 的 1 对收发帧，读回值一致。握手和初次能力查询在计数区间之外。[MCP 分派](../src/tools/arm_dap.rs) · [固件批次绑定](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-core/src/session/arm_batch.rs)
 
 读取相同标识的 5 项逻辑 DP/AP 寄存器操作，以及跨 3 个 AP 的 9 项 8/16/32 位离散 SRAM 读取，也各在一包内通过。该固件公布的上限为 16 项、20 ms 线级执行预算。另一路径 `0x09` 在停核后读取 20 个核心寄存器、33 个 M4 浮点寄存器、53 个 M4 全部寄存器，分别为 2、3、4 包。停核寄存器路径沿用相同分包上限。
 
@@ -36,7 +36,7 @@ PSoC 6 CY8C624ABZI-S2D44 的 SYS-AP 为 AP0，M0+ 和 M4 的核调试端口分�
 
 runtime 先校验整批参数、能力和帧长，再按顺序执行。固件接收每个包时校验线级时间预算。`unsupported` 或 `batch_too_large` 在发送前返回，`completed=0`。对显式允许多包的请求，先验证所有分包，回报各包的完成边界。`execution_packets` 只计执行请求，能力查询和握手另计。`firmware_required` 无可用固件路径时返回错误。读取需要停核的寄存器时报告 `invalid_state`，由调用方决定是否停核。核控制继续使用 `probex_core_control` 的 `stop_snapshot/wait_stop/resume` 和 `if_stop_id`，守卫校验所选核的当前 stop ID。
 
-原始模式逐项保留 SELECT、posted read、RDBUFF、ACK 和选项 `line_reset/check_overrun` 的语义；若 `0x0B` 无法忠实实现某一项，严格请求应在执行前指出索引和不支持的选项。连续大块内存仍走现有流水线 MEM-AP 传输。对精确宽度的离散地址，扩展 `probex_memory_read` 的 `path="exact"` 以接受 `reads[]`，每项单独选 AP、地址和访问字节数，沿用批次数量限制及回执。对 MMIO 尤须保留宽度、顺序和重复读取，任何扩大访问范围均须另行请求。[大块读取](../../probex-core/src/session/arm.rs)
+原始模式逐项保留 SELECT、posted read、RDBUFF、ACK 和选项 `line_reset/check_overrun` 的语义；若 `0x0B` 无法忠实实现某一项，严格请求应在执行前指出索引和不支持的选项。连续大块内存仍走现有流水线 MEM-AP 传输。对精确宽度的离散地址，扩展 `probex_memory_read` 的 `path="exact"` 以接受 `reads[]`，每项单独选 AP、地址和访问字节数，沿用批次数量限制及回执。对 MMIO 尤须保留宽度、顺序和重复读取，任何扩大访问范围均须另行请求。[大块读取](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-core/src/session/arm.rs)
 
 ```json
 {"name":"probex_memory_read","arguments":{"session_id":7,"path":"exact","execution":"firmware_required","max_packets":1,"reads":[{"ap":0,"address":"0x080f0249","width":1},{"ap":1,"address":"0x080f024a","width":2},{"ap":2,"address":"0x080f0448","width":4}]}}
@@ -60,7 +60,7 @@ runtime 先校验整批参数、能力和帧长，再按顺序执行。固件接
 
 ## 持续订阅和读取的扩展设计
 
-新增 `probex_monitor`，支持 `start/read/status/stop`。runtime 复用已有 `DumpSubscribe/DumpStatus/DumpStop`、`Samples`、RTT 读与通道占用语义，在同一个探针执行队列调度。当前 direct runtime 对订阅和 RTT 占用仍返回未实现，采样状态固定为空闲，控制租约直接授予。应先把这三处接入真实会话状态。RISC-V 的有限帧回调已有排空逻辑，队列满和消费者断开需分别计数。Cortex 严格采集目前整次返回，首期可选短窗口。MCP 的 `start` 和 `stop` 向后台提交后返回，`read` 默认只取当前缓存。允许等待读取的宿主连接须能并发分派、按 JSON-RPC ID 回包。串行 stdio 连接的 `wait_ms` 为零。[协议](../../probex-proto/src/messages.rs) · [direct runtime](../../probex-runtime/src/runtime.rs) · [帧投递](../../probex-runtime/src/engine/handlers.rs)
+新增 `probex_monitor`，支持 `start/read/status/stop`。runtime 复用已有 `DumpSubscribe/DumpStatus/DumpStop`、`Samples`、RTT 读与通道占用语义，在同一个探针执行队列调度。当前 direct runtime 对订阅和 RTT 占用仍返回未实现，采样状态固定为空闲，控制租约直接授予。应先把这三处接入真实会话状态。RISC-V 的有限帧回调已有排空逻辑，队列满和消费者断开需分别计数。Cortex 严格采集目前整次返回，首期可选短窗口。MCP 的 `start` 和 `stop` 向后台提交后返回，`read` 默认只取当前缓存。允许等待读取的宿主连接须能并发分派、按 JSON-RPC ID 回包。串行 stdio 连接的 `wait_ms` 为零。[协议](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-proto/src/messages.rs) · [direct runtime](../../probex-runtime/src/runtime.rs) · [帧投递](../../probex-runtime/src/engine/handlers.rs)
 
 | 动作 | 请求与约定 |
 | --- | --- |
@@ -91,7 +91,7 @@ runtime 先校验整批参数、能力和帧长，再按顺序执行。固件接
 
 该例按区域连续存放两组值。高吞吐传输支持同布局的 `region_bytes_base64`；整批共享一次描述，64 位计数器和时间戳用十进制字符串传输。RTT 交付原始字节、逻辑字节序号和主机单调接收时间。一个物理 RTT 上行通道只推进一次目标读指针，其他消费者读缓存。对不同 AP 可达的同一 SRAM 控制块只保留一个物理读者；未确认别名时拒绝重叠占用。扫描缓存按会话代际和访问路径区分，旧控制块显式失效。
 
-缓存按字节限额覆盖最旧批次。生产者可继续采集，慢消费者单独取得缺口。周期批次携带设备帧序号、首样本序号和探针周期；固件报告迟到、窗口重启和缓存覆盖分别记录。持续监控可以重复有限窗口，窗口边界报告 `gap_before={"reason":"rearm","lost_sets":null}` 及实际时间差。`strict_window` 的时序保证止于本窗口。`timing="continuous_strict"` 只有端到端能力具备时才接受。RISC-V 固件支持零计数和取消，目前 host 只开放有限请求。ARM strict 的有限计数和协议不能直接表达无限订阅。[RISC-V host](../../probex-core/src/periodic_region.rs) · [ARM 采集](../../probex-core/src/session/arm.rs)
+缓存按字节限额覆盖最旧批次。生产者可继续采集，慢消费者单独取得缺口。周期批次携带设备帧序号、首样本序号和探针周期；固件报告迟到、窗口重启和缓存覆盖分别记录。持续监控可以重复有限窗口，窗口边界报告 `gap_before={"reason":"rearm","lost_sets":null}` 及实际时间差。`strict_window` 的时序保证止于本窗口。`timing="continuous_strict"` 只有端到端能力具备时才接受。RISC-V 固件支持零计数和取消，目前 host 只开放有限请求。ARM strict 的有限计数和协议不能直接表达无限订阅。[RISC-V host](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-core/src/periodic_region.rs) · [ARM 采集](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-core/src/session/arm.rs)
 
 监控入口可创建或加入采集会话。采集任务的所有者负责配置周期调度、启动及停止，核的运行控制仍由调试租约管理。每个 session 至多一个周期生产者，可以同时轮询已占用的 RTT 通道。分段模式按时间预算切窗，在窗口之间优先服务取消、停核与控制移交，随后轮询 RTT，再启动下一窗。首版将 50 ms 作为默认控制服务间隔目标并公布实际窗口上限。若单个严格窗口超出预算，由调用方显式申请独占窗口。无法共存则返回 `schedule_conflict`，回执说明占用者和预计释放边界。
 
@@ -145,7 +145,7 @@ ProbeX 扩展贡献 `probex` 调试类型。用户选择项目 ELF 和目标核�
 {"name":"ProbeX Attach M4","type":"probex","request":"attach","sessionId":7,"coreId":"ap2","elf":"${workspaceFolder}/build/cm4.elf"}
 ```
 
-扩展的 Debug Adapter Protocol 适配器与 MCP 使用同一个 ProbeX runtime 和会话。独立进程通过本地 IPC 加入该会话，runtime 持有唯一的 USB 连接。适配器把 `threads/stackTrace/scopes/variables` 映射到当前核、停止快照以及 ELF/DWARF，对 `pause/next/continue/setBreakpoints` 使用同一组运行控制与断点操作。首版从已部署镜像的 attach 开始，AI 按符号设置断点时由调用方通过同一个 ELF 将符号解析为核与地址。
+扩展的 Debug Adapter Protocol 适配器与 MCP 使用同一个 ProbeX runtime 和会话。独立进程通过本地 IPC 加入该会话，runtime 持有唯一的探针连接。适配器把 `threads/stackTrace/scopes/variables` 映射到当前核、停止快照以及 ELF/DWARF，对 `pause/next/continue/setBreakpoints` 使用同一组运行控制与断点操作。首版从已部署镜像的 attach 开始，AI 按符号设置断点时由调用方通过同一个 ELF 将符号解析为核与地址。
 
 `probex_session_manage` 增补 `join/control_status/control_handoff`。参与者加入时携带 `session_id/generation`，取得参与者 ID 和当前快照。打开调试视图和切换核只更新参与者的观察选择。当前控制者可以修改目标及断点，其他参与者读取一致的快照和采集缓存。移交等待在途操作收尾，原子更新租约代际。对端断开时释放其租约及所属资源。
 

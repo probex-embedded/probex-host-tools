@@ -204,7 +204,7 @@ impl App {
                             ui.add_space(2.);
                             ui.weak(l.t(
                                 "Select a device to inspect firmware, interfaces and electrical status.",
-                                "点击“选择”即可读取固件信息、接口能力与目标电平。",
+                                "选中探针后即可读取固件信息、接口能力与目标电平。",
                             ));
                         }
                     })

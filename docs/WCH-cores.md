@@ -22,6 +22,6 @@ The horizontal axis of the [WCH 32-bit MCU/SoC overview](https://img.wch.cn/2026
 
 WCH marks V3V as vector-enabled and V5F + V3F as dual-core. The shared column for CH32V407 and CH32V467 does not imply identical chip IDs, watchpoints or timing.
 
-The [shared table](../crates/probex-cortex/wch-cores.tsv) matches bundled devices by exact series. CH32V004, CH32X033 and CH32X034 are absent from the chart and keep their previous labels. Classification adds no flash algorithms or debug profiles for unlisted parts.
+The [shared table](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-targets/wch-cores.tsv) matches bundled devices by exact series. CH32V004, CH32X033 and CH32X034 are absent from the chart and keep their previous labels. Classification adds no flash algorithms or debug profiles for unlisted parts.
 
 The tested CH32X315 supported execution breakpoints but did not stop on data watchpoints. Both worked on the tested CH32V407. Runtime decisions still depend on chip ID, marchid, mimpid and hardware discovery.

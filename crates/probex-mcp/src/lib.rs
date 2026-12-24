@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! ProbeX MCP server crate exposing direct-USB debug, flash, RTT, periodic
-//! sampling, and raw JTAG/cJTAG backends over Model Context Protocol stdio JSON-RPC.
+//! ProbeX MCP server for USB and TCP probes. Clients use stdio or optional
+//! Streamable HTTP for debugging, flashing, RTT, periodic sampling and raw JTAG/cJTAG.
 
 pub mod cpu_trace;
 #[cfg(feature = "http")]

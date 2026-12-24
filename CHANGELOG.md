@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+- Updated the English and Chinese connection guides, Desktop screenshots
+  and command help for USB and ProbeX Ethernet.
+
+## [0.2.6]
+
+### ProbeX Ethernet
+
+- Desktop can switch between USB and TCP from the Debugger page or the
+  probe menu. Enter an IPv4 address or hostname, or select an interface
+  and scan its subnet for ProbeX replies on TCP port `7799`.
+- CLI, GDB Server and MCP accept `--probe tcp://HOST:PORT` directly or via
+  the local `probexd`. USB enumeration and `any` remain local to USB.
+  Desktop includes the selected endpoint in the MCP stdio configuration.
+- ProbeX Ethernet firmware updates use USB. See the
+  [CLI instructions](cli/README.md#update-probex-ethernet-firmware-over-usb).
+
 ### Programmer
 
 - **Read ID** updates the ID field in place. If the target does not respond, the

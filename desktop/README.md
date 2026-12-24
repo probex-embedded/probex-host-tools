@@ -2,9 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) · [← Host Tools](../README.md)
 
-**ProbeX Desktop** (`probex-desktop`) and its standalone companion utilities (**`probex-spi-programmer`** and **`probex-fpga-programmer`**) are native cross-platform GUI applications for Windows, macOS, and Linux. Plug in your ProbeX hardware over USB to inspect probe status, check wiring with interactive pinout diagrams, program MCUs, SPI NOR flash, or FPGAs, run GDB Server, view SEGGER RTT and USB CDC serial logs, capture target variables, and configure AI coding agent MCP integration.
+**ProbeX Desktop** (`probex-desktop`) connects to probes over USB or TCP on Windows, macOS and Linux. Use it for MCU programming, GDB, RTT, inspection, live sampling and MCP configuration. UART (CDC) uses local serial ports. The standalone `probex-spi-programmer` and `probex-fpga-programmer` applications each have their own USB probe list.
 
-Starting with the next release, use **About** in any of the three apps to view or copy the bundle version. Run `probex-desktop --version`, `probex-spi-programmer --version` or `probex-fpga-programmer --version` to check it without opening a window or connecting to a probe.
+Use **About** in any of the three apps to view or copy the bundle version. Run `probex-desktop --version`, `probex-spi-programmer --version` or `probex-fpga-programmer --version` to check it without opening a window or connecting to a probe.
 
 **ProbeX Lite boards** share a USB product name. Select the probe by serial number. Desktop reads the firmware profile to show HSLink Pro (J1) or akaLink Lite (J103) wiring. SPI programming requires a compatible SPI 1.3 tunnel and instance 0. SPI NOR support alone does not enable FPGA configuration GPIO. Refresh after changing firmware.
 
@@ -18,14 +18,14 @@ On akaLink Lite, SN74LVC1T45 level shifters translate between the 3.3 V probe si
 - **Projects and Watch & Flash.** Use **Open project…** or **Export project…** in Programmer or Settings. You can also drop a `.probex-project.json` file onto Desktop. Schema 1 stores the target, portable file paths, Programmer/GDB/RTT settings, command macros, and Direct Watch variables. Watch & Flash defaults to a notification. Enable automatic programming explicitly for the current image and probe. Changing the Flash bank, programming method or base address cancels queued programming and pauses automatic mode. Check the destination before enabling it again. Desktop debounces the file, checks its CRC32, stages a verified copy, and pauses automatic programming after a failure or an emergency stop. Projects also store the sampling rate, method and explicit architecture, hart and MEM-AP choices. Missing choices use target defaults. The file size limit is 1 MiB.
 - **RTT and UART logs.** ANSI SGR colors appear inline. Use the search controls to jump between matches, and the row context menu to copy a line, selected rows, or matching rows. **Record…** streams raw received bytes to disk independently of the visible log capacity. The **Commands** menu stores up to 12 text or hexadecimal macros with optional text line endings.
 
-The screenshots use a simulated probe (`DEMO-0001`). Voltage readings, identifiers and capabilities illustrate the controls.
+These screenshots show the current applications with simulated USB and ProbeX Ethernet devices. Addresses, voltages, clocks, capabilities, images and traces are examples. Check what your own firmware reports.
 
 ---
 
 ## Quick Start & Navigation
 
-1. **Connect your probe**: Plug your ProbeX debugger into USB and launch ProbeX Desktop.
-2. **Select a device**: The app opens on the **Debugger** page and lists detected USB probes. If your device does not appear immediately, click **Refresh USB** and select it from the list.
+1. Launch ProbeX Desktop. **Debugger** lists local USB probes by default. Switch to **TCP** here or in the top probe menu.
+2. Select a USB device or [connect a network probe](#tcp-connection-and-lan-discovery). Check the probe and address under **Connection & firmware** before choosing the target and debug interface.
 3. **Switch tasks**: Use the collapsible left sidebar to switch between workflows. The top bar shows the selected probe, VTref when available, the target, and AI status.
    - **Debugger** shows probe status, voltage controls, LED brightness and interactive pinouts.
    - **Programmer** programs MCUs and boards, imports device packs and watches firmware files.
@@ -45,17 +45,29 @@ The screenshots use a simulated probe (`DEMO-0001`). Voltage readings, identifie
 
 ## 1. Debugger & Interactive Pinout
 
-**USB and TCP.** Desktop starts in USB mode. Use the switch on the Debugger page or in the top probe menu. Switching back to USB restores the previous probe when available.
+### TCP connection and LAN discovery
 
-In TCP mode enter an IP, hostname or URI such as `tcp://192.168.11.30:7799`, then press Enter or click **Connect**. The default port is `7799`. Desktop remembers the last successful address. Under **Interface / subnet**, check the adapter name, local IPv4 and subnet. A single available subnet is selected automatically. Otherwise select the probe’s network before clicking **Scan LAN**. Discovery checks for ProbeX replies on TCP 7799 within the selected subnet. You can stop at any time or click a result to connect. Use **Refresh** after changing networks. For custom ports, enter the address and port manually. UF2 maintenance requires USB.
+For ProbeX Ethernet, make sure your computer can reach the probe’s network. Connect to a known address or look for probes on a local subnet.
 
-Expand **Native debug primitives** to see **Common** and **Extensions** for each architecture. The probe reports available operations before attachment. The selected core determines actual comparator support.
+- **Known address** — Select **TCP**, enter `192.168.11.30`, a resolvable DHCP hostname such as `probex-abcdef`, or `tcp://192.168.11.30:7799` and press Enter or click **Connect**. The default port is `7799`. For a custom port, enter `host:port` with a port from 1 to 65535.
+- **Find probes** — Under **Interface / subnet**, check the adapter name, local IPv4 address and subnet. Desktop selects the subnet automatically if only one is available. **Scan LAN** checks for ProbeX replies on TCP `7799` within that subnet. Use **Stop** to cancel or **Refresh** next to the interface list after changing networks.
+- **Choose a result** — Click **Connect** beside the correct address or select a discovered probe in the top probe menu. Finding a probe leaves the choice to you.
 
-![ProbeX Desktop Debugger](docs/screenshots/debugger.png)
+![Two ProbeX Ethernet devices discovered on the selected IPv4 subnet](docs/screenshots/discovery.png)
 
-Once a probe is selected, the **Debugger** page displays the live connection state, firmware/hardware version, serial number, supported debug interfaces (Arm SWD/JTAG, RISC-V JTAG/cJTAG, WCH SDI/RVSWD, etc.), and maximum clock speeds.
+Once connected, the top bar shows `TCP · host:port` and **Connection & firmware** shows the full endpoint. Click **Reconnect** to read the probe again. Desktop remembers the last successful address but starts in USB mode. Stop active tasks before choosing **Disconnect** or switching back to **USB**. Desktop restores the previous USB selection if available.
 
-- **Interactive Pinout**: Click **Pinout…** in the *Connection & firmware* card to open the wiring diagram for your probe board and highlight pins by interface or function (`JTAG`, `cJTAG`, `SWD`, `SDI`, `RVSWD`, `UART`, `SPI`, power, etc.) for quick bench checks.
+![ProbeX Ethernet firmware, interfaces and maintenance controls over TCP](docs/screenshots/ethernet.png)
+
+Programmer, GDB Server, SEGGER RTT, Inspector and Direct Watch use the selected probe. Choose JTAG, cJTAG or SWD according to the target wiring. Use USB to update the probe itself. **Enter UF2 Bootloader…** is disabled over TCP. See [troubleshooting](../docs/USER-GUIDE.md#5-troubleshooting) if the connection fails.
+
+### USB and probe information
+
+In **USB** mode, select a local probe. If it is missing, use **Refresh probes** or the refresh button in the top bar. **Connection & firmware** shows the USB serial and VID:PID. Both modes show advertised interfaces and maximum clocks. Expand **Native debug primitives** to see the operations available for each architecture.
+
+![HSLink Pro selected over USB with serial number and Pinout button](docs/screenshots/debugger.png)
+
+- **Interactive Pinout**: On boards with a supported diagram, click **Pinout…** in the *Connection & firmware* card to open the wiring diagram for your probe board and highlight pins by interface or function (`JTAG`, `cJTAG`, `SWD`, `SDI`, `RVSWD`, `UART`, `SPI`, power, etc.) for quick bench checks.
 - **Target Voltage & Level Presets**: Probes with voltage sensing and adjustable I/O (such as HSLink Pro) show the live **Target VTref** reading, level match status, supported voltage range, and VTref loss guard status. Pick a fixed voltage preset or **Follow VTref**, then click **Apply level**. A fixed I/O level requires confirmation. VTref refreshes while the probe is idle on the Debugger page.
 - **Probe maintenance**: Click **USB Diagnostics** for firmware retry and watchdog counters. For probes with a UF2 bootloader, select **Enter UF2 Bootloader…** and confirm to reboot the probe into firmware-update mode.
 - **Status LED Brightness**: On probes with adjustable status LEDs, drag the **Brightness** slider (`0%–100%`, where `0%` turns the LED off).
@@ -82,7 +94,7 @@ Once a probe is selected, the **Debugger** page displays the live connection sta
    - CH32V407VET6 and CH32X315 offer both WCH SDI and RVSWD. Connect SWCLK as well for RVSWD.
    - Expand the interfaces in debugger information for all 22 SDI references and 27 RVSWD clocks on PLUS RV72. Auto prefers 8 and 30 MHz respectively. GDB, Inspector and Programmer flag unsupported fixed values. Use Identify to check actual Hz and chip ID.
    - Matching `.hpscript` initialization scripts are selected automatically by device and core, or you can supply a custom `.hpscript`, export the bundled profile script, or load sequences from a local device pack.
-4. **Validate & Program**: Click **Validate** to pre-check settings and target readiness, or click **Program & Verify** to erase, program, and read-back verify. Partial sector updates automatically preserve untouched bytes outside the image range.
+4. **Check and program the image** — Click **Check image** to validate the file and address ranges locally. The Flash map shows image coverage separately from the selected operation range. Use **Connect / Read ID** to check the target. Confirm the probe, target and address before clicking **Program & Verify** to write and read back the data.
 5. **After programming** you can copy the log. On success, choose **Reset & Run…**, **Dock RTT**, **Dock UART** or **Open GDB**. To stop an active transfer, click **Cancel** and wait for the current operation to reach a cancellation point before closing the window. Press **Esc** to dismiss a finished transfer. Successful automatic runs show a notification and keep watching. Cancellation also pauses automatic mode.
 
 The target picker keeps the five most recently used targets. Search and use **↑**, **↓**, and **Enter** to select a result. For a multicore target, choose its core before continuing. Press **Esc** to close the picker. Desktop remembers the firmware path, base address, debug clock, GDB port and script, SVD file, RTT ELF and scan range, and programming image paths by target. Drag firmware, target scripts, SVD files, device packs, or FPGA images into the matching page to fill the file selection.
@@ -104,6 +116,7 @@ The target picker keeps the five most recently used targets. Search and use **�
 
 Start a local GDB server in a few clicks for GDB CLI, VS Code, or CLion:
 
+- **Network probes** — Select the TCP probe on **Debugger** first. Connect your GDB client to the listener shown here (default `127.0.0.1:3333`). Port `7799` on the probe speaks the ProbeX protocol.
 - **Visual configuration**: Pick your vendor, board, or MCU and target core. The app fills in the default initialization script and supported debug interfaces (defaulting to the highest stable clock supported by your probe, or lower it manually).
 - Click **Start server** to see the listening address, then **Copy command** to paste the connection command into GDB. The page includes a CPU memory map and a filterable event log.
 - **Inspect SVD** loads a local file and lists peripherals, base addresses and register counts without reading the target. **Inspector** uses the same file for register and field access. Stop GDB Server before reading the same probe in Inspector.
@@ -138,6 +151,8 @@ The selected target is shared with **Programmer**, **Inspector** and **GDB Serve
 An active bridge or PTY owns terminal input. Both the log and terminal support filtering, timestamps, hex display, and raw log export. In Log mode, press **Enter** to send with the selected line ending. When the built-in RTT terminal has focus and owns input, **Ctrl+C** sends 0x03 and **Ctrl+D** sends 0x04. On macOS use **Cmd+C** to copy.
 
 ### UART (CDC)
+
+This page uses serial ports detected by the operating system. Selecting a TCP probe does not create a local CDC port. The TCP / Telnet bridges forward an existing RTT or UART console session.
 
 Open **Consoles → UART (CDC)**. Desktop highlights serial ports associated with the selected probe by USB serial number or reported USB location. Select a standard baud preset (9600 through 3000000) or enter a custom rate, configure serial `termios` framing (`5–8` data bits, `N/O/E` parity, `1/2` stop bits, and `None` / `XON/XOFF` / `RTS/CTS` flow control), then choose **Connect**. Desktop supports both **Log** and interactive **Terminal** modes (sending Enter `CR`/`LF`/`CRLF`, Backspace `DEL`/`BS`, arrow/navigation keys, `Esc`, and `Ctrl+A`–`Ctrl+Z` directly when focused, with optional **Local echo**), **RTS** / **DTR** toggles, a 250 ms **Break** signal, timestamps, hex display, text filtering, raw log export, and lossless streaming recording. On the standalone Console page, you can also attach a **TCP / Telnet bridge** or a Unix **Local PTY** to expose the live CDC-UART stream directly to local `termios` tools (`minicom`, `picocom`, `screen`, `pyserial`) while keeping Desktop logging and recording active. On exit, Desktop waits for the UART reader to finish before flushing the recording. Stop the sender first if you need the complete stream.
 
@@ -202,7 +217,7 @@ The optional in-process Streamable HTTP MCP listener is disabled by default:
 cargo build --locked --features embedded-mcp-http
 ```
 
-Enable it from the MCP card in **AI Control** to get a loopback endpoint and generated Bearer token. Without the feature, Desktop still supports the external `probex-mcp` stdio configuration below.
+In **AI Control → Connect an AI assistant (MCP) → Embedded HTTP (Optional)**, choose a local port (default `8765`, range 1024–65535) and optionally enable a Bearer token. The listener uses `127.0.0.1` and the path `/mcp`. Builds without this feature still support external `probex-mcp` over stdio.
 
 ---
 
@@ -212,11 +227,11 @@ Enable it from the MCP card in **AI Control** to get a loopback endpoint and gen
 
 The **Connect an AI assistant (MCP)** card inside **AI Control** configures `probex-mcp` for Claude Code, Cursor, Codex, Antigravity, and other MCP-compatible AI assistants:
 
-1. Choose the `probex-mcp` executable. The generated `--probe` argument uses the probe selected in the toolbar, or `any` if no probe is selected.
-2. Review the generated stdio JSON snippet in **Configuration preview** and click **Copy configuration** to paste into your AI client config.
-3. Click **Test connection** to run a live handshake check and verify the number of available MCP tools.
+1. Select a probe in the toolbar and choose the `probex-mcp` executable. The stdio preview passes that selection as `--probe`, for example `tcp://192.168.11.30:7799`. With no selection it uses `any`, which matches a single local USB probe.
+2. Review **Configuration preview** and click **Copy configuration** to paste it into your AI client. Copy it again after changing the probe address.
+3. **Test connection** checks the local MCP handshake and tool catalog. To check the network probe itself, call `probex_probe_discover` with `{"action":"status","probe":"tcp://192.168.11.30:7799"}`.
 
-Switch to **Embedded HTTP (Optional)** in the same card to manage the feature-gated local HTTP listener. It runs as a restricted `Agent` while Desktop remains the Human approver. Backend PIDs, daemon sessions, command lines, and recent task history stay collapsed under **Backend services and advanced diagnostics** unless needed.
+The embedded HTTP server defaults to `any`. For Ethernet, pass the `probe` address explicitly when querying a probe or calling `probex_session_open`. See the [MCP Ethernet example](../crates/probex-mcp/README.md#probex-ethernet).
 
 ---
 

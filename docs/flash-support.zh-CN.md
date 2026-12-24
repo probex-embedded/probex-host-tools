@@ -69,7 +69,7 @@ GDB 对只读 Flash 可能自动选择硬件断点。即使执行了 `set breakp
 
 ## HPM XPI
 
-[XPI1 配置](../crates/probex-targets/xpi-secondary.json)为 `hpm6300evk`、`hpm6750evk`、`hpm6750evk2`、`hpm6750evkmini` 提供从 `0x90000000` 开始的 32 MiB 地址窗口。窗口大小不代表板上实际容量。先确认第二颗 Flash 的接线和容量。HPM XPI 支持 BIN、ELF/AXF、HEX/IHEX。跨 XPI 的稀疏镜像按地址分别规划，多个写入区间必须校验。
+[XPI1 配置](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-targets/xpi-secondary.json)为 `hpm6300evk`、`hpm6750evk`、`hpm6750evk2`、`hpm6750evkmini` 提供从 `0x90000000` 开始的 32 MiB 地址窗口。窗口大小不代表板上实际容量。先确认第二颗 Flash 的接线和容量。HPM XPI 支持 BIN、ELF/AXF、HEX/IHEX。跨 XPI 的稀疏镜像按地址分别规划，多个写入区间必须校验。
 
 单 Hart GDB 会话可以直接对已烧录的 XPI 代码设置软件断点，无需先执行 `load`。服务端按板卡配置和断点地址选择唯一匹配的 Bank。**安装和清除断点会改写 NOR Flash**。如需禁止此操作，启动服务时传入 `--no-flash`。切换 XPI 控制器之前，请先清除已安装的 Flash 软件断点。
 

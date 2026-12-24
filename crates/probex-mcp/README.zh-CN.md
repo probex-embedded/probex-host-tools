@@ -8,7 +8,7 @@
 
 ## 客户端配置（Claude Code / Cursor / Antigravity / Codex）
 
-在项目目录运行 `probex-mcp --print-config --readonly --daemon off` 生成 stdio 的 `mcpServers` 配置。可执行文件使用绝对路径。默认允许访问任意本地文件路径。自定义 `--allow-artifact-root` 也须为绝对路径。此命令不访问 USB，不改写配置文件。使用 [Linux 共享会话](../../docs/Linux-Daemon.zh-CN.md)时指定 `--daemon required`，向 `probex_session_open` 传入 `"lease":"observe"` 加入已有 RISC-V 会话。
+在项目目录运行 `probex-mcp --print-config --readonly --daemon off` 生成 stdio 的 `mcpServers` 配置。可执行文件使用绝对路径。默认允许访问任意本地文件路径。自定义 `--allow-artifact-root` 也须为绝对路径。此命令不访问探针，不改写配置文件。使用 [Linux 共享会话](../../docs/Linux-Daemon.zh-CN.md)时指定 `--daemon required`，向 `probex_session_open` 传入 `"lease":"observe"` 加入已有 RISC-V 会话。
 
 在对应客户端的 MCP 配置文件中加入以下条目：
 
@@ -24,11 +24,27 @@
 ```
 
 - **独立构建特性**：默认特性保持精简以适配库模式嵌入；完整独立部署请使用 `cargo build -p probex-mcp --features cortex-m-bundled,http`（包含内置 Cortex-M flashloader 与 Streamable HTTP）。
-- **指定探针**：`--probe` 默认为 `any`（仅连接一台探针时自动匹配）；多探针环境下既可以把启动参数改成完整 USB 序列号或 `BUS:ADDR` 句柄（例如 `"1:17"`），也可以由 Agent 在调用具体工具时通过 `probe` 参数动态指定（序列号在重新拔插后依然可匹配）。
+- **USB 探针**　`--probe any` 默认匹配单台 USB 探针。连接多台时，使用完整 USB 序列号或 `BUS:ADDR` 句柄（如 `1:17`）。重新插拔后仍可用序列号选择。
 - **工具集精简与动态切换**：`--toolset full|core|debug` 设置初始工具子集（`full` 为 29 个工具；`core` 为 26 个工具，隐藏 `probex_jtag_raw`/`probex_cjtag_oscan1`/`probex_riscv_dmi`；`debug` 为 19 个核心调试、内存、Flash、RTT、符号、故障诊断、SVD 外设与周期采样工具）。未指定 `--lock-toolset` 时，即使在 `--readonly` 下也可用 `probex_session_manage(action="set_toolset")` 动态切换工具集（触发 `notifications/tools/list_changed`），打开 `raw` 会话也会自动解锁底层链路工具（`core` 仍不可提权至 `full`）。调用未注册或被 `--toolset` 禁用的工具将返回 JSON-RPC `-32602` 错误。
 - **Daemon 与路径沙箱**：`--daemon auto|required|off|<path>` 选择 `probexd`；`auto` 不会自动拉起 Daemon。本地 `--readonly`、电压、Bootloader、整片擦除、Flash 范围与 `--allow-artifact-root` 参数只会收紧策略，不能放宽。经过规范化（含防符号链接逃逸）的 `--allow-artifact-root` 统一约束固件镜像、ELF/SVD、内存读写文件、RTT 载荷与导出、周期采样导出、SPI 采集导出以及 View 预设/录像/ELF。
 - **Streamable HTTP**：使用 `--features http` 构建，并传 `--transport http --bind 127.0.0.1 --port 8765`；HTTP 传输先执行 Bearer Token、`Origin` 回环与未鉴权 `Host` 回环（防 DNS 重绑定）校验再做方法/路径路由，返回 `MCP-Protocol-Version` 响应头，在 `initialize` 时签发并在后续请求中校验 `Mcp-Session-Id`（支持 `DELETE /mcp` 返回 `204` 并清理会话使旧 ID 失效），支持在阻塞工具调用期间带外处理 `notifications/cancelled`（立即返回 `202` 并中止对应请求），且绑定非回环地址时必须提供 `--auth-token`。
 - **库模式嵌入**：`probex-mcp` 导出 `McpServer`、`McpPolicy`、`ApprovalHook` 与 `AuditEvent`，供 Desktop 或其他原生宿主嵌入。
+
+### ProbeX Ethernet
+
+用 `--probe` 设置默认探针地址。下面的命令只输出只读 stdio 配置，复制到客户端后再调用工具检查连接。
+
+```sh
+probex-mcp --print-config --readonly --probe tcp://192.168.11.30:7799
+```
+
+`probex_probe_discover` 的 `list` 只枚举 USB 探针。检查网络探针时使用 `status`，也可在 `probex_session_open` 中传入相同的 `probe`。已设置默认 TCP 地址的客户端可省略 `probe`。
+
+```json
+{"action":"status","probe":"tcp://192.168.11.30:7799"}
+```
+
+Desktop 生成的 stdio 配置使用当前选中的探针。内嵌 HTTP 服务默认选择 `any`，请在工具参数中显式指定网络地址。`--transport http` 和 `--port 8765` 配置的是 MCP 客户端的接入方式，探针仍使用自己的 TCP 端口。
 
 ---
 
@@ -50,7 +66,7 @@
 
 | 工具名 | 作用说明 |
 |---|---|
-| `probex_probe_discover` | 只读枚举探针，查询能力列表、固件版本、USB 诊断与 VTref/IO 遥测 |
+| `probex_probe_discover` | 枚举 USB 探针，查询 USB 或 TCP 探针的能力列表、固件版本、USB 诊断与 VTref/IO 遥测 |
 | `probex_probe_power_set` | 高危目标电压控制；需显式策略授权或前台人工审批 |
 | `probex_probe_bootloader` | 高危探针 Bootloader 切换；需显式策略授权或前台人工审批 |
 | `probex_session_open` | 打开 `riscv`、`arm_swd`、`arm_jtag` 或 `raw`（纯引脚 JTAG/cJTAG）调试会话 |
@@ -68,7 +84,7 @@
 | `probex_diagnose_fault` | Cortex-M/RISC-V 架构感知故障寄存器解码与严格 DWARF Unwind 置信度分级 |
 | `probex_peripheral_read` | 基于 SVD 的外设寄存器读取，并保护 `readAction` 读副作用 |
 | `probex_peripheral_write` | 基于 SVD 的 raw/RMW 写入、字段权限检查与 W1C/W0C 粘滞位保护 |
-| `probex_monitor` | Arm/RISC-V 统一 SEGGER RTT 后台排空，支持多调用方按独立字节游标读取环缓存（[详见排空说明](docs/monitor-and-debug-interface.zh-CN.md#arm-rtt-后台排空)） |
+| `probex_monitor` | Arm/RISC-V 统一 SEGGER RTT 后台排空，支持多调用方按独立字节游标读取环缓存（[详见排空说明](docs/monitor-and-debug-interface.zh-CN.md#arm--risc-v-rtt-后台排空)） |
 | `probex_cpu_trace` | 解码固定 32 字节 ProbeX CPU trace 记录，输出任务切换、ISR、就绪、阻塞和 Marker 事件，并统计序号缺口、重复帧、坏帧和重同步字节 |
 | `probex_cpu_monitor` | 从 RTT 通道持续消费 ProbeX CPU trace 以及自动识别的 SystemView 固定/可变长记录，聚合 CPU/ISR/任务占用，可选合并 `probex_cpu_stats_t` 的栈/堆/ISR 延迟快照，并向 `probexd`/Desktop 发布 CPU Resource `ViewBatch` |
 | `probex_view` | 从 ARM ELF 绑定变量与显示控件生成可组合实时监测面板，支持本地弹窗、布局复用与离线回放。用 `period_us: 0` 和 `strict: false` 开启批内自由采样。在窗口使用的 Python 环境中安装 Pillow 可启用曲线抗锯齿。[面板规范](docs/view-v1.zh-CN.md) |

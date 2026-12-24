@@ -2,7 +2,7 @@
 
 [English](hpscript.md) | [简体中文](hpscript.zh-CN.md) · [← Back to Host Tools](../README.md)
 
-`.hpscript` is the **safe, resource-bounded, device-independent** C-like target initialization and lifecycle scripting engine embedded in ProbeX Host Tools (implemented in [`crates/probex-script`](../crates/probex-script/)). Scripts run inside an in-memory pure-Rust interpreter—they are **never** compiled to or executed as native machine code, and require no external OpenOCD Tcl interpreter or native shared libraries.
+`.hpscript` is the **safe, resource-bounded, device-independent** C-like target initialization and lifecycle scripting engine embedded in ProbeX Host Tools (implemented in [`third_party/probex-backend/crates/probex-script`](../third_party/probex-backend/crates/probex-script/)). Scripts run inside an in-memory pure-Rust interpreter—they are **never** compiled to or executed as native machine code, and require no external OpenOCD Tcl interpreter or native shared libraries.
 
 With `.hpscript`, you can customize target attach, reset, halt/resume, flash programming, and memory access hooks to configure clocks and peripherals, bind HPM XPI NOR flash parameters, expose custom CSRs, release secondary cores, or run custom Arm Cortex-M DP/AP attach sequences.
 
@@ -31,9 +31,9 @@ With `.hpscript`, you can customize target attach, reset, halt/resume, flash pro
 
 Bundled script resources in this repository:
 
-- **Composed HPMicro Target Scripts (recommended reference)**: [`crates/probex-script/board/scripts/targets/`](../crates/probex-script/board/scripts/targets/) (27 Board + SoC composed scripts)
-- **Board-Level HPMicro Scripts & Manifest**: [`crates/probex-script/board/scripts/`](../crates/probex-script/board/scripts/) ([README](../crates/probex-script/board/scripts/README.md))
-- **Built-in API Declarations**: [`crates/probex-script/board/hpscript-api.hpscript`](../crates/probex-script/board/hpscript-api.hpscript) (all built-ins are predeclared automatically; copy-paste only if desired for reference)
+- **Composed HPMicro Target Scripts (recommended reference)**: [`third_party/probex-backend/crates/probex-script/board/scripts/targets/`](../third_party/probex-backend/crates/probex-script/board/scripts/targets/) (27 Board + SoC composed scripts)
+- **Board-Level HPMicro Scripts & Manifest**: [`third_party/probex-backend/crates/probex-script/board/scripts/`](../third_party/probex-backend/crates/probex-script/board/scripts/) ([README](../third_party/probex-backend/crates/probex-script/board/scripts/README.md))
+- **Built-in API Declarations**: [`third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript`](../third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript) (all built-ins are predeclared automatically; copy-paste only if desired for reference)
 - **Arm Cortex-M Examples & Device Scripts**: [`desktop/examples/cortex-m-attach.hpscript`](../desktop/examples/cortex-m-attach.hpscript), [`desktop/tools/scripts/`](../desktop/tools/scripts/)
 
 ---
@@ -83,7 +83,7 @@ probex-gdbserver \
   --harts 0 \
   --transport jtag \
   --clock-hz 25000000 \
-  --script ./crates/probex-script/board/scripts/targets/hpm6p00evk.hpscript
+  --script ./third_party/probex-backend/crates/probex-script/board/scripts/targets/hpm6p00evk.hpscript
 
 # 3. Arm Cortex-M custom attach script
 probex-gdbserver \
@@ -248,7 +248,7 @@ Preflight rejects the following before touching hardware (even inside dead branc
 
 ## 5. Built-in `PROBEX_*` API Reference
 
-All built-in APIs live in the `PROBEX_` namespace and are **predeclared automatically** (no `#include` needed). See [`crates/probex-script/board/hpscript-api.hpscript`](../crates/probex-script/board/hpscript-api.hpscript) for copyable C prototypes.
+All built-in APIs live in the `PROBEX_` namespace and are **predeclared automatically** (no `#include` needed). See [`third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript`](../third_party/probex-backend/crates/probex-script/board/hpscript-api.hpscript) for copyable C prototypes.
 
 > **Error Return Conventions**:
 > - On the RISC-V host, `PROBEX_RISCV_DMI_*` returns negative status codes on failure (`-1` general error, `-2` timeout, `-3` exception/abort/`io_fault`); `PROBEX_MEM_Write*`, `PROBEX_MEM_Preserve/Restore/Fill`, and `PROBEX_TARGET_Halt/IsHalted` return `-1` on failure; other APIs abort the hook immediately with an error message.
@@ -461,7 +461,7 @@ int SetupTarget(void) {
 Run the script engine test suite from the repository root without any hardware connected:
 
 ```sh
-cargo test --locked -p probex-script --lib
+cargo test --manifest-path third_party/probex-backend/Cargo.toml --locked -p probex-script --lib
 ```
 
 ### 8.2 Common Errors

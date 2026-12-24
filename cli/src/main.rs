@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Entry point: parse, dispatch, exit with a code a script can read.
+//! Parse commands, dispatch probe operations and report scriptable exit codes.
 //!
-//! **It does not start a daemon.** A missing one is exit `2` with a command the
-//! reader can run as-is (`DAEMON-DESIGN.md` §10.1); a frontend that spawned one
-//! would make "is the daemon running" a question that changes its own answer,
-//! and would put the knowledge of how to start it in a second place.
+//! The CLI never starts `probexd`. With `--daemon auto` the runtime can open
+//! the selected USB or TCP probe directly when the local daemon is absent.
 
 mod commands;
 mod connect;
@@ -37,13 +35,13 @@ use exit::{Exit, Failure};
 
 #[derive(Parser)]
 #[command(name = "probex-cli")]
-#[command(about = "Inspect ProbeX and debug RISC-V targets over USB")]
+#[command(about = "Inspect probes and debug targets over ProbeX USB or TCP")]
 #[command(
     after_help = "Run probex-cli in a terminal to choose a target. For automation, use --non-interactive with a command and connection options."
 )]
 #[command(version = probex_proto::host_version(env!("CARGO_PKG_VERSION")))]
 struct Cli {
-    /// Probe USB serial number, BUS:ADDR handle, stream proxy URI (`tcp://HOST:PORT` or `unix://PATH`), or `any` for a single probe.
+    /// USB serial number, BUS:ADDR, `any` for one USB probe, `tcp://HOST:PORT` for Ethernet, or `unix://PATH` for a local proxy.
     #[arg(long, global = true, default_value = "any")]
     probe: String,
 
@@ -253,7 +251,7 @@ impl FormatArg {
 /// The closed set of `CLI-DESIGN.md` §3. Adding one goes through an ADR.
 #[derive(Subcommand)]
 enum Command {
-    /// List attached ProbeX probes.
+    /// List attached USB probes. For Ethernet use --probe tcp://HOST:PORT probe-info.
     Probes,
     /// List the daemon's active sessions, control holders and observer counts.
     Sessions,
@@ -281,7 +279,7 @@ enum Command {
         /// Number of bytes to read, in decimal.
         len: u32,
     },
-    /// Batch independent JTAG or cJTAG reads over direct USB. Register reads need a halted RV32 hart.
+    /// Batch independent JTAG or cJTAG reads with --daemon off. Register reads need a halted RV32 hart.
     PrimitiveRead {
         /// Ordered list of dmcontrol, dmstatus, hart, dpc, dcsr or gpr16 (x0..x15).
         #[arg(required = true)]
@@ -290,7 +288,7 @@ enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=4096))]
         repeat: u16,
     },
-    /// Stream a 32-bit RAM word to a binary file over direct USB. Ctrl+C cancels.
+    /// Stream a 32-bit RAM word to a binary file with --daemon off. Ctrl+C cancels.
     PeriodicDump(periodic::Options),
     /// Measure read and write throughput over scratch RAM.
     #[command(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! In-process direct-USB runtime and `RuntimeClient`.
+//! In-process USB and TCP runtime and `RuntimeClient`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1571,7 +1571,7 @@ pub(crate) enum ClientBackend {
     },
 }
 
-/// In-process direct-USB (or mock) client for ProbeX host tools.
+/// Client for the in-process runtime, local daemon or a test responder.
 #[derive(Clone)]
 pub struct RuntimeClient {
     pub(crate) backend: ClientBackend,
@@ -1586,8 +1586,8 @@ impl RuntimeClient {
         }
     }
 
-    /// List probes through the selected backend. Daemon-backed clients ask the
-    /// daemon, so Desktop never opens a second USB handle behind its back.
+    /// List USB probes through the selected backend. TCP endpoints are
+    /// supplied explicitly and do not appear in the USB inventory.
     pub fn list_probes(&mut self) -> Result<Vec<probex_core::ProbeInfo>, ClientError> {
         match self.request(&IpcRequest::ListProbes)? {
             IpcResponse::Probes { probes } => Ok(probes
@@ -1717,7 +1717,7 @@ impl RuntimeClient {
         #[cfg(not(unix))]
         if matches!(policy, DaemonPolicy::Required | DaemonPolicy::Endpoint(_)) {
             return Err(ClientError::ConnectionFailed {
-                message: "Daemon IPC is unavailable on this platform. Use --daemon off for direct USB or run on a host with daemon support.".into(),
+                message: "Daemon IPC is unavailable on this platform. Use --daemon off for direct USB or TCP access, or run on a host with daemon support.".into(),
             });
         }
         #[cfg(unix)]
@@ -1731,7 +1731,7 @@ impl RuntimeClient {
         Ok(Self::open())
     }
 
-    /// Open an in-process direct-USB runtime client.
+    /// Open an in-process client for USB and TCP probes.
     pub fn open() -> Self {
         Self {
             backend: ClientBackend::Live(Arc::new(LiveRuntime::new())),
@@ -1843,7 +1843,7 @@ impl RuntimeClient {
         }
     }
 
-    /// Release this frontend's lease on normal exit. Force-clean a private USB
+    /// Release this frontend's lease on normal exit. Force-clean a private
     /// engine only. A daemon session may still have other clients attached.
     pub fn detach_on_exit(&mut self, session: SessionId) -> Result<(), ClientError> {
         self.detach(session, !self.is_daemon())

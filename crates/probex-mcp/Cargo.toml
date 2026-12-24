@@ -1,7 +1,7 @@
 [package]
 name = "probex-mcp"
 version = "0.2.1"
-description = "Model Context Protocol (MCP) server exposing ProbeX direct-USB ARM, RISC-V, SEGGER RTT, periodic region dump, and raw JTAG/cJTAG backends for AI agents"
+description = "Model Context Protocol (MCP) server for ProbeX USB and TCP debugging, SEGGER RTT, periodic region sampling and raw JTAG/cJTAG"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

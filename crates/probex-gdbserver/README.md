@@ -4,7 +4,7 @@ See [device support, Flash bank selection and XPI1](../../docs/flash-support.md)
 
 [English](README.md) | [简体中文](README.zh-CN.md) · [← Host Tools](../../README.md)
 
-`probex-gdbserver` is the **GDB Remote Serial Protocol (RSP)** server for ProbeX. It lets you attach standard GDB clients (`riscv64-unknown-elf-gdb`, `arm-none-eabi-gdb`, or IDE debuggers) directly to **RISC-V and Arm Cortex-M** target boards over USB, complete with built-in Flash loading and `.hpscript` board initialization hooks.
+`probex-gdbserver` is the **GDB Remote Serial Protocol (RSP)** server for ProbeX. It lets you attach standard GDB clients (`riscv64-unknown-elf-gdb`, `arm-none-eabi-gdb`, or IDE debuggers) directly to **RISC-V and Arm Cortex-M** target boards using a USB or TCP probe, complete with built-in Flash loading and `.hpscript` board initialization hooks.
 
 Both RISC-V and Cortex-M servers enable `TCP_NODELAY` so that sending an RSP acknowledgement does not delay the following reply. This also applies to Desktop’s built-in server.
 
@@ -35,7 +35,19 @@ probex-gdbserver --list-devices
 probex-gdbserver --device hpm6e00evk --probe any --transport jtag --clock-hz 1000000
 ```
 
-- **Lazy USB attach**: By default, `probex-gdbserver` binds `127.0.0.1:3333` and only claims the USB probe and attaches to the target when a GDB client actually connects. Disconnecting GDB releases the session cleanly.
+- **On-demand attachment** — The server listens on `127.0.0.1:3333` by default. It opens the probe and attaches to the target when a GDB client connects, then releases the session on disconnect.
+
+### ProbeX Ethernet
+
+Set `--probe` to the probe’s TCP address. Choose `--device` and `--transport` for the board wired to it. Inspect the probe first, then start the server.
+
+```sh
+probex-gdbserver --probe tcp://192.168.11.30:7799 --probe-info
+probex-gdbserver --probe tcp://192.168.11.30:7799 \
+  --device hpm5100evk --transport jtag --clock-hz 1000000
+```
+
+In GDB, run `target remote 127.0.0.1:3333`. `--bind` and `--port` configure the listener for GDB clients. Port `7799` belongs to the probe. `--list-probes` and `any` only use the local USB inventory.
 
 ### PSoC 6 Cortex-M4
 
@@ -65,7 +77,7 @@ For the CY8C624ABZI-S2D44 DAP + IOSS chain, replace `--transport swd` with `--tr
 | `--non-interactive` | Off | Report missing settings without prompting in an IDE |
 | `--list-devices` | — | Print supported targets and their default interfaces, then exit |
 | `--daemon` | `auto` | `auto`, `required`, `off`, [Linux socket](../../docs/Linux-Daemon.md) |
-| `--probe <HANDLE>` | `any` | Probe USB serial number, `BUS:ADDR` handle, or `any` (auto-picks when one probe is connected) |
+| `--probe <SELECTOR>` | `any` | `tcp://HOST:PORT` for Ethernet, or a serial number, `BUS:ADDR` handle or `any` for a single USB probe |
 | `--transport <WIRE>` | Board default | Physical interface: `jtag`, `cjtag`, `wch-sdi`, `wch-rvswd` for RISC-V/WCH (plus `jtag4_wire`, `cjtag2_wire_oscan1`, `wch_sdi`, `wch_rvswd`), and `swd` or `arm-jtag` for Arm Cortex-M |
 | `--clock-hz <HZ>` | From configuration | Decimal Hz, `auto` or `0`. Nonzero WCH values must match an advertised rate. |
 | `--port <PORT>` | `3333` | TCP port GDB connects to |
@@ -83,7 +95,7 @@ For the CY8C624ABZI-S2D44 DAP + IOSS chain, replace `--transport swd` with `--tr
 | `--flash-base <HEX>` | Profile default | Select a Cortex-M Flash bank by hex start address with `0x` (conflicts with `--no-flash`) |
 | `--no-flash` | Off | Disable built-in Flash programming for RISC-V or Cortex-M |
 
-> To inspect the exact clock frequencies supported by your connected probe before launching, run `probex-cli --probe any probe-info`.
+> To inspect the clock frequencies supported by a single USB probe before launching, run `probex-cli --probe any probe-info`.
 
 ---
 
@@ -107,7 +119,7 @@ riscv64-unknown-elf-gdb build/demo.elf
 
 ## RISC-V stop replies
 
-With a single direct USB event subscriber and no `AfterHalt` hook, GDBServer requests stop registers for RV32. On capable JTAG and cJTAG probes the runtime checks each hart separately. `WAIT_STOP_SNAPSHOT` observes the selected RV32 hart. A switch first uses `SELECT_HART`, whose reply already reports running status. All-stop still reports the hart that hit and halts its peers. For snapshot sessions, a successful ordinary resume triggers an immediate stop check. Subsequent running polls use a 2 ms interval plus scheduling and wire time.
+When GDB Server connects directly to the probe, it can include RV32 registers in stop replies if it is the only event subscriber and there is no `AfterHalt` hook. On capable JTAG and cJTAG probes the runtime checks each hart separately. `WAIT_STOP_SNAPSHOT` observes the selected RV32 hart. A switch first uses `SELECT_HART`, whose reply already reports running status. All-stop still reports the hart that hit and halts its peers. For snapshot sessions, a successful ordinary resume triggers an immediate stop check. Subsequent running polls use a 2 ms interval plus scheduling and wire time.
 
 When the snapshot PC matches the stop, the RSP `T` reply includes available `sp`, `ra`, `s0`, `a0` and `a1` using the register numbers from the target description. Explicit `p` and `g` requests still read live registers. Brokered events and sessions with an `AfterHalt` hook retain ordinary stop replies.
 
@@ -170,7 +182,7 @@ Boards such as `HPM6E00EVK` ship with a qualified built-in initialization script
 
 - Pass `--script custom.hpscript` to use your own attach/reset/Flash hooks;
 - Pass `--no-script` to skip built-in board hooks altogether;
-- See the [Board Initialization Script Guide](../probex-script/board/scripts/README.md) ([简体中文](../probex-script/board/scripts/README.zh-CN.md)) for syntax rules and `probex-target:` header examples.
+- See the [Board Initialization Script Guide](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.md) ([简体中文](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.zh-CN.md)) for syntax rules and `probex-target:` header examples.
 
 ---
 

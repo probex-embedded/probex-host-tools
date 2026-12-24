@@ -4,18 +4,18 @@
 
 [![Host tools](https://github.com/probex-embedded/probex-host-tools/actions/workflows/host-tools.yml/badge.svg)](https://github.com/probex-embedded/probex-host-tools/actions/workflows/host-tools.yml)
 
-**面向 ProbeX USB V2.0 调试探针的一体化直连上位机工具套件。**  
-一个便携压缩包即可覆盖 **Arm Cortex-M、RISC-V、WCH、独立 SPI NOR Flash 与多厂商 FPGA** 的烧录、调试、日志与实时监控，提供原生桌面 GUI、命令行工具、GDB Server、AI MCP 服务端及多工具共享守护进程 `probexd`。
+**ProbeX Host Tools 支持通过 USB 或以太网（TCP）连接调试探针。**
+Desktop、CLI、GDB Server 和 MCP 共用调试引擎，可用于 Arm Cortex-M、RISC-V 和 WCH 目标的烧录、调试、日志与实时采样。便携包还包含独立的 SPI NOR 与 FPGA 烧录器。
 
-![ProbeX Desktop 界面预览](desktop/docs/screenshots/debugger.png)
+![ProbeX Desktop 通过 TCP 连接 ProbeX Ethernet，显示网卡、已发现的探针和接口能力（模拟数据）](desktop/docs/screenshots/ethernet.zh-CN.png)
 
-> **首次使用？** 建议直接阅读 [ProbeX 上位机完整使用指南](docs/USER-GUIDE.zh-CN.md)（[English](docs/USER-GUIDE.md)），30 秒完成工具选型、USB 权限配置与首个烧录/调试闭环。
+> [首次连接指南](docs/USER-GUIDE.zh-CN.md#3-5-分钟首次上手自检与认探针) · [扫描局域网和手动连接](desktop/README.zh-CN.md#tcp-连接与局域网发现) · [命令行示例](cli/README.zh-CN.md#probex-ethernet)
 
 ---
 
 ## 为什么选择 ProbeX Host Tools？
 
-相比传统需要拼接多套驱动、烧录器、串口/RTT 终端与调试服务的工具链，ProbeX Host Tools 将整套硬件调试工作流统一到直连 USB V2.0 运行时之上：
+连接本机 USB 探针，或在同一套工具中通过 TCP 访问 ProbeX Ethernet。可用的调试接口、时钟与采样能力取决于探针固件。
 
 - **一套工具打通全栈硬件目标**  
   无需在多个厂商工具间来回切换：单个工具包原生支持 **Arm Cortex-M**（SWD / JTAG）、**RISC-V**（JTAG / cJTAG OScan1）、**WCH**（SDI / RVSWD）、**免 MCU 直连 SPI NOR Flash**（JEDEC / SFDP 识别与烧录）、**多厂商 FPGA**（SRAM/Flash 烧录 + Vivado XVC）、**SEGGER RTT / UART 终端**以及**探针独立 GPIO 控制**。
@@ -41,16 +41,33 @@
 
 解压后请**保持目录结构完整**。每个便携包均包含 `probex-desktop`、独立 SPI / FPGA 烧录器、`probex-cli`、`probex-gdbserver`、`probex-mcp` 及 FPGA 后端（Linux 与 macOS 另含 `probexd`）。当前构建未做发行签名或公证。
 
-> Linux 用户首次使用需配置 udev 规则以实现免 `sudo` 访问 USB，详见 [使用指南 · USB 权限配置](docs/USER-GUIDE.zh-CN.md#23-usb-权限配置)。
+> Linux 下通过 USB 连接时，请先配置 [USB 权限](docs/USER-GUIDE.zh-CN.md#23-系统-usb-权限配置)。仅通过 TCP 连接无需配置 udev。
 
 ### 方式二：源码快速体验（无需连接探针）
 
-在仓库根目录执行以下命令，即可编译并查看 CLI 帮助：
+在仓库根目录初始化锁定版本的 `probex-backend` 子模块后，编译并查看 CLI 帮助。
 
 ```sh
+git submodule update --init --recursive
 cargo build --locked -p probex-cli
 ./target/debug/probex-cli --help
 ```
+
+### 连接探针
+
+打开 `probex-desktop` 的 **调试器** 页。USB 模式会列出本机探针。使用 ProbeX Ethernet 时，切换到 **TCP**，输入 IPv4 地址或可解析的主机名，或选择 **网卡 / 网段** 后点击 **扫描局域网**。默认端口为 `7799`。
+
+也可在终端按连接方式任选一条命令检查固件与接口。请将示例 IP 换成探针的实际地址。以下示例假设 `probex-cli` 已在 `PATH` 中。若使用上一步的编译产物，请将命令名换为 `./target/debug/probex-cli`。
+
+```sh
+# 仅接入一台 USB 探针
+probex-cli --probe any probe-info
+
+# ProbeX Ethernet
+probex-cli --probe tcp://192.168.11.30:7799 probe-info
+```
+
+`probex-cli probes` 和 `any` 只查找 USB 探针。通过 TCP 调试时仍按目标接线选择 JTAG 或 SWD。探针自身的 [UF2 固件更新](cli/README.zh-CN.md#通过-usb-更新-probex-ethernet-固件) 需要 USB。
 
 ---
 
@@ -66,13 +83,13 @@ cargo build --locked -p probex-cli
 | **`probex-mcp`** | AI MCP 服务端 | 让 Claude Code、Cursor、Antigravity、Codex 等 AI 助手安全调试真机、读外设、烧录与采集实时波形 | [简体中文](crates/probex-mcp/README.zh-CN.md) · [English](crates/probex-mcp/README.md) |
 | **`probexd`** | 本地共享守护进程（`probex-runtime`） | 通过租约协调多工具共享同一探针，并由 Desktop 提供前台人工审批 | [Linux 共享调试指南](docs/Linux-Daemon.zh-CN.md) · [完整使用指南](docs/USER-GUIDE.zh-CN.md#场景-e接入-ai-编程助手与人机协同调试probex-mcp--desktop--probexd) |
 
-> **直连 USB vs. 共享守护进程（`probexd`）**：直连 USB 模式下同一时刻仅允许一个进程占用探针；在 Linux/macOS 上启用 `probexd` 后，Desktop、CLI、GDB Server 与 MCP 可通过租约协同共享同一探针。详见 [Linux 共享调试指南](docs/Linux-Daemon.zh-CN.md)。
+> **共享探针**　USB 或 TCP 决定如何连接探针。Linux 和 macOS 上的 [`probexd`](docs/Linux-Daemon.zh-CN.md) 通过本机套接字协调多个客户端的访问。共享网络探针时，各客户端请使用相同的 TCP 地址和端口。
 
 ---
 
 ## 支持的硬件与生态组件
 
-- **探针产品系列**：**ProbeX Lite** USB 产品系列，覆盖 **HSLink Pro v1.2.1**（`profile_id = 3`）与 **akaLink Lite**（`profile_id = 6`）。具体可用能力按连接固件上报的隧道与实例能力自动协商。
+- **探针**包括 ProbeX Ethernet（HPM5E00EVK，`profile_id = 7`）、ProbeX PLUS、板载 ProbeX OB，以及共用 ProbeX Lite USB 产品名的 HSLink Pro v1.2.1（`3`）和 akaLink Lite（`6`）。
 - **芯片与板卡覆盖**：
   - **MCU / SoC**：HPMicro、STM32、NXP（i.MX RT / MCX / LPC / Kinetis）、Renesas RA、GD32 / GD32VF、WCH CH32（支持 `wch-sdi` / `wch-rvswd`，见 [WCH 内核分类](docs/WCH-cores.zh-CN.md)）、Nordic nRF、Infineon PSoC 6、ArteryTek、NSING、XHSC 等，并支持导入外部 CMSIS-Pack / `.flm` / J-Link XML。
   - **外部存储与可编程逻辑**：通用 SPI NOR Flash（JEDEC / SFDP），以及 AMD/Xilinx、Gowin、Lattice、Efinix、Anlogic、Intel/Altera、GateMate、ForgeFPGA 等 FPGA 开发板。
@@ -94,6 +111,7 @@ cargo build --locked -p probex-cli
 
 ```bash
 # 在 ./ 目录下执行
+git submodule update --init --recursive
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
@@ -118,27 +136,28 @@ cargo build --release --locked --bins
 
 ---
 
-## Rust 工作区模块
+## Rust 工作区与后端模块
 
-工作区定义于 [`Cargo.toml`](Cargo.toml)（`edition = "2021"`、`rust-version = "1.87"`、`BSD-3-Clause`），桌面客户端位于独立的 [`desktop/Cargo.toml`](desktop/Cargo.toml)：
+根 [Cargo 工作区](Cargo.toml) 和 [Desktop 工作区](desktop/Cargo.toml) 都依赖 [probex-backend](https://github.com/probex-embedded/probex-backend) 子模块。下表同时列出前端与后端的主要组件。
 
 | Crate | 类型 | 职责说明 | 文档 |
 |---|---|---|---|
 | `probex-cli` | 可执行程序 | 探针诊断、交互式/自动化调试、内存读写、Flash 烧录、RTT 与 GPIO | [简体中文](cli/README.zh-CN.md) · [English](cli/README.md) |
-| `probex-gdbserver` | 可执行程序 + 库 | 直连 USB GDB RSP 调试服务，内置 Flash 烧录引擎与 `.hpscript` 板级脚本 | [简体中文](crates/probex-gdbserver/README.zh-CN.md) · [English](crates/probex-gdbserver/README.md) |
+| `probex-gdbserver` | 可执行程序 + 库 | 支持 USB 与 TCP 探针的 GDB RSP 调试服务，内置 Flash 烧录引擎与 `.hpscript` 板级脚本 | [简体中文](crates/probex-gdbserver/README.zh-CN.md) · [English](crates/probex-gdbserver/README.md) |
 | `probex-mcp` | 可执行程序 + 库 | 面向 AI 的 MCP 服务端（stdio / Streamable HTTP），提供 29 个安全标注工具 | [简体中文](crates/probex-mcp/README.zh-CN.md) · [English](crates/probex-mcp/README.md) |
 | `probex-runtime` | 库 + `probexd` | 统一会话引擎、客户端运行时与本地多工具共享守护进程 `probexd` | — |
-| `probex-core` | 库 | 基于 `nusb` 的 USB V2.0 驱动、协议编解码以及 ARM / RISC-V / WCH / Raw / cJTAG / RTT 核心引擎 | [INTERFACE.md](crates/probex-core/INTERFACE.md) |
+| `probex-transport-native` | 库 | 基于 `nusb` 的 USB 传输、TCP 和 Unix 流代理 | [后端集成](https://github.com/probex-embedded/probex-backend/blob/main/docs/INTEGRATION.md) |
+| `probex-core` | 库 | ProbeX V2.0 协议编解码与 Arm / RISC-V / WCH / Raw / cJTAG / RTT 调试引擎 | [INTERFACE.md](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-core/INTERFACE.md) |
 | `probex-proto` | 库 | 上位机共享协议、会话、目标状态、电气控制与结构化错误类型 | — |
 | `probex-cortex` | 库 | 可移植 Cortex-M 镜像解析、CMSIS DFP / FLM 与 Flash 烧录引擎 | — |
 | `probex-devices` | 库 | 独立 SPI NOR 与 FPGA 烧录引擎及离线器件目录 | — |
 | `probex-symbols` | 库 | ELF/DWARF 符号、SEGGER RTT 符号定位与 CMSIS-SVD 外设解析服务 | — |
-| `probex-script` | 库 | 器件无关的 `.hpscript` 目标初始化脚本解析器与虚拟机 | [简体中文](docs/hpscript.zh-CN.md) · [English](docs/hpscript.md)（[HPM 板级脚本](crates/probex-script/board/scripts/README.zh-CN.md)） |
+| `probex-script` | 库 | 器件无关的 `.hpscript` 目标初始化脚本解析器与虚拟机 | [简体中文](docs/hpscript.zh-CN.md) · [English](docs/hpscript.md)（[HPM 板级脚本](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-script/board/scripts/README.zh-CN.md)） |
 | `probex-device-picker` | 库 | CLI 与 GDB Server 共用的图形化目标搜索选择窗口 | — |
-| `probex-targets` | 库 | CLI / GDB / Desktop 共用的 RISC-V 目标板卡目录与连接配置 | [目录](crates/probex-targets/boards.json) |
+| `probex-targets` | 库 | CLI / GDB / Desktop 共用的 RISC-V 目标板卡目录与连接配置 | [目录](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-targets/boards.json) |
 | `rsp` | 库 | GDB Remote Serial Protocol (RSP) 服务端/客户端编解码器 | — |
 | `hpm-rtt` | 库 | HPMicro 目标芯片软件 SEGGER RTT 辅助传输库 | — |
-| `rv32-breakpoint-step` | 库 | RV32 断点替换与单步指令规划库 | [说明文档](crates/rv32-breakpoint-step/README.md) |
+| `rv32-breakpoint-step` | 库 | RV32 断点替换与单步指令规划库 | [说明文档](https://github.com/probex-embedded/probex-backend/blob/main/crates/rv32-breakpoint-step/README.md) |
 
 ---
 

@@ -8,7 +8,7 @@ The [project license](LICENSE) covers original ProbeX code. Preserve upstream no
 
 | Component / 组件 | Source and terms / 来源与条款 |
 | --- | --- |
-| Berkeley SoftFloat 3e | [Origin and hashes](crates/rv32-breakpoint-step/vendor/softfloat-3e/ORIGIN.md) · [BSD terms](crates/rv32-breakpoint-step/vendor/softfloat-3e/COPYING.txt) |
+| Berkeley SoftFloat 3e | [Origin and hashes](https://github.com/probex-embedded/probex-backend/blob/main/crates/rv32-breakpoint-step/vendor/softfloat-3e/ORIGIN.md) · [BSD terms](https://github.com/probex-embedded/probex-backend/blob/main/crates/rv32-breakpoint-step/vendor/softfloat-3e/COPYING.txt) |
 | Flash algorithms and device data / 烧录算法及器件数据 | [Asset directory](desktop/assets/) · [pyOCD](desktop/assets/pyocd-catalog-NOTICE.txt) · [Nordic](desktop/assets/nordic-dfp-LICENSE.txt) · [NXP](desktop/assets/nxp-expanded-NOTICE.txt) · [ST](desktop/assets/stm32-expanded-NOTICE.txt) · [Renesas](desktop/assets/renesas-ra8-NOTICE.txt) · [WCH](desktop/assets/wch-f1-NOTICE.txt) |
 | SPI NOR and FPGA | [SPI NOR](desktop/assets/spi-nor-NOTICE.txt) · [openFPGALoader and bridges](desktop/assets/fpga/NOTICE.txt) |
 | Integration patches / 集成补丁 | [Patch sets](patches/) for [OpenOCD](https://github.com/openocd-org/openocd), [probe-rs](https://github.com/probe-rs/probe-rs) and [openFPGALoader](https://github.com/trabucayre/openFPGALoader). Check the license of each upstream tree before distributing a patched build. |

@@ -8,7 +8,7 @@
 
 ## Client Configuration (Claude Code / Cursor / Antigravity / Codex)
 
-Run `probex-mcp --print-config --readonly --daemon off` in your project directory to print an stdio `mcpServers` entry with an absolute executable path. Local artifact paths are unrestricted by default. Supply absolute paths for custom `--allow-artifact-root` options. Printing the entry opens no USB devices and changes no configuration files. For [Linux session sharing](../../docs/Linux-Daemon.md), select `--daemon required` and pass `"lease":"observe"` to `probex_session_open` to join a live RISC-V session.
+Run `probex-mcp --print-config --readonly --daemon off` in your project directory to print an stdio `mcpServers` entry with an absolute executable path. Local artifact paths are unrestricted by default. Supply absolute paths for custom `--allow-artifact-root` options. Printing the entry opens no probe and changes no configuration files. For [Linux session sharing](../../docs/Linux-Daemon.md), select `--daemon required` and pass `"lease":"observe"` to `probex_session_open` to join a live RISC-V session.
 
 Add `probex` to your client's MCP server configuration:
 
@@ -24,11 +24,27 @@ Add `probex` to your client's MCP server configuration:
 ```
 
 - **Standalone build**: `default` features are minimal for library embedding; build standalone deployments with `cargo build -p probex-mcp --features cortex-m-bundled,http`.
-- **Selecting a probe**: `--probe` defaults to `any` (auto-picks when one probe is connected). With multiple probes attached, pass a full USB serial number or `BUS:ADDR` handle (such as `"1:17"`) in `--probe` or in per-tool `probe` arguments. Serial selectors resolve against the live USB inventory after replugs.
+- **USB selection** — `--probe any` matches a single USB probe. For multiple probes, use a full USB serial or `BUS:ADDR` handle (such as `1:17`). Serial selectors survive replugs.
 - **Toolset selection**: `--toolset full|core|debug` sets the initial exposed tools (`full`: all 29 tools; `core`: 26 tools omitting low-level `probex_jtag_raw`/`probex_cjtag_oscan1`/`probex_riscv_dmi`; `debug`: 19 core debug/flash/RTT/symbol/fault/SVD/periodic tools to reduce schema tokens). Unless `--lock-toolset` is set, `probex_session_manage(action="set_toolset")` can switch toolsets dynamically (even under `--readonly`, emitting `notifications/tools/list_changed`) and opening a `raw` session unlocks raw link tools automatically (`core` stays capped against escalating to `full`). Calling unknown or toolset-disabled tools returns JSON-RPC `-32602`.
 - **Daemon & artifact sandbox**: `--daemon auto|required|off|<path>` selects `probexd`; `auto` never starts a daemon. Local `--readonly`, power, bootloader, erase-chip, flash-range, and `--allow-artifact-root` flags can only tighten the policy. Canonicalized `--allow-artifact-root` checks confine firmware images, ELF/SVD artifacts, memory read/write files, RTT payloads/exports, periodic dumps, SPI captures, and view presets/recordings/ELFs.
 - **Streamable HTTP**: build with `--features http` and use `--transport http --bind 127.0.0.1 --port 8765`; HTTP authenticates Bearer tokens and enforces loopback `Origin` / unauthenticated loopback `Host` checks (DNS-rebinding defense) before method/path routing, echoes `MCP-Protocol-Version`, issues and validates `Mcp-Session-Id` (`DELETE /mcp` terminates active sessions with `204` and invalidates the ID), handles `notifications/cancelled` out-of-band (`202`) during blocking tool calls, and requires `--auth-token` when binding non-loopback addresses.
 - **Library embedding**: `probex-mcp` exports `McpServer`, `McpPolicy`, `ApprovalHook` and `AuditEvent` for Desktop or other native hosts.
+
+### ProbeX Ethernet
+
+Use `--probe` to set the default probe address. This command only prints a read-only stdio configuration. Install it in your client before checking connectivity.
+
+```sh
+probex-mcp --print-config --readonly --probe tcp://192.168.11.30:7799
+```
+
+The `list` action of `probex_probe_discover` enumerates USB probes only. Use `status` for a network probe and pass the same `probe` to `probex_session_open`. You can omit `probe` if the TCP endpoint is already the default.
+
+```json
+{"action":"status","probe":"tcp://192.168.11.30:7799"}
+```
+
+Desktop’s generated stdio configuration uses the selected probe. Its embedded HTTP service defaults to `any`, so specify the network address in tool arguments. `--transport http` and `--port 8765` configure the MCP client connection. The probe uses its own TCP port.
 
 ---
 
@@ -50,7 +66,7 @@ Add `probex` to your client's MCP server configuration:
 
 | Tool | Role |
 |---|---|
-| `probex_probe_discover` | Read-only probe enumeration, capabilities, firmware build info, USB diagnostics, and VTref/IO telemetry |
+| `probex_probe_discover` | Read-only USB enumeration, USB or TCP probe status, capabilities, firmware build info, USB diagnostics, and VTref/IO telemetry |
 | `probex_probe_power_set` | High-risk target voltage control; requires explicit policy opt-in or foreground approval |
 | `probex_probe_bootloader` | High-risk probe bootloader entry; requires explicit policy opt-in or foreground approval |
 | `probex_session_open` | Open `riscv`, `arm_swd`, `arm_jtag`, or `raw` (pins-only JTAG/cJTAG) sessions |

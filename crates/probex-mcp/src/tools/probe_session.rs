@@ -18,7 +18,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "probex_probe_discover",
-            description: "Discover attached ProbeX probes, transports, clocks, firmware info, USB diagnostics, VTref/IO status, and native Cortex-M/RV32 caps.",
+            description: "List USB probes or inspect a USB or TCP probe's transports, clocks, firmware, USB diagnostics, VTref/IO status, and native Cortex-M/RV32 caps. For Ethernet use action='status' with a tcp://HOST:PORT probe.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -27,8 +27,8 @@ pub fn specs() -> Vec<ToolSpec> {
                         "enum": ["list", "status", "capabilities", "firmware_info", "usb_diagnostics", "electrical"],
                         "default": "list"
                     },
-                    "probe": { "type": "string", "description": "USB serial, BUS:ADDR, or 'any'" },
-                    "session_id": { "type": "integer", "description": "Inspect probe via open session without claiming USB" },
+                    "probe": { "type": "string", "description": "tcp://HOST:PORT for Ethernet, or USB serial, BUS:ADDR or 'any' for USB" },
+                    "session_id": { "type": "integer", "description": "Inspect the probe via an open session" },
                 }
             }),
             annotations: ToolAnnotations::read_only(),
@@ -71,7 +71,7 @@ pub fn specs() -> Vec<ToolSpec> {
                         "enum": ["riscv", "arm_swd", "arm_jtag", "raw"],
                         "default": "riscv"
                     },
-                    "probe": { "type": "string" },
+                    "probe": { "type": "string", "description": "tcp://HOST:PORT for Ethernet, or USB serial, BUS:ADDR or 'any' for USB" },
                     "transport": {
                         "type": "string",
                         "enum": ["jtag", "cjtag", "wch_sdi", "wch_rvswd", "jtag4_wire", "cjtag2_wire_oscan1"],

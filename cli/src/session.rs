@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! In-process ProbeX USB session wrapper for `probex-cli`.
+//! ProbeX runtime session wrapper for `probex-cli`.
 
 use probex_proto::{
     ClientError, DaemonError, IpcRequest, IpcResponse, LeaseType, SessionConfig, SessionId,
@@ -17,7 +17,7 @@ fn probe_is_still_releasing(error: &DaemonError) -> bool {
     )
 }
 
-/// Direct runtime handle with no attached target session.
+/// Runtime handle with no attached target session.
 pub struct Connection {
     client: RuntimeClient,
 }
@@ -35,7 +35,7 @@ impl Connection {
     }
 }
 
-/// An attached direct-USB session.
+/// An attached target session on a USB or TCP probe.
 pub struct Session {
     client: RuntimeClient,
     id: SessionId,

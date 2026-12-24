@@ -1,7 +1,7 @@
 [package]
 name = "probex-runtime"
 version = "0.2.1"
-description = "In-process direct-USB ProbeX session engine and client runtime"
+description = "ProbeX USB and TCP session engine, client runtime and local daemon"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

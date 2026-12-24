@@ -89,7 +89,7 @@ jobs:
           curl -fsSL --retry 3 https://codeload.github.com/trabucayre/openFPGALoader/tar.gz/ea44bb1beab9057da40815ef34df3e5b05938e76 -o loader.tar.gz
           args=(--fpga-archive loader.tar.gz)
           if [[ "$RUNNER_OS" == Windows ]]; then
-            curl -fsSL --retry 3 https://zlib.net/zlib-1.4.tar.gz -o zlib.tar.gz
+            curl -fsSL --retry 3 https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz -o zlib.tar.gz
             export PATH="$(cygpath -u '${{ steps.msys.outputs.msys2-location }}')/clang64/bin:$PATH"
             export CMAKE_GENERATOR=Ninja
             printf 'set(CMAKE_C_COMPILER clang)\nset(CMAKE_CXX_COMPILER clang++)\n' > clang.cmake

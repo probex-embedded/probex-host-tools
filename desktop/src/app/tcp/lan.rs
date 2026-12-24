@@ -3,15 +3,21 @@
 use ipnet::Ipv4Net;
 use socket2::{Domain, Socket, Type};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+// One budget for the entire click, including virtual adapters and IPv4 aliases.
+const WORKERS: usize = 32;
+const MAX_CHECKS: usize = 1024;
+const SCAN_TIME: Duration = Duration::from_secs(12);
+const TIMEOUT: Duration = Duration::from_millis(350);
 
 #[derive(Clone, Debug, PartialEq, Eq, Ord, PartialOrd)]
 pub(crate) struct Interface {
@@ -20,6 +26,12 @@ pub(crate) struct Interface {
 }
 
 impl Interface {
+    pub(super) fn scan_net(&self) -> Ipv4Net {
+        Ipv4Net::new(self.local.addr(), self.local.prefix_len().max(24))
+            .unwrap()
+            .trunc()
+    }
+
     pub(in crate::app) fn label(&self) -> String {
         format!(
             "{} · {} · {}",
@@ -108,12 +120,19 @@ pub(super) fn interfaces() -> Result<Vec<Interface>, String> {
 #[derive(Default)]
 pub(crate) struct Lan {
     pub(in crate::app) interfaces: Vec<Interface>,
+    // None means all active IPv4 interfaces, including after a refresh.
     pub(in crate::app) selected: Option<Interface>,
     pub(super) error: Option<String>,
     pub(in crate::app) scan: Option<Arc<Scan>>,
 }
 
 impl Lan {
+    pub(super) fn adapters(&self) -> &[Interface] {
+        self.selected
+            .as_ref()
+            .map_or(&self.interfaces, std::slice::from_ref)
+    }
+
     pub(super) fn install(&mut self, result: Result<Vec<Interface>, String>) {
         self.scan = None;
         self.error = None;
@@ -124,10 +143,10 @@ impl Lan {
                 Vec::new()
             }
         };
-        if !self
+        if self
             .selected
             .as_ref()
-            .is_some_and(|i| self.interfaces.contains(i))
+            .is_some_and(|i| !self.interfaces.contains(i))
         {
             self.selected = if self.interfaces.len() == 1 {
                 self.interfaces.first().cloned()
@@ -139,7 +158,7 @@ impl Lan {
 
     pub(super) fn cancel(&mut self) {
         if let Some(scan) = self.scan.take() {
-            scan.stop.store(true, Ordering::Relaxed);
+            scan.stop();
         }
     }
 }
@@ -150,21 +169,65 @@ impl Drop for Lan {
     }
 }
 
+// Take one host per adapter per round, so a slow or large subnet cannot hold
+// up the others. Keep separate paths to overlapping networks, but don't send
+// duplicate requests via multiple IPv4 aliases of the same interface.
+fn targets<'a>(
+    adapters: &'a [Interface],
+    live: &[Interface],
+) -> (Vec<(&'a Interface, Ipv4Addr)>, bool) {
+    let local: BTreeSet<_> = live.iter().map(|i| i.local.addr()).collect();
+    let mut ranges: Vec<_> = adapters.iter().map(|i| (i, i.scan_net().hosts())).collect();
+    let mut seen = BTreeSet::new();
+    let mut jobs = Vec::new();
+    loop {
+        let before = jobs.len();
+        for (interface, hosts) in &mut ranges {
+            if let Some(ip) =
+                hosts.find(|ip| !local.contains(ip) && seen.insert((interface.name.as_str(), *ip)))
+            {
+                if jobs.len() == MAX_CHECKS {
+                    return (jobs, true);
+                }
+                jobs.push((*interface, ip));
+            }
+        }
+        if jobs.len() == before {
+            return (jobs, false);
+        }
+    }
+}
+
 const GET_NONCE: &[u8] = &[0, 0, 1, 0, 0, 0, 7, 0];
 // V2 only, no options, 1024-byte receive window.
 const HELLO: &[u8] = &[0, 0, 2, 0, 5, 0, 1, 0, 2, 2, 0, 0, 4];
 const GET_FIRMWARE_INFO: &[u8] = &[0, 0, 3, 0, 0, 0, 0x0b, 0];
 
-// Keep discovery on the socket bound to the selected interface. Check the
-// complete V2 frame before trusting any fields in its body.
-fn control<'a>(
-    stream: &mut (impl Read + Write),
-    request: &[u8],
-    buf: &'a mut [u8],
-) -> io::Result<&'a [u8]> {
+// A socket read timeout alone resets on every partial read. Bound the
+// entire reply even if a peer keeps sending single bytes.
+fn read_until(stream: &mut TcpStream, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    while !buf.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(buf) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => buf = &mut buf[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+// Check the complete V2 frame before trusting any fields in its body.
+fn control<'a>(stream: &mut TcpStream, request: &[u8], buf: &'a mut [u8]) -> io::Result<&'a [u8]> {
     stream.write_all(request)?;
+    let deadline = Instant::now() + TIMEOUT;
     let mut header = [0; 8];
-    stream.read_exact(&mut header)?;
+    read_until(stream, &mut header, deadline)?;
     let len = usize::from(u16::from_le_bytes([header[4], header[5]]));
     if header[..4] != [0, 1, request[2], request[3]]
         || header[6..] != [request[6], 0]
@@ -172,11 +235,11 @@ fn control<'a>(
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    stream.read_exact(&mut buf[..len])?;
+    read_until(stream, &mut buf[..len], deadline)?;
     Ok(&buf[..len])
 }
 
-fn idle_profile(stream: &mut (impl Read + Write)) -> Option<u8> {
+fn idle_profile(stream: &mut TcpStream) -> Option<u8> {
     let mut buf = [0; 1024];
     let hello = control(stream, HELLO, &mut buf).ok()?;
     if !matches!(hello.len(), 9 | 13) || hello[0] != 2 {
@@ -192,7 +255,7 @@ fn idle_profile(stream: &mut (impl Read + Write)) -> Option<u8> {
     (strings.len() == n || strings.len() == n + 3).then_some(profile)
 }
 
-fn discover_profile(stream: &mut (impl Read + Write)) -> io::Result<Option<u8>> {
+fn discover_profile(stream: &mut TcpStream) -> io::Result<Option<u8>> {
     // GET_SESSION_NONCE is allowed before HELLO. A nonzero nonce means a
     // session already exists. Never take it over to obtain a display name.
     let mut nonce = [0; 4];
@@ -204,12 +267,10 @@ fn discover_profile(stream: &mut (impl Read + Write)) -> io::Result<Option<u8>> 
 }
 
 fn discover(socket: Socket, ip: Ipv4Addr) -> io::Result<Option<u8>> {
-    let timeout = Duration::from_millis(350);
     let addr = SocketAddrV4::new(ip, 7799);
-    socket.connect_timeout(&addr.into(), timeout)?;
+    socket.connect_timeout(&addr.into(), TIMEOUT)?;
     let mut stream = TcpStream::from(socket);
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
     discover_profile(&mut stream)
 }
 
@@ -217,6 +278,8 @@ fn discover(socket: Socket, ip: Ipv4Addr) -> io::Result<Option<u8>> {
 pub(crate) struct Scan {
     stop: AtomicBool,
     done: AtomicUsize,
+    total: AtomicUsize,
+    limited: AtomicBool,
     pub(super) found: Mutex<BTreeMap<Ipv4Addr, super::ProbeInfo>>,
 }
 
@@ -224,7 +287,14 @@ impl Scan {
     pub(in crate::app) fn record(&self, ip: Ipv4Addr, profile: Option<u8>) {
         if let Some(mut probe) = super::endpoint(&ip.to_string()) {
             super::identify(&mut probe, profile);
-            self.found.lock().unwrap().insert(ip, probe);
+            // An overlapping path may see a busy session while the first
+            // path reads the profile. Never replace a known name with TCP.
+            let mut found = self.found.lock().unwrap();
+            if probe.label == super::TCP_PRODUCT {
+                found.entry(ip).or_insert(probe);
+            } else {
+                found.insert(ip, probe);
+            }
         }
     }
 
@@ -250,48 +320,97 @@ impl Scan {
         self.done.load(Ordering::Relaxed)
     }
 
-    pub(super) fn run(&self, interface: Interface) -> Result<(), String> {
+    pub(super) fn total(&self) -> usize {
+        self.total.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn limited(&self) -> bool {
+        self.limited.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn run(&self, mut adapters: Vec<Interface>) -> Result<(), String> {
+        let deadline = Instant::now() + SCAN_TIME;
         let live = interfaces()?;
-        if !live.contains(&interface) {
-            return Err(format!("{} unavailable", interface.label()));
+        let mut errors = BTreeSet::new();
+        adapters.retain(|i| {
+            if !live.contains(i) {
+                errors.insert(i.label());
+                return false;
+            }
+            if let Err(e) = i.socket() {
+                errors.insert(format!("{} · {e}", i.name));
+                return false;
+            }
+            true
+        });
+        let (jobs, limited) = targets(&adapters, &live);
+        self.limited.store(limited, Ordering::Relaxed);
+        let failures = Mutex::new(errors);
+        self.check_targets(&jobs, deadline, |interface, ip| match interface.socket() {
+            Ok(socket) => self.check_one(socket, ip),
+            Err(e) => {
+                failures
+                    .lock()
+                    .unwrap()
+                    .insert(format!("{} · {e}", interface.name));
+            }
+        });
+        let errors = failures.into_inner().unwrap();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.into_iter().collect::<Vec<_>>().join(", "))
         }
-        let hosts = Mutex::new(
-            interface
-                .local
-                .hosts()
-                .filter(|ip| !live.iter().any(|i| i.local.addr() == *ip)),
-        );
+    }
+
+    fn check_targets(
+        &self,
+        jobs: &[(&Interface, Ipv4Addr)],
+        deadline: Instant,
+        check: impl Fn(&Interface, Ipv4Addr) + Sync,
+    ) {
+        self.total.store(jobs.len(), Ordering::Relaxed);
+        let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            let mut jobs = Vec::new();
-            for _ in 0..24 {
-                jobs.push(scope.spawn(|| -> io::Result<()> {
-                    while !self.stop.load(Ordering::Relaxed) {
-                        let Some(ip) = hosts.lock().unwrap().next() else {
+            for _ in 0..WORKERS.min(jobs.len()) {
+                scope.spawn(|| {
+                    while !self.stopped() {
+                        let Some(&(interface, ip)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                        else {
                             break;
                         };
-                        self.check_one(interface.socket()?, ip);
+                        if Instant::now() >= deadline {
+                            self.limited.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        check(interface, ip);
                         self.done.fetch_add(1, Ordering::Relaxed);
                     }
-                    Ok(())
-                }));
+                });
             }
-            for job in jobs {
-                job.join().unwrap().map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        })
+        });
+    }
+}
+
+#[cfg(test)]
+pub(in crate::app) fn adapter(name: &str, addr: &str) -> Interface {
+    Interface {
+        name: name.into(),
+        local: addr.parse().unwrap(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn adapter(name: &str, addr: &str) -> Interface {
-        Interface {
-            name: name.into(),
-            local: addr.parse().unwrap(),
-        }
-    }
     #[test]
     fn selection_tracks_interface_and_prefix_not_list_position() {
         let a = adapter("eth0", "192.168.3.17/23");
@@ -299,14 +418,97 @@ mod tests {
         assert_eq!(a.label(), "eth0 · 192.168.3.17 · 192.168.2.0/23");
         assert_eq!(b.local.trunc().to_string(), "192.168.3.0/25");
         let mut lan = Lan::default();
+        lan.install(Ok(vec![a.clone()]));
         lan.install(Ok(vec![a.clone(), b.clone()]));
         assert!(lan.selected.is_none());
+        assert_eq!(lan.adapters(), &[a.clone(), b.clone()]);
         lan.selected = Some(a.clone());
         lan.install(Ok(vec![b.clone(), a.clone()]));
+        assert_eq!(lan.adapters(), std::slice::from_ref(&a));
         assert_eq!(lan.selected, Some(a));
         lan.install(Ok(vec![b.clone()]));
         assert_eq!(lan.selected, Some(b));
     }
+
+    #[test]
+    fn big_subnets_stay_local_and_small_subnets_never_expand() {
+        for (addr, net, count) in [
+            ("10.42.17.31/8", "10.42.17.0/24", 253),
+            ("172.18.19.10/16", "172.18.19.0/24", 253),
+            ("192.168.3.130/23", "192.168.3.0/24", 253),
+            ("10.7.8.9/24", "10.7.8.0/24", 253),
+            ("10.7.8.131/25", "10.7.8.128/25", 125),
+            ("10.7.8.6/30", "10.7.8.4/30", 1),
+            ("10.7.8.6/31", "10.7.8.6/31", 1),
+        ] {
+            let live = [adapter("eth0", addr)];
+            let (jobs, limited) = targets(&live, &live);
+            assert_eq!(live[0].scan_net().to_string(), net);
+            assert!(!limited);
+            assert_eq!(jobs.len(), count);
+            assert!(jobs
+                .iter()
+                .all(|(i, ip)| i.scan_net().contains(ip) && i.local.addr() != *ip));
+        }
+    }
+
+    #[test]
+    fn all_interfaces_share_one_budget_and_alternate_from_the_first_round() {
+        let live: Vec<_> = (0..12)
+            .map(|n| adapter(&format!("eth{n}"), &format!("10.{n}.1.2/8")))
+            .collect();
+        let (jobs, limited) = targets(&live, &live);
+        assert!(limited);
+        assert_eq!(jobs.len(), MAX_CHECKS);
+        for (index, (interface, ip)) in jobs.iter().enumerate() {
+            assert_eq!(*interface, &live[index % live.len()]);
+            assert!(interface.scan_net().contains(ip));
+        }
+    }
+
+    #[test]
+    fn aliases_skip_local_addresses_and_overlapping_paths_merge_profiles() {
+        let live = [
+            adapter("eth0", "192.168.2.1/29"),
+            adapter("eth0", "192.168.2.2/29"),
+            adapter("wlan0", "192.168.2.3/29"),
+        ];
+        let (jobs, _) = targets(&live, &live);
+        assert_eq!(jobs.len(), 6);
+        assert!(jobs.iter().all(|(_, ip)| (4..=6).contains(&ip.octets()[3])));
+        assert_eq!(targets(&live[..1], &live).0.len(), 3);
+        let scan = Scan::default();
+        scan.check_targets(&jobs, Instant::now() + SCAN_TIME, |i, ip| {
+            scan.record(ip, (i.name == "wlan0").then_some(16));
+        });
+        assert_eq!(scan.progress(), 6);
+        let found = scan.found.lock().unwrap();
+        assert_eq!(found.len(), 3);
+        assert!(found.values().all(|p| p.label == "ProbeX WiFi"));
+    }
+
+    #[test]
+    fn deadline_and_stop_interrupt_all_interfaces_without_losing_results() {
+        let live = [
+            adapter("lan", "192.168.11.20/24"),
+            adapter("wifi", "192.168.100.10/24"),
+        ];
+        let (jobs, _) = targets(&live, &live);
+        let expired = Scan::default();
+        expired.check_targets(&jobs, Instant::now(), |_, _| panic!("expired"));
+        assert!(expired.limited());
+        assert_eq!(expired.progress(), 0);
+        let scan = Scan::default();
+        scan.check_targets(&jobs, Instant::now() + SCAN_TIME, |_, ip| {
+            scan.record(ip, Some(7));
+            scan.stop();
+        });
+        assert!(scan.stopped());
+        assert!((1..=WORKERS).contains(&scan.progress()));
+        assert_eq!(scan.total(), 506);
+        assert_eq!(scan.found.lock().unwrap().len(), scan.progress());
+    }
+
     #[test]
     #[ignore = "requires a live IPv4 interface"]
     fn source_binding_matches_the_selected_interface() {

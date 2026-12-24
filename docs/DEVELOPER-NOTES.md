@@ -22,7 +22,7 @@ This document collects release packaging rules, board-specific hardware notes, l
 ### ProbeX Ethernet
 
 - `firmware.profile_id = 7` identifies `hpm5e00evk`. `probex-transport-native` resolves `tcp://HOST:PORT` without USB enumeration. `probexd` keys network probes by URI. Different hostnames, IPs and a USB serial can refer to one device, so use the same URI across clients.
-- [Desktop discovery](../desktop/src/app/tcp/lan.rs) checks the selected IPv4 subnet for ProbeX replies on TCP `7799`, skipping local addresses. Manual connections are independent of discovery and can use other ports.
+- [Desktop discovery](../desktop/src/app/tcp/lan.rs) checks TCP `7799` on all active IPv4 interfaces by default or on one selected interface. It skips local addresses, limits each subnet to the local `/24` or smaller and takes one address per interface per round. Up to 32 workers share 1,024 checks and a 12-second deadline for starting new checks. Manual connections are independent of discovery and can use other ports.
 - From `desktop/`, run `cargo test --locked --bin probex-desktop tcp` to check address parsing, USB/TCP switching, protocol replies and UI behavior. Hardware tests are ignored by default. To check a known, idle ProbeX Ethernet, substitute its IP in `PROBEX_TCP_HIL=tcp://192.168.11.30:7799 cargo test --locked --bin probex-desktop desktop_tcp_inspect -- --ignored`.
 
 ### ProbeX Lite Family & akaLink Lite Level Shifters

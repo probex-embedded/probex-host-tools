@@ -35,6 +35,43 @@ fn debugger_shows_address_and_lan_discovery_only_in_tcp_mode() {
 }
 
 #[test]
+fn all_interfaces_lists_both_networks_and_explains_large_subnets() {
+    use crate::app::tcp::lan::{adapter, Scan};
+    let ctx = test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.page = Page::Debugger;
+    app.tcp_mode = true;
+    app.lan.interfaces = vec![
+        adapter("eth0", "10.23.4.20/8"),
+        adapter("wlan0", "192.168.100.10/24"),
+    ];
+    let scan = Arc::new(Scan::default());
+    scan.record("10.23.4.30".parse().unwrap(), Some(7));
+    scan.record("192.168.100.12".parse().unwrap(), Some(16));
+    app.lan.scan = Some(scan);
+    for language in [Language::Chinese, Language::English] {
+        app.prefs.language = language;
+        let page = text_shapes(&render_settled(&mut app, &ctx, [1024., 768.]));
+        for label in [
+            language.t("All interfaces (2)", "所有网卡 (2)"),
+            "ProbeX Ethernet",
+            "tcp://10.23.4.30:7799",
+            "ProbeX WiFi",
+            "tcp://192.168.100.12:7799",
+        ] {
+            assert!(
+                page.iter()
+                    .any(|(text, rect, clip)| text == label && clip.intersects(*rect)),
+                "{label}"
+            );
+        }
+        assert!(page.iter().any(|(text, _, _)| text.contains("/24")));
+        assert!(app.hardware.is_none() && app.selected.is_empty());
+    }
+}
+
+#[test]
 fn discovered_probe_is_listed_without_a_previous_connection() {
     let ctx = test_ctx();
     let mut app = mock_app(&ctx);

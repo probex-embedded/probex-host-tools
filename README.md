@@ -55,7 +55,7 @@ cargo build --locked -p probex-cli
 
 ### Connect a probe
 
-Open **Debugger** in `probex-desktop`. USB mode lists local probes. For ProbeX Ethernet, switch to **TCP** and enter an IPv4 address or resolvable hostname, or choose **Interface / subnet** and click **Scan LAN**. The default port is `7799`.
+Open **Debugger** in `probex-desktop`. USB mode lists local probes. For ProbeX WiFi or ProbeX Ethernet, switch to **TCP** and click **Scan LAN** to search all interfaces by default. You can also choose one interface or enter an IPv4 address or resolvable hostname. The default port is `7799`.
 
 To check firmware and capabilities, run the command for your connection. Replace the example IP with the probe’s address. These examples assume `probex-cli` is on your `PATH`. For the source build above, use `./target/debug/probex-cli`.
 

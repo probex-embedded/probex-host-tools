@@ -314,7 +314,8 @@ impl App {
         }
         if let Some(addr) = id.strip_prefix("tcp://") {
             if !self.devices.iter().any(|p| p.id == id) {
-                if let Some(probe) = super::tcp::endpoint(&id) {
+                let scanned = self.discovered_probes().into_iter().find(|p| p.id == id);
+                if let Some(probe) = scanned.or_else(|| super::tcp::endpoint(&id)) {
                     self.devices.push(probe);
                 }
             }

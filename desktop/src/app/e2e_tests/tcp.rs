@@ -42,21 +42,37 @@ fn discovered_probe_is_listed_without_a_previous_connection() {
     app.page = Page::Debugger;
     app.tcp_mode = true;
     let scan = Arc::new(crate::app::tcp::lan::Scan::default());
-    scan.found
-        .lock()
-        .unwrap()
-        .push("192.0.2.7".parse().unwrap());
+    scan.record("192.0.2.7".parse().unwrap(), Some(16));
+    scan.record("192.0.2.10".parse().unwrap(), Some(7));
+    scan.record("192.0.2.11".parse().unwrap(), None);
     app.lan.scan = Some(scan);
     let shapes = render_settled(&mut app, &ctx, [1024., 768.]);
     let texts = text_shapes(&shapes);
     assert!(texts
         .iter()
         .any(|(text, _, _)| text == "tcp://192.0.2.7:7799"));
+    assert!(texts.iter().any(|(text, _, _)| text == "ProbeX WiFi"));
+    assert!(texts.iter().any(|(text, _, _)| text == "ProbeX Ethernet"));
+    assert!(texts.iter().any(|(text, _, _)| text == "ProbeX TCP"));
+    let menu: Vec<_> = app
+        .discovered_probes()
+        .iter()
+        .map(crate::app::tcp::label)
+        .collect();
+    assert_eq!(
+        menu,
+        [
+            "ProbeX WiFi · 192.0.2.7:7799",
+            "ProbeX Ethernet · 192.0.2.10:7799",
+            "ProbeX TCP · 192.0.2.11:7799"
+        ]
+    );
     assert!(app.selected.is_empty());
     assert!(app.devices.is_empty());
     app.select_probe("tcp://192.0.2.7:7799".into());
-    assert!(app.discovered_probes().is_empty());
+    assert_eq!(app.discovered_probes().len(), 2);
     assert_eq!(app.selected_debugger().unwrap().id, app.selected);
+    assert_eq!(app.selected_debugger().unwrap().label, "ProbeX WiFi");
 }
 
 #[test]
@@ -89,6 +105,22 @@ fn esp32c6_wifi_pinout_renders_real_probe() {
     app.runtime = RuntimeClient::open();
     app.page = Page::Debugger;
     let endpoint = std::env::var("PROBEX_TCP_HIL").unwrap();
+    if let Some(ip) = endpoint
+        .trim_start_matches("tcp://")
+        .strip_suffix(":7799")
+        .and_then(|host| host.parse().ok())
+    {
+        use socket2::{Domain, Socket, Type};
+        let scan = Arc::new(crate::app::tcp::lan::Scan::default());
+        scan.check_one(Socket::new(Domain::IPV4, Type::STREAM, None).unwrap(), ip);
+        app.lan.scan = Some(scan);
+        app.tcp_mode = true;
+        let page = text_shapes(&render_settled(&mut app, &ctx, [1280., 800.]));
+        assert!(page
+            .iter()
+            .any(|(t, rect, clip)| t == "ProbeX WiFi" && clip.intersects(*rect)));
+        assert!(app.selected.is_empty() && app.hardware.is_none());
+    }
     app.select_probe(crate::app::tcp::endpoint(&endpoint).unwrap().id);
     await_frame(&mut app, &ctx, |app| app.inspection_task.is_none());
     let hw = app

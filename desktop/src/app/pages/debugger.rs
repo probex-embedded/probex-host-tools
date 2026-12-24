@@ -254,7 +254,7 @@ impl App {
                                 kit::kv_pair(
                                     ui,
                                     l.t("Probe families", "探针系列"),
-                                    "Lite / PLUS / OB / Ethernet",
+                                    "Lite / PLUS / OB / Ethernet / WiFi",
                                 );
                                 kit::kv_pair(ui, "RISC-V", "JTAG · cJTAG · RTT · XPI");
                                 kit::kv_pair(ui, "Arm CoreSight", "SWD · JTAG · FLM · DFP");

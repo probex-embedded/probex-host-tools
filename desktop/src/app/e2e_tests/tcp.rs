@@ -59,6 +59,97 @@ fn discovered_probe_is_listed_without_a_previous_connection() {
     assert_eq!(app.selected_debugger().unwrap().id, app.selected);
 }
 
+#[test]
+fn wifi_pinout_follows_advertised_tunnels() {
+    use pinout::Mode::*;
+    let mut hw = super::fixtures::full_hardware();
+    let fw = hw.build.as_mut().unwrap();
+    fw.profile_id = 16;
+    fw.profile_name = probex_core::FirmwareBuildInfo::profile_name_for(16);
+    let board = pinout::Board::from_firmware(fw).unwrap();
+    assert_eq!(board.name(), "esp32c6-devkitc-1 v1.2");
+    hw.tunnels = vec![(0x12, 1, 1)];
+    assert!(board
+        .modes(hw.pinout())
+        .eq([Jtag, Cjtag, Swd, Sdi, Rvswd, Controls]));
+    hw.tunnels.push((0x80, 2, 0));
+    assert!(board
+        .modes(hw.pinout())
+        .eq([Jtag, Cjtag, Swd, Sdi, Rvswd, Gpio, Controls]));
+    assert!(!pinout::Board::Lite.modes(hw.pinout()).any(|m| m == Gpio));
+}
+
+#[test]
+#[ignore = "requires PROBEX_TCP_HIL pointing at a ProbeX WiFi ESP32-C6"]
+fn esp32c6_wifi_pinout_renders_real_probe() {
+    use pinout::Mode::*;
+    let ctx = test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.runtime = RuntimeClient::open();
+    app.page = Page::Debugger;
+    let endpoint = std::env::var("PROBEX_TCP_HIL").unwrap();
+    app.select_probe(crate::app::tcp::endpoint(&endpoint).unwrap().id);
+    await_frame(&mut app, &ctx, |app| app.inspection_task.is_none());
+    let hw = app
+        .hardware
+        .as_ref()
+        .unwrap_or_else(|| panic!("{:?}", app.error));
+    let fw = hw.build.as_ref().unwrap();
+    assert_eq!((fw.profile_id, fw.profile_name), (16, "esp32c6-wifi"));
+    assert_eq!(app.selected_debugger().unwrap().label, "ProbeX WiFi");
+    let board = pinout::Board::from_firmware(fw).unwrap();
+    let views = [
+        (Jtag, "TDO ←"),
+        (Cjtag, "TMSC ↔"),
+        (Swd, "SWDIO ↔"),
+        (Sdi, "SDI ↔"),
+        (Rvswd, "SWCLK →"),
+        (Spi, "CS# →"),
+        (Gpio, "GPIO23"),
+        (Controls, "CHIP_PU"),
+    ];
+    assert!(board.modes(hw.pinout()).eq(views.map(|(mode, _)| mode)));
+    for language in [Language::Chinese, Language::English] {
+        app.prefs.language = language;
+        app.pinout = None;
+        let page = text_shapes(&render_settled(&mut app, &ctx, [1280., 800.]));
+        for expected in [
+            "ProbeX WiFi",
+            board.name(),
+            language.t("Pinout…", "引脚分布…"),
+        ] {
+            assert!(
+                page.iter().any(|(text, _, _)| text == expected),
+                "Missing {expected} on debugger page"
+            );
+        }
+        for (mode, signal) in views {
+            app.pinout = Some(mode);
+            let texts = text_shapes(&render_settled(&mut app, &ctx, [1220., 790.]));
+            assert!(app.pinout == Some(mode));
+            for expected in [
+                board.name(),
+                "J1",
+                "J3",
+                signal,
+                language.t("Close", "关闭"),
+            ] {
+                assert!(
+                    texts
+                        .iter()
+                        .any(|(t, rect, clip)| t == expected && clip.intersects(*rect)),
+                    "Missing {expected} in {signal} view"
+                );
+            }
+            assert_eq!(
+                texts.iter().filter(|(t, _, _)| t == "GND").count(),
+                if mode == Controls { 0 } else { 5 }
+            );
+        }
+    }
+}
+
 pub(crate) fn desktop_lan_discovery_renders_real_probe(runtime: RuntimeClient) {
     let target = std::env::var("PROBEX_TCP_HIL").unwrap();
     let addr: std::net::SocketAddrV4 = target.trim_start_matches("tcp://").parse().unwrap();

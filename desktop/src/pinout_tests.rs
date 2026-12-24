@@ -2,6 +2,85 @@
 use super::*;
 
 #[test]
+fn esp32c6_devkitc_v12_uses_the_default_firmware_wiring() {
+    use Mode::*;
+    let mapping = |mode| {
+        Board::Esp32C6
+            .pins(mode, Language::English, None)
+            .into_iter()
+            .map(|pin| (pin.signal, pin.pad, pin.location.label()))
+            .collect::<Vec<_>>()
+    };
+    let rst = ("nRST →", "GPIO10", "J1 · 10".to_owned());
+    let gnd = ("GND", "G", "J1 · 15".to_owned());
+    assert_eq!(
+        mapping(Jtag),
+        [
+            ("TCK →", "GPIO6", "J1 · 5".into()),
+            ("TMS →", "GPIO7", "J1 · 6".into()),
+            ("TDI →", "GPIO18", "J3 · 10".into()),
+            ("TDO ←", "GPIO2", "J1 · 12".into()),
+            rst.clone(),
+            ("nTRST →", "GPIO11", "J1 · 11".into()),
+            gnd.clone(),
+        ]
+    );
+    for (mode, clock, data) in [
+        (Cjtag, "TCKC →", "TMSC ↔"),
+        (Swd, "SWCLK →", "SWDIO ↔"),
+        (Rvswd, "SWCLK →", "SWDIO ↔"),
+    ] {
+        assert_eq!(
+            mapping(mode),
+            [
+                (clock, "GPIO6", "J1 · 5".into()),
+                (data, "GPIO7", "J1 · 6".into()),
+                rst.clone(),
+                gnd.clone(),
+            ]
+        );
+    }
+    assert_eq!(
+        mapping(Sdi),
+        [("SDI ↔", "GPIO7", "J1 · 6".into()), rst, gnd.clone()]
+    );
+    assert_eq!(
+        mapping(Spi),
+        [
+            ("SCLK →", "GPIO6", "J1 · 5".into()),
+            ("MOSI / IO0", "GPIO7", "J1 · 6".into()),
+            ("MISO / IO1", "GPIO2", "J1 · 12".into()),
+            ("CS# →", "GPIO18", "J3 · 10".into()),
+            gnd.clone(),
+        ]
+    );
+    assert_eq!(
+        mapping(Gpio),
+        [
+            ("IO0", "GPIO20", "J3 · 8".into()),
+            ("IO1", "GPIO21", "J3 · 7".into()),
+            ("IO2", "GPIO22", "J3 · 6".into()),
+            ("IO3", "GPIO23", "J3 · 5".into()),
+            ("IO4", "GPIO19", "J3 · 9".into()),
+            ("IO5", "GPIO3", "J1 · 13".into()),
+            gnd,
+        ]
+    );
+    assert_eq!(
+        mapping(Controls),
+        [
+            ("RST", "CHIP_PU", "J1 · 2".into()),
+            ("RGB", "GPIO8", "J1 · 9".into()),
+            ("BOOT", "GPIO9", "J3 · 11".into()),
+            ("USB D+", "GPIO13", "J3 · 13".into()),
+            ("USB D−", "GPIO12", "J3 · 14".into()),
+            ("UART TX", "GPIO16", "J3 · 2".into()),
+            ("UART RX", "GPIO17", "J3 · 3".into()),
+        ]
+    );
+}
+
+#[test]
 fn hpm_evk_views_use_their_own_connectors_and_board_nets() {
     let locations = |board: Board, mode| {
         board

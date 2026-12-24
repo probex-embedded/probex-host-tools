@@ -29,7 +29,7 @@ use probex_proto::{
 use crate::engine::{EngineCommand, SessionEngine, SessionMode};
 use crate::errors::SessionError;
 use crate::events::EventHub;
-use crate::probe_identity::describe_probe;
+use crate::probe_identity::{describe_probe, identify_tcp_probe};
 use crate::runtime::{call_engine, kind_byte_of, ClientBackend, LiveRuntime, PendingAttach};
 use crate::RuntimeClient;
 
@@ -63,6 +63,8 @@ pub struct RawSessionOpened {
 #[derive(Debug, serde::Serialize)]
 pub struct ProbeStatus {
     pub probe: Option<ProbeInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_name: Option<&'static str>,
     pub capabilities: ProbeCapabilities,
     pub max_wire_payload: usize,
     pub firmware: Option<FirmwareBuildInfo>,
@@ -85,11 +87,13 @@ pub struct ProbeInspection {
 impl ProbeStatus {
     pub(crate) fn read(
         session: &mut probex_core::Session,
-        probe: Option<ProbeInfo>,
+        mut probe: Option<ProbeInfo>,
     ) -> Result<Self, SessionError> {
         let capabilities = LiveRuntime::read_probe_capabilities(session)?;
         let mut query_errors = Vec::new();
         let firmware = probe_status_field(session.firmware_info(), "firmware", &mut query_errors);
+        let board_name =
+            identify_tcp_probe(probe.as_mut(), firmware.as_ref().map(|f| f.profile_id));
         let transport =
             probe_status_field(session.transport_status(), "transport", &mut query_errors);
         let electrical_capabilities = probe_status_field(
@@ -110,6 +114,7 @@ impl ProbeStatus {
         );
         Ok(Self {
             probe,
+            board_name,
             capabilities,
             max_wire_payload: session.max_wire_payload(),
             firmware,
@@ -158,13 +163,17 @@ fn daemon_probe_status(
         &[],
     )?;
     let value = response_json(response)?;
+    let mut probe = optional_field(&value, "probe")?;
+    let firmware = firmware_from_json(value.get("firmware"))?;
+    let board_name = identify_tcp_probe(probe.as_mut(), firmware.as_ref().map(|f| f.profile_id));
     Ok(ProbeStatus {
-        probe: optional_field(&value, "probe")?,
+        probe,
+        board_name,
         capabilities: required_json(&value, "capabilities")
             .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?,
         max_wire_payload: required_json(&value, "max_wire_payload")
             .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?,
-        firmware: firmware_from_json(value.get("firmware"))?,
+        firmware,
         transport: optional_field(&value, "transport")?,
         electrical_capabilities: optional_field(&value, "electrical_capabilities")?,
         electrical: electrical_status_from_json(value.get("electrical"))?,

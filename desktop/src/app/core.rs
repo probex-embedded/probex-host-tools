@@ -427,6 +427,12 @@ impl App {
                                 brightness.requested = saved;
                             }
                             if let Some(addr) = id.strip_prefix("tcp://") {
+                                if let Some(probe) = self.devices.iter_mut().find(|p| p.id == id) {
+                                    super::tcp::identify(
+                                        probe,
+                                        hardware.build.as_ref().map(|fw| fw.profile_id),
+                                    );
+                                }
                                 if addr != self.prefs.last_tcp_address {
                                     self.prefs.last_tcp_address = addr.into();
                                     self.save_prefs();

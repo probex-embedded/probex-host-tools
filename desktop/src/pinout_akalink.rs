@@ -34,7 +34,7 @@ pub(super) fn pins(mode: Mode, l: Language) -> Vec<Pin> {
                 pin(l.t("Yellow LED", "黄灯"), "PB12", Other("LED2")),
             ]
         }
-        Mode::Power | Mode::Spi => return vec![],
+        Mode::Power | Mode::Spi | Mode::Gpio => return vec![],
     };
     if matches!(mode, Mode::Jtag | Mode::Swd) {
         pins.push(pin("nRESET →", "PA26", J103(15)));

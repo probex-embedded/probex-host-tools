@@ -284,7 +284,10 @@ impl App {
         {
             let colors = kit::SemanticPalette::from_visuals(ui.visuals());
             let probe_name = board
-                .map(pinout::Board::name)
+                .map(|b| match b {
+                    pinout::Board::Esp32C6 => probex_runtime::PROBEX_WIFI_PRODUCT,
+                    _ => b.name(),
+                })
                 .or_else(|| {
                     self.devices
                         .iter()
@@ -527,7 +530,12 @@ impl App {
                                         0x04 => "WCH Direct",
                                         0x05 => "Raw cJTAG",
                                         0x11 => "SPI",
-                                        0x12 => "GPIO",
+                                        probex_proto::TUNNEL_GPIO => "GPIO",
+                                        pinout::ESP32C6_GPIO_TUNNEL
+                                            if board == Some(pinout::Board::Esp32C6) =>
+                                        {
+                                            "GPIO"
+                                        }
                                         _ => l.t("Custom", "扩展"),
                                     };
                                     let inner_w = (ui.available_width() - 18.).max(60.);

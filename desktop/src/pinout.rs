@@ -9,10 +9,15 @@ use crate::{shared::prefs::Language, ui_kit as kit};
 
 #[path = "pinout_akalink.rs"]
 mod akalink;
+#[path = "pinout_esp32c6.rs"]
+mod esp32c6;
 #[path = "pinout_hpm_evk.rs"]
 mod hpm_evk;
 #[path = "pinout_hslink.rs"]
 mod hslink;
+
+// The ESP firmware advertises logical GPIO through P5, separate from 0x12.
+pub const ESP32C6_GPIO_TUNNEL: u8 = 0x80;
 
 #[derive(Clone, Copy)]
 pub struct Capabilities<'a> {
@@ -24,6 +29,7 @@ pub struct Capabilities<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Board {
+    Esp32C6,
     Lite,
     Evk,
     Plus,
@@ -41,6 +47,7 @@ pub enum Mode {
     Rvswd,
     Uart,
     Spi,
+    Gpio,
     Power,
     Controls,
 }
@@ -91,6 +98,7 @@ impl Mode {
             Self::Rvswd => "WCH RVSWD",
             Self::Uart => "UART",
             Self::Spi => "SPI",
+            Self::Gpio => "GPIO",
             Self::Power => l.t("Target power", "目标电源"),
             Self::Controls => l.t("Board controls", "板载器件"),
         }
@@ -100,6 +108,7 @@ impl Mode {
 impl Board {
     pub fn from_firmware(build: &FirmwareBuildInfo) -> Option<Self> {
         match build.profile_name {
+            "esp32c6-wifi" => Some(Self::Esp32C6),
             "hpm5301evklite" => Some(Self::Lite),
             "hpm5300evk" => Some(Self::Evk),
             "probex_plus" => Some(Self::Plus),
@@ -112,6 +121,7 @@ impl Board {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Esp32C6 => probex_runtime::ESP32C6_BOARD_NAME,
             Self::Lite => "HPM5301EVK Lite",
             Self::Evk => "HPM5300EVK",
             Self::Plus => "ProbeX PLUS",
@@ -130,17 +140,24 @@ impl Board {
             (Swd, supported(3)),
             (Sdi, supported(5)),
             (Rvswd, supported(6)),
-            (Uart, true),
+            (Uart, self != Self::Esp32C6),
             (
                 Spi,
-                matches!(self, Self::Lite | Self::Evk | Self::Pro | Self::Plus)
-                    && hardware.spi.is_some()
+                matches!(
+                    self,
+                    Self::Lite | Self::Evk | Self::Pro | Self::Plus | Self::Esp32C6
+                ) && hardware.spi.is_some()
                     && probex_core::SpiCapabilities::negotiated_minor(hardware.tunnels).is_some(),
+            ),
+            (
+                Gpio,
+                self == Self::Esp32C6
+                    && hardware.tunnels.iter().any(|t| t.0 == ESP32C6_GPIO_TUNNEL),
             ),
             (Power, self == Self::Pro),
             (
                 Controls,
-                matches!(self, Self::Lite | Self::Pro | Self::AkaLink),
+                matches!(self, Self::Lite | Self::Pro | Self::AkaLink | Self::Esp32C6),
             ),
         ]
         .into_iter()
@@ -180,7 +197,7 @@ impl Board {
                 pin("CFG RESET# →", "PE08", J4(7)),
                 pin("CDONE ←", "PE09", J4(8)),
             ],
-            Mode::Power | Mode::Controls => Vec::new(),
+            Mode::Power | Mode::Controls | Mode::Gpio => Vec::new(),
         };
         if mode != Mode::Controls {
             pins.push(ground());
@@ -190,6 +207,9 @@ impl Board {
     }
 
     fn pins(self, mode: Mode, l: Language, hardware_version: Option<&str>) -> Vec<Pin> {
+        if self == Self::Esp32C6 {
+            return esp32c6::pins(mode);
+        }
         if self == Self::AkaLink {
             return akalink::pins(mode, l);
         }
@@ -207,7 +227,7 @@ impl Board {
                 Self::Lite => J5(number),
                 Self::Evk => J2(number),
                 Self::Pro => J1(number),
-                Self::Plus | Self::AkaLink => unreachable!(),
+                Self::Plus | Self::AkaLink | Self::Esp32C6 => unreachable!(),
                 Self::Onboard => Other(onboard_net),
             },
         };
@@ -234,7 +254,7 @@ impl Board {
                     Self::Lite => ("PB15", "PB14", J3(8), J3(10)),
                     Self::Evk => ("PB15", "PB14", P1(7), P1(33)),
                     Self::Pro => ("PA08", "PA09", J1(18), J1(20)),
-                    Self::Plus | Self::AkaLink => unreachable!(),
+                    Self::Plus | Self::AkaLink | Self::Esp32C6 => unreachable!(),
                     Self::Onboard => ("PA08", "PA09", Other("MCU_RX"), Other("MCU_TX")),
                 };
                 vec![pin("TXD →", tx, tx_loc), pin("RXD ←", rx, rx_loc)]
@@ -265,6 +285,7 @@ impl Board {
                 pin("TVCC →", "—", J1(2)),
                 pin("+5V OUT →", "—", J1(19)),
             ],
+            Mode::Gpio => return Vec::new(),
             Mode::Controls if self == Self::Lite => vec![
                 pin(l.t("User LED", "用户 LED"), "PA10", Other("LED2")),
                 pin("RESET", "—", Other("SW1")),
@@ -381,7 +402,14 @@ pub fn show(
         .frame(egui::Frame::popup(&ctx.style()).inner_margin(egui::Margin::same(17)))
         .show(ctx, |ui| {
             ui.set_width((screen.width() - 64.).clamp(0., 768.));
-            kit::page_title(ui, l.t("Pinout", "引脚分布"), board.name());
+            let title = l.t("Pinout", "引脚分布");
+            if board == Board::Esp32C6 {
+                ui.heading(RichText::new(format!("{} · {title}", probex_runtime::PROBEX_WIFI_PRODUCT)).strong());
+                ui.label(board.name());
+                ui.add_space(6.);
+            } else {
+                kit::page_title(ui, title, board.name());
+            }
             ui.horizontal_wrapped(|ui| {
                 for option in board.modes(hardware) {
                     ui.selectable_value(mode, option, option.label(l));
@@ -396,12 +424,19 @@ pub fn show(
             if *mode == Mode::Spi && !hardware.spi.is_some_and(|caps| caps.has_config_gpio()) {
                 pins.retain(|pin| !matches!(pin.signal, "CFG RESET# →" | "CDONE ←"));
             }
+            let max_height = if board == Board::Esp32C6 {
+                // Leave room for the close button even when the tabs wrap.
+                screen.height() - (ui.cursor().top() - ui.min_rect().top()) - 120.
+            } else {
+                screen.height() - 154.
+            };
             egui::ScrollArea::both()
-                .max_height((screen.height() - 154.).max(64.))
+                .max_height(max_height.max(64.))
                 .show(ui, |ui| {
                     kit::columns(ui, 0.57, 690., |index, ui| {
                         if index == 0 {
                             match board {
+                                Board::Esp32C6 => esp32c6::draw(ui, l, &pins, max_height),
                                 Board::Lite => draw_lite(ui, l, &pins),
                                 Board::AkaLink => akalink::draw(ui, l, &pins),
                                 Board::Pro => hslink::draw(ui, l, &pins),
@@ -419,9 +454,14 @@ pub fn show(
                         }
                         ui.add_space(3.);
                         let max_col = ((ui.available_width() - 24.) * 0.45).max(80.);
+                        let min_col = if board == Board::Esp32C6 {
+                            ((ui.available_width() - 30.) / 3.).clamp(64., 120.)
+                        } else {
+                            64.
+                        };
                         egui::Grid::new("pinout-signals")
                             .spacing([12., 4.])
-                            .min_col_width(64.)
+                            .min_col_width(min_col)
                             .max_col_width(max_col)
                             .min_row_height(24.)
                             .striped(true)
@@ -435,20 +475,27 @@ pub fn show(
                                         l.t("Connector · Pin", "接头 · 脚号")
                                     },
                                 ] {
-                                    kit::caption(ui, title);
+                                    if board == Board::Esp32C6 {
+                                        ui.small(title);
+                                    } else {
+                                        kit::caption(ui, title);
+                                    }
                                 }
                                 ui.end_row();
                                 for pin in &pins {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(pin.signal).strong())
-                                            .selectable(true),
-                                    );
+                                    let mut signal = RichText::new(pin.signal).strong();
+                                    if board == Board::Esp32C6 {
+                                        signal = signal.color(esp32c6::signal_color(pin, ui.visuals().dark_mode));
+                                    }
+                                    ui.add(egui::Label::new(signal).selectable(true));
                                     ui.monospace(pin.pad);
                                     ui.add(egui::Label::new(pin.location.label()).wrap());
                                     ui.end_row();
                                 }
                             });
-                        if let Some(note) = board.note(*mode, l) {
+                        if board == Board::Esp32C6 {
+                            esp32c6::notes(ui, l, *mode);
+                        } else if let Some(note) = board.note(*mode, l) {
                             ui.add_space(5.);
                             ui.add(egui::Label::new(RichText::new(note).weak()).wrap());
                         }

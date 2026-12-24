@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 default = ["gui"]
 gui = ["probex-device-picker/gui"]
-cortex-m = ["probex-cortex/bundled-catalog"]
+cortex-m = ["probex-cortex/bundled-catalog", "probex-runtime/cortex-flash"]
 
 [dependencies]
 probex-core = { path = "../third_party/probex-backend/crates/probex-core" }

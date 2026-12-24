@@ -22,6 +22,38 @@ const CPUID: u32 = 0xe000_ed00;
 const TEST_ERASE: u32 = 0x4000_1000;
 
 #[test]
+fn ram_is_visible_without_splitting_flash_or_overriding_rom() {
+    let range = |start, size| Range::new(start, size).unwrap();
+    let map = flash::memory_map(
+        &[range(0x1000, 0x2000)],
+        &[range(0, 0x2800), range(0x2000, 0x2000)],
+        &[(range(0x2000, 0x1000), 0x400)],
+    );
+    let doc = roxmltree::Document::parse(&map).unwrap();
+    let regions: Vec<_> = doc
+        .root_element()
+        .children()
+        .filter(|e| e.is_element())
+        .map(|e| {
+            (
+                e.attribute("type").unwrap(),
+                e.attribute("start").unwrap(),
+                e.attribute("length").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        regions,
+        [
+            ("ram", "0x0", "0x1000"),
+            ("rom", "0x1000", "0x1000"),
+            ("flash", "0x2000", "0x1000"),
+            ("ram", "0x3000", "0x1000"),
+        ]
+    );
+}
+
+#[test]
 fn gd32_main_flash_gdb_map_advertises_both_erase_granularities() {
     let catalog = Catalog::bundled();
     for (name, bank1_length) in [
@@ -52,7 +84,7 @@ fn gd32_main_flash_gdb_map_advertises_both_erase_granularities() {
         };
         let profile =
             flash::Profile::new(FlashMethod::Flm(loader, bank.clone()), &settings).unwrap();
-        let map = profile.memory_map(&device.flash_regions);
+        let map = profile.memory_map(&device.flash_regions, &device.ram_regions);
         assert!(map.contains(
             "start=\"0x8000000\" length=\"0x80000\"><property name=\"blocksize\">0x800</property>"
         ));
@@ -84,7 +116,7 @@ fn gd32_f20_f4_gdb_map_keeps_each_bank_mode_and_sector_size() {
         settings.stack_bytes = probex_cortex::programmer::default_stack(&loader, bank.ram);
         let profile =
             flash::Profile::new(FlashMethod::Flm(loader, bank.clone()), &settings).unwrap();
-        let map = profile.memory_map(&device.flash_regions);
+        let map = profile.memory_map(&device.flash_regions, &device.ram_regions);
         assert!(map.contains(&format!("start=\"{boundary:#x}\" length=\"{length:#x}\"><property name=\"blocksize\">{second:#x}</property>")));
         flash::Transaction::default()
             .erase(
@@ -1164,7 +1196,7 @@ fn gdb_load_runs_dfp_programming_sequences_and_readback() {
         probex_cortex::programmer::batch::Binding::new(FlashMethod::Sequence(region), config)
     };
     let three = [0x1000, 0x1010, 0x1020].map(|start| make_region(start, &failing));
-    let target = Target::from_bindings(failing, None, Some(three.into()), vec![]).unwrap();
+    let target = Target::from_bindings(failing, None, Some(three.into()), vec![], None).unwrap();
     let memory = Arc::new(Mutex::new(TargetMemory {
         bytes: mem.bytes.clone(),
         regs: mem.regs,
@@ -1198,19 +1230,22 @@ fn gdb_load_runs_dfp_programming_sequences_and_readback() {
     }
     let config = settings("Cortex-M4", None, script);
     let regions = [0x1000, 0x1010].map(|start| make_region(start, &config));
-    let multi = Target::from_bindings(config, None, Some(regions.into()), vec![]).unwrap();
+    let multi = Target::from_bindings(config, None, Some(regions.into()), vec![], None).unwrap();
     let profile = multi.flash.as_ref().unwrap();
     let mut staged = super::flash::Transaction::default();
-    staged
-        .erase(profile, Range::new(0x1010, 16).unwrap())
-        .unwrap();
-    staged.write(profile, b"101f:").unwrap();
-    staged.write(profile, b"100f:ab").unwrap();
-    assert!(staged.validate_coverage().is_err());
-    staged
-        .erase(profile, Range::new(0x1000, 16).unwrap())
-        .unwrap();
-    staged.validate_coverage().unwrap();
+    for complete in [false, true] {
+        staged
+            .erase(profile, Range::new(0x1010, 16).unwrap())
+            .unwrap();
+        staged.write(profile, 0x101f, vec![]).unwrap();
+        staged.write(profile, 0x100f, b"ab".to_vec()).unwrap();
+        if complete {
+            staged
+                .erase(profile, Range::new(0x1000, 16).unwrap())
+                .unwrap();
+        }
+        assert_eq!(staged.finish().is_ok(), complete);
+    }
     let second = TargetMemory {
         bytes: mem.bytes.clone(),
         regs: mem.regs,
@@ -1595,7 +1630,7 @@ fn gdb_transaction_erases_across_two_banks_and_restores_work_ram() {
     mem.store(0, &[0xa5; 0x800]);
     mem.store(ram.start, &vec![0x5a; ram.size as usize]);
     let mem = Arc::new(Mutex::new(mem));
-    let target = Target::from_bindings(config, None, Some(bindings.into()), vec![]).unwrap();
+    let target = Target::from_bindings(config, None, Some(bindings.into()), vec![], None).unwrap();
     transaction(&target, mem.clone(), 0x200, 0x200);
     let mem = mem.lock().unwrap();
     assert_eq!(mem.data(ram.start, ram.size), vec![0x5a; ram.size as usize]);

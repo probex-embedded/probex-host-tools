@@ -1879,6 +1879,48 @@ impl RuntimeClient {
         })
     }
 
+    /// Use the MEM-AP view of a TrustZone-disabled target on a live session.
+    /// No extra attach or halt. Restore CSW even when the operation fails.
+    #[cfg(feature = "cortex-flash")]
+    pub fn with_trustzone_disabled_view<T>(
+        &self,
+        session: SessionId,
+        clock: u32,
+        ap: u8,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, String> {
+        let register = |offset, write: Option<u32>| {
+            let op = ArmDapBatchOp::Register {
+                ap: Some(ap),
+                offset,
+                read: write.is_none(),
+                value: write.unwrap_or_default(),
+                ignore_fault: false,
+            };
+            let batch = self
+                .arm_dap_batch(session, clock, vec![op], None)
+                .map_err(|e| e.to_string())?
+                .ok_or("Probe does not support AP register access")?;
+            if let Some(err) = batch.failure {
+                return Err(format!("MEM-AP register {offset:#x}: {err:?}"));
+            }
+            batch
+                .completed
+                .first()
+                .map(|item| item.value as u32)
+                .ok_or_else(|| "No MEM-AP response".to_owned())
+        };
+        let control = probex_cortex::ApViewControl::from_idr(register(0xfc, None)?)?;
+        let csw = register(0, None)?;
+        let selected = control.select(csw, probex_cortex::SecurityView::Secure);
+        if csw == selected {
+            return Ok(run());
+        }
+        let result = register(0, Some(selected)).map(|_| run());
+        register(0, Some(csw))?;
+        result
+    }
+
     pub fn arm_mem_read(
         &self,
         session: SessionId,

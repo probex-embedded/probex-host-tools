@@ -64,7 +64,10 @@ impl App {
             return;
         }
         match (self.page, extension.as_str()) {
-            (_, "pack" | "pdsc" | "flm") => {
+            _ if matches!(extension.as_str(), "pack" | "zip" | "pdsc" | "flm")
+                || path.file_name().is_some_and(|n| n == "pack.json")
+                || path.join("pack.json").is_file() =>
+            {
                 if self
                     .async_ops
                     .in_flight(super::async_ops::Operation::PackImport)

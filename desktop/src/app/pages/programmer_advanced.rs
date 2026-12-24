@@ -227,7 +227,13 @@ impl App {
         let l = self.prefs.language;
         let colors = kit::SemanticPalette::from_visuals(ui.visuals());
         let has_custom_bus = if self.cortex.jtag {
-            self.cortex.bypass_ir_bits > 0 || !self.cortex.jtag_ir.trim().is_empty()
+            let default_bits = self
+                .cortex
+                .catalog
+                .as_ref()
+                .and_then(|c| c.devices.get(self.cortex.device))
+                .map_or(0, |d| d.default_bypass_ir_bits());
+            self.cortex.bypass_ir_bits != default_bits || !self.cortex.jtag_ir.trim().is_empty()
         } else {
             !self.cortex.swd_targets.trim().is_empty()
         };
@@ -309,12 +315,12 @@ impl App {
                             ui.end_row();
                             if self.cortex.jtag {
                                 let bypass_tip = l.t(
-                                    "Sum of IR bit lengths for JTAG TAPs located between the target DAP and TDO (0 for a single-TAP chain).",
-                                    "目标 DAP 与 TDO 之间下游 JTAG TAP 的 IR 位宽之和（单 TAP 链填 0）。",
+                                    "IR length of the additional TAP between TDI and the target DAP (0 for a single TAP).",
+                                    "TDI 与目标 DAP 之间额外 TAP 的 IR 位宽（单 TAP 链填 0）。",
                                 );
                                 param_label(
                                     ui,
-                                    l.t("Downstream BYPASS IR bits", "下游 BYPASS IR 位数"),
+                                    l.t("BYPASS IR bits", "BYPASS IR 位数"),
                                     bypass_tip,
                                 );
                                 ui.add(
@@ -661,8 +667,8 @@ impl App {
                         l,
                         l.t("Import device pack / FLM", "导入设备包 / FLM"),
                         &mut self.cortex.source,
-                        ".pack / .zip / .pdsc / JLinkDevices.xml / .flm",
-                        &["pack", "zip", "pdsc", "xml", "flm", "elf"],
+                        ".pack / pack.json / .pdsc / .zip / .xml / .flm",
+                        &["pack", "json", "zip", "pdsc", "xml", "flm", "elf"],
                     );
                     if picked
                         || ui

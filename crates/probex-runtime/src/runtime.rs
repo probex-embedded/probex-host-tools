@@ -1529,22 +1529,6 @@ impl LiveRuntime {
             respond_to,
         })
     }
-
-    fn rtt_scan(
-        &self,
-        session: SessionId,
-        start: u32,
-        length: u32,
-        aliases: Option<Vec<RttMemoryAlias>>,
-    ) -> Result<Option<u32>, SessionError> {
-        let tx = self.command_tx(session)?;
-        call_engine(&tx, |respond_to| EngineCommand::RttScan {
-            start,
-            length,
-            aliases,
-            respond_to,
-        })
-    }
 }
 
 pub(crate) fn call_engine<T>(
@@ -2102,28 +2086,15 @@ impl RuntimeClient {
         length: u32,
         aliases: Option<Vec<RttMemoryAlias>>,
     ) -> Result<Option<u32>, ClientError> {
-        match &self.backend {
-            ClientBackend::Live(runtime) => runtime
-                .rtt_scan(session, start, length, aliases)
-                .map_err(|error| ClientError::Daemon(DaemonError::from(error))),
-            #[cfg(unix)]
-            ClientBackend::Daemon(client) => {
-                let response = client.request_with_bulk(
-                    &IpcRequest::RttScan {
-                        session,
-                        start,
-                        length,
-                        aliases,
-                    },
-                    &[],
-                )?;
-                match response {
-                    IpcResponse::Value { value } => Ok((value != 0).then_some(value)),
-                    IpcResponse::Error { error } => Err(ClientError::Daemon(error)),
-                    _other => Err(ClientError::InvalidResponse),
-                }
-            }
-            ClientBackend::Mock { .. } => Ok(None),
+        match self.request(&IpcRequest::RttScan {
+            session,
+            start,
+            length,
+            aliases,
+        })? {
+            IpcResponse::RttScanned { control_block } => Ok(control_block),
+            IpcResponse::Error { error } => Err(ClientError::Daemon(error)),
+            _ => Err(ClientError::InvalidResponse),
         }
     }
 }
@@ -2131,6 +2102,20 @@ impl RuntimeClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rtt_scan_preserves_the_optional_control_block_in_the_ipc_reply() {
+        for control_block in [Some(0x0020_083c), Some(0), None] {
+            let mut client = RuntimeClient::with_responder(move |req, _| match req {
+                IpcRequest::RttScan { .. } => IpcResponse::RttScanned { control_block },
+                _ => panic!("unexpected request"),
+            });
+            assert_eq!(
+                client.rtt_scan(SessionId(1), 0, 0x40_0000, None).unwrap(),
+                control_block
+            );
+        }
+    }
 
     #[test]
     fn runtime_rtt_rings_are_isolated_by_session_core_and_channel() {

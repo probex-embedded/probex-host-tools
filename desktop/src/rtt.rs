@@ -41,6 +41,7 @@ pub enum Event {
 }
 
 pub struct Config {
+    pub trustzone_disabled: bool,
     pub recording: crate::rtt_ui::recorder::Feed,
     pub cancel: crate::task_manager::CancelToken,
     pub runtime: probex_runtime::RuntimeClient,
@@ -161,14 +162,15 @@ fn serve(
         .runtime
         .open_target_checked(&conf.debugger, link, conf.clock, conf.wch_target)
         .map_err(|error| error.to_string())?;
-    let result = serve_attached(
-        &mut conf,
-        commands,
-        events,
-        target.id(),
-        target.clock_hz(),
-        ap,
-    );
+    let id = target.id();
+    let clock = target.clock_hz();
+    let disabled = conf.trustzone_disabled;
+    let runtime = conf.runtime.clone();
+    let run = || serve_attached(&mut conf, commands, events, id, clock, ap);
+    let result = match ap {
+        Some(ap) if disabled => runtime.with_trustzone_disabled_view(id, clock, ap, run)?,
+        _ => run(),
+    };
     let cleanup = target.finish().map_err(|error| error.to_string());
     result.and(cleanup)
 }
@@ -465,6 +467,44 @@ mod tests {
     }
 
     #[test]
+    fn disabled_view_restores_the_ap_even_when_rtt_fails() {
+        use std::sync::{Arc, Mutex};
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let observed = writes.clone();
+        let runtime = RuntimeClient::with_responder(move |request, _| {
+            let IpcRequest::DaemonRpc { operation, payload } = request else {
+                panic!("{request:?}")
+            };
+            assert_eq!(operation, "arm_dap_batch");
+            let reg = &payload["ops"][0]["Register"];
+            assert_eq!(reg["ap"], 0);
+            let value = if reg["offset"] == 0xfc {
+                0x8477_0001u32
+            } else {
+                if reg["read"] == false {
+                    observed
+                        .lock()
+                        .unwrap()
+                        .push(reg["value"].as_u64().unwrap());
+                }
+                0x4380_0052
+            };
+            IpcResponse::Json {
+                value: serde_json::json!({
+                    "execution_packets": 1, "failure": null,
+                    "completed": [{"ack": 1,"value": value, "status": probex_proto::FirmwareStatus::Ok}]
+                }),
+            }
+        });
+        let result = runtime.with_trustzone_disabled_view(SessionId(9), 10_000_000, 0, || {
+            assert_eq!(*writes.lock().unwrap(), [0x0380_0052]);
+            Err::<(), _>("RTT stopped")
+        });
+        assert_eq!(result.unwrap(), Err("RTT stopped"));
+        assert_eq!(*writes.lock().unwrap(), [0x0380_0052, 0x4380_0052]);
+    }
+
+    #[test]
     #[ignore = "requires the running PSoC 6 dual RTT echo fixture"]
     fn psoc6_rtt_echo_hil() {
         use std::time::{Duration, Instant};
@@ -477,6 +517,7 @@ mod tests {
                     .begin_probe(&debugger, TaskKind::RttCapture, "RTT", true)
                     .unwrap();
                 let config = Config {
+                    trustzone_disabled: false,
                     recording: Default::default(),
                     cancel,
                     runtime: daemon.client.clone(),
@@ -577,6 +618,7 @@ mod tests {
                 }
             });
             let config = Config {
+                trustzone_disabled: false,
                 recording: Default::default(),
                 cancel,
                 runtime,

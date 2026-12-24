@@ -122,6 +122,7 @@ Programmer 支持按**开发板**或 **MCU / SoC 型号**直接烧录，主要�
 - 点击 **启动服务** 后查看监听地址，再点 **复制命令** 粘贴到 GDB 客户端。页面还提供 CPU 内存映射和可筛选的事件日志。
 - **查看 SVD** 只解析本地文件，列出外设、基址和寄存器数量。**在线检视** 复用同一文件读取寄存器和位域。使用同一探针时，请先停止 GDB 服务器。
 - **GDB 直接烧录（`load`）**：勾选 **允许 GDB load** 后，在 GDB 客户端执行 `load` 会自动触发擦写与校验，并在桌面端弹出 **Flash 烧录与校验** 进度窗口，同时支持 `monitor reset halt` / `monitor reset init` 复位停核。
+- 单核 RISC-V 调试时，GDB 的 `detach` 会清理断点并继续运行。直接关闭连接或停止服务会保留目标当前的运行状态。
 - CY8C624ABZI-S2D44 使用 Arm JTAG 下载时，先将 P6.4/5 配置为 SWJ，在 GDB 服务器中把 BYPASS IR 位数设为 18，再选择主 Flash。若应用启动后改用了 UART，重连前须恢复 SWJ 复用。
 
 在 HPM6E00EVK 上，如两颗核均已可调试，选择四线 JTAG 和 Hart 0，再勾选 **单端口附加双核**。此模式跳过启动脚本，禁用 GDB `load`，同一端口以线程 1 和 2 暴露两颗核。可用 GDB 的 `info threads` 和 `thread 2` 查看和切换。支持 [`qProbeXContext`](../crates/probex-gdbserver/README.zh-CN.md) 的客户端可在全停后一次批读选中核的六个寄存器。

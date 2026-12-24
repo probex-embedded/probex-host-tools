@@ -119,14 +119,16 @@ impl CortexConfig {
             _ => default_ram,
         };
         let stack_bytes = match (self.form.stack, method.as_ref()) {
-            (0, Some(CortexProgram::Flm(loader, _))) => programmer::default_stack(loader, ram),
+            (0, Some(CortexProgram::Flm(loader, bank))) => bank
+                .stack_bytes
+                .unwrap_or_else(|| programmer::default_stack(loader, ram)),
             (0, _) => 1024,
             (stack, _) => stack,
         };
         let algorithm_catalog =
             matches!(method, Some(CortexProgram::Sequence(_))).then_some((catalog, self.board));
         let settings = programmer::Settings {
-            security_state: None,
+            security_state: self.form.security_state(),
             debugger: probe.to_owned(),
             clock_hz,
             link: self.form.link(),
@@ -142,8 +144,17 @@ impl CortexConfig {
             stack_bytes,
             dfp_inputs: self.form.dfp_inputs(device, algorithm_catalog)?,
         };
-        let target =
-            probex_gdbserver::cortex_gdb::Target::new(settings, memory_ap, method, protected)?;
+        let bindings = method
+            .map(|method| device.bind_flash(method, &settings))
+            .transpose()?
+            .map(|binding| vec![binding]);
+        let target = probex_gdbserver::cortex_gdb::Target::from_bindings(
+            settings,
+            memory_ap,
+            bindings,
+            protected,
+            Some(device),
+        )?;
         if self.flash_enabled && !self.journal.is_empty() {
             let base = match choice {
                 Some(GdbFlashChoice::Flm(index)) => device.banks[index].start,
@@ -177,6 +188,7 @@ impl App {
         let cortex = match self.gdb_target.target() {
             Some(Target::Catalog { device, bank }) if self.gdb_device().is_some() => {
                 let mut form = self.gdb_arm.clone();
+                form.trustzone_disabled = self.cortex.trustzone_disabled;
                 form.jtag = link == Link::ArmJtag;
                 form.catalog = self.cortex.catalog.clone();
                 Some(CortexConfig {
@@ -237,7 +249,8 @@ impl App {
             },
             options: RuntimeOptions {
                 flash_enabled: self.gdb_flash && !dual_attach,
-                ..Default::default()
+                // Only an explicit GDB detach resumes a single-hart session.
+                run_on_disconnect: !dual_attach && !secondary_endpoint,
             },
         };
         let (task, cancel) = self

@@ -87,6 +87,7 @@ impl App {
                 self.loader_generation,
                 form.device,
                 form.bank,
+                form.auto_banks,
                 form.dfp_sequence,
                 &form.address,
                 &form.ram_start,

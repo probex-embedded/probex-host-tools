@@ -154,6 +154,8 @@ pub(crate) fn clock_label(hz: u32) -> String {
 struct Entry {
     target: Target,
     development_board: Option<&'static development_boards::Board>,
+    pack_board: Option<usize>,
+    core_ap: Option<(String, u8)>,
     arm: bool,
     board: bool,
     vendor: String,
@@ -189,6 +191,8 @@ impl Entry {
         Self {
             target,
             development_board: None,
+            pack_board: None,
+            core_ap: None,
             arm,
             board,
             vendor: vendor.into(),
@@ -244,6 +248,8 @@ pub(crate) struct Selection {
     label: String,
     board: bool,
     arm: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    core_ap: Option<(String, u8)>,
 }
 
 impl Selection {
@@ -302,6 +308,49 @@ impl Picker {
                 .with_builtin(builtin),
             );
             if arm {
+                for (board_index, board) in catalog
+                    .pack_boards
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, board)| device.matches_pack_board(board))
+                {
+                    let bank = device.preferred_pack_bank(board);
+                    if programming && bank.is_none() {
+                        continue;
+                    }
+                    // Distinct board IDs may share a display name and the very same MCU.
+                    // Keep their rows and saved selections separate.
+                    let title = if catalog
+                        .pack_boards
+                        .iter()
+                        .any(|b| b.name == board.name && b.id != board.id)
+                    {
+                        format!("{} [{}]", board.name, board.id)
+                    } else {
+                        board.name.clone()
+                    };
+                    let mut entry = Entry::new(
+                        Target::Catalog {
+                            device: index,
+                            bank,
+                        },
+                        true,
+                        true,
+                        &device.vendor,
+                        &device.family,
+                        format!("{title} · {label}"),
+                    )
+                    .processor(
+                        format!("{title} · {}", device.name),
+                        processor.clone(),
+                        bank.is_some(),
+                    );
+                    entry.pack_board = Some(board_index);
+                    entry.search.push_str(
+                        &format!(" {} {}", board.id, board.aliases.join(" ")).to_ascii_lowercase(),
+                    );
+                    entries.push(entry);
+                }
                 for board in development_boards::supported()
                     .iter()
                     .filter(|board| board.matches(device))
@@ -351,7 +400,7 @@ impl Picker {
                 let Some(board) = bank_info.board_name() else {
                     continue;
                 };
-                if named_boards.insert(board) {
+                if catalog.pack_board(board).is_none() && named_boards.insert(board) {
                     entries.push(
                         Entry::new(
                             Target::Catalog {
@@ -449,6 +498,15 @@ impl Picker {
                 );
             }
         }
+        for entry in entries.iter_mut().filter(|e| e.arm) {
+            if let Target::Catalog { device, .. } = entry.target {
+                let d = &catalog.devices[device];
+                entry.core_ap = Some((d.core.clone(), d.ap));
+                entry
+                    .search
+                    .push_str(&format!(" {} ap{}", d.core.to_ascii_lowercase(), d.ap));
+            }
+        }
         entries.sort_by(|a, b| {
             (
                 &a.model,
@@ -474,6 +532,7 @@ impl Picker {
             label: entry.label.clone(),
             board: entry.board,
             arm: entry.arm,
+            core_ap: entry.core_ap.clone(),
         })
     }
 
@@ -483,6 +542,7 @@ impl Picker {
                 entry.vendor == saved.vendor
                     && entry.board == saved.board
                     && entry.arm == saved.arm
+                    && (saved.core_ap.is_none() || entry.core_ap == saved.core_ap)
                     && (entry.label == saved.label
                         || entry.development_board.is_some_and(|board| {
                             let Some((old_board, old_device)) = saved.label.split_once(" · ")
@@ -536,6 +596,10 @@ impl Picker {
 
     pub fn target(&self) -> Option<&Target> {
         Some(&self.entries[self.selected?].target)
+    }
+
+    pub fn pack_board(&self) -> Option<usize> {
+        self.entries.get(self.selected?)?.pack_board
     }
 
     pub fn development_board(&self) -> Option<&'static development_boards::Board> {

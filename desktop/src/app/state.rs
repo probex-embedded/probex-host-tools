@@ -137,11 +137,14 @@ pub(crate) enum Message {
 
 #[derive(Clone, Default)]
 pub(crate) struct CortexForm {
+    pub(crate) trustzone_disabled: bool,
     pub(crate) source: String,
     pub(crate) catalog: Option<Arc<Catalog>>,
     pub(crate) device: usize,
     pub(crate) bank: usize,
     pub(crate) dfp_sequence: Option<usize>,
+    pub(crate) auto_banks: bool,
+    pub(crate) pack_board: Option<usize>,
     pub(crate) loader: Option<Loader>,
     pub(crate) firmware: String,
     pub(crate) address: String,
@@ -164,6 +167,11 @@ pub(crate) struct CortexForm {
 }
 
 impl CortexForm {
+    pub(crate) fn security_state(&self) -> Option<programmer::CortexSecurityState> {
+        self.trustzone_disabled
+            .then_some(programmer::CortexSecurityState::Disabled)
+    }
+
     pub(crate) fn sequence_flash(&self) -> Option<&probex_cortex::catalog::DfpFlashRegion> {
         self.catalog
             .as_ref()?
@@ -176,6 +184,7 @@ impl CortexForm {
     pub(crate) fn select_sequence(&mut self, index: usize) {
         // The previous FLM can carry a fixed memory AP that must not leak into DFP erase.
         self.loader = None;
+        self.auto_banks = false;
         self.dfp_sequence = Some(index);
         if let Some(region) = self.sequence_flash() {
             self.address = format!("{:#010x}", region.region.start);
@@ -367,6 +376,7 @@ impl CortexForm {
         }
         self.device = device;
         self.bank = bank.unwrap_or(0);
+        self.auto_banks = false;
         self.dfp_sequence = None;
         self.prepared = None;
         self.loader = None;
@@ -419,7 +429,7 @@ impl CortexForm {
         let device = &catalog.devices[self.device];
         let core = device.core.clone();
         Ok(programmer::Settings {
-            security_state: None,
+            security_state: self.security_state(),
             debugger,
             core,
             clock_hz: self.clock_hz,

@@ -70,6 +70,7 @@ probex-cli --non-interactive --probe PXLITE-FB71D740 --device hpm5100evk \
 | `--clock-hz <Hz>` | 按配置 | 十进制 Hz、`auto` 或 `0`。WCH 非零值须精确匹配支持档位。 |
 | `--hart <编号>` | `0` | RISC-V 多核目标中要调试的 Hart 编号（十进制） |
 | `--ap <编号>` | 按芯片档案或 `0` | Arm Cortex-M 目标的 MEM-AP 编号（多核或特定 AP 场景使用） |
+| `--trustzone-disabled` | 关闭 | 仅在 Cortex-M 目标已禁用 TrustZone 时选用相应的内存访问视图。不会更改芯片配置。 |
 | `--bypass-ir-bits <位数>` | 按器件目录（STM32F1 为 `5`），未指定时为 `0` | 配合 `--transport arm-jtag` 使用，指定置于 BYPASS 的下游 TAP 指令寄存器总位数 |
 | `--processor <名称>` | 无 | 多核 Cortex-M 器件中的目标内核名称，或在未指定 `--device` 时作为 `core-info` 的型号提示（如 `Cortex-M42`） |
 | `--vendor <名称>` | 无 | 当内置 Cortex-M 目录出现重名型号时指定厂商消除歧义 |
@@ -144,6 +145,9 @@ probex-cli --probe "$PROBEX_SERIAL" --device ch32x315 --non-interactive \
 probex-cli --probe PXLITE-FB71D740 --transport swd --clock-hz 1000000 core-info
 probex-cli --probe PXLITE-FB71D740 --transport swd --clock-hz 100000 --ap 1 core-info
 probex-cli --probe PXLITE-FB71D740 --transport arm-jtag --bypass-ir-bits 18 --clock-hz 20000000 --ap 2 core-info
+
+# 内置 PSoC 6 系统复位会影响双核，加 --halt 可在复位后暂停选中的核
+probex-cli --probe PXLITE-FB71D740 --transport swd --device CY8CKIT-062S2-43012 --clock-hz 10000000 --ap 1 reset
 
 # 检查固件镜像与 Flash 分区几何（不实际擦写）
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.hex --dry-run

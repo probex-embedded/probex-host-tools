@@ -83,6 +83,12 @@ struct Cli {
     ap: Option<u8>,
 
     #[cfg(feature = "cortex-m")]
+    /// Use the memory view of a Cortex-M target with TrustZone already disabled.
+    /// Does not change the target's security configuration.
+    #[arg(long, global = true)]
+    trustzone_disabled: bool,
+
+    #[cfg(feature = "cortex-m")]
     /// Instruction-register bits of downstream TAPs put in BYPASS for Arm JTAG.
     /// Defaults to the catalog value (5 for STM32F1) or 0.
     #[arg(long, global = true)]
@@ -99,12 +105,17 @@ struct Cli {
     processor: Option<String>,
 
     #[cfg(feature = "cortex-m")]
+    /// Cortex-M model, e.g. Cortex-M4, when a part has multiple profiles.
+    #[arg(long, global = true)]
+    core: Option<String>,
+
+    #[cfg(feature = "cortex-m")]
     /// Vendor when the bundled Cortex-M catalog has duplicate part names.
     #[arg(long, global = true)]
     vendor: Option<String>,
 
     #[cfg(feature = "cortex-m")]
-    /// Local CMSIS device pack to use for a Cortex-M part.
+    /// Local CMSIS DFP, ProbeX pack directory or directory of packs.
     #[arg(long, global = true)]
     dfp: Option<PathBuf>,
 
@@ -203,6 +214,9 @@ enum Wire {
 }
 
 impl Wire {
+    // Cortex-M commands use a separate dispatch path.
+    const RISCV: [Self; 4] = [Self::Jtag, Self::Cjtag, Self::WchSdi, Self::WchRvswd];
+
     fn transport(self) -> TransportType {
         match self {
             #[cfg(feature = "cortex-m")]
@@ -354,9 +368,9 @@ enum Command {
     },
     /// Reset the target, by mechanism.
     Reset {
-        /// One of `ndm`, `hart`, `tap`, `soft` (`CONTRACTS.md` §3.5).
-        #[arg(long, default_value = "ndm")]
-        kind: String,
+        /// RISC-V: ndm (default), hart, tap or soft. Built-in PSoC 6: soft (SYSRESETREQ).
+        #[arg(long)]
+        kind: Option<String>,
         /// Leave the target stopped afterwards.
         #[arg(long)]
         halt: bool,
@@ -704,6 +718,11 @@ fn run(cli: &Cli) -> Result<(), Failure> {
             }
             return cortex::run(cli, link);
         }
+        if cli.trustzone_disabled {
+            return Err(Failure::usage(
+                "--trustzone-disabled requires --transport swd or arm-jtag",
+            ));
+        }
         if cli.rtt_control_addr.is_some() {
             return Err(Failure::usage(
                 "--rtt-control-addr requires --transport swd or arm-jtag",
@@ -811,7 +830,7 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
             opts: opts.clone(),
         },
         Command::Reset { kind, halt } => Invocation::Reset {
-            kind: dispatch::reset_kind(kind)?,
+            kind: dispatch::reset_kind(kind.as_deref().unwrap_or("ndm"))?,
             halt: *halt,
         },
         Command::Break { addr, hw } => Invocation::Break {
@@ -905,6 +924,31 @@ mod tests {
         let op = to_invocation(args.command.as_ref().unwrap()).unwrap();
         assert!(!op.uses_target());
         assert!(matches!(op, Invocation::EnterUf2));
+    }
+
+    #[cfg(feature = "cortex-m")]
+    #[test]
+    fn disabled_view_is_opt_in_and_arm_only() {
+        let args = [
+            "probex-cli",
+            "--transport",
+            "swd",
+            "read",
+            "0x02000000",
+            "4",
+        ];
+        assert!(!Cli::try_parse_from(args).unwrap().trustzone_disabled);
+        let cli = Cli::try_parse_from(args.into_iter().chain(["--trustzone-disabled"])).unwrap();
+        assert!(cli.trustzone_disabled);
+        let wrong_link = Cli::try_parse_from([
+            "probex-cli",
+            "--transport",
+            "jtag",
+            "--trustzone-disabled",
+            "status",
+        ])
+        .unwrap();
+        assert_eq!(run(&wrong_link).unwrap_err().exit, Exit::Usage);
     }
 
     #[test]

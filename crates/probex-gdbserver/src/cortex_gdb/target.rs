@@ -45,6 +45,6 @@ impl ProfileGdbExt for Profile {
             Some(FlashMethod::Flm(loader, _)) => loader.fixed.map(|fixed| fixed.memory_ap),
             _ => None,
         };
-        gdb::Target::from_bindings(settings, memory_ap, bindings, protected)
+        gdb::Target::from_bindings(settings, memory_ap, bindings, protected, Some(device))
     }
 }

@@ -55,7 +55,7 @@ cargo build --locked -p probex-cli
 
 ### 连接探针
 
-打开 `probex-desktop` 的 **调试器** 页。USB 模式会列出本机探针。使用 ProbeX Ethernet 时，切换到 **TCP**，输入 IPv4 地址或可解析的主机名，或选择 **网卡 / 网段** 后点击 **扫描局域网**。默认端口为 `7799`。
+打开 `probex-desktop` 的 **调试器** 页。USB 模式会列出本机探针。使用 ProbeX WiFi 或 ProbeX Ethernet 时，切换到 **TCP**，点击 **扫描局域网**，默认查找所有网卡上的探针。也可以单选网卡，或直接输入 IPv4 地址或可解析的主机名。默认端口为 `7799`。
 
 也可在终端按连接方式任选一条命令检查固件与接口。请将示例 IP 换成探针的实际地址。以下示例假设 `probex-cli` 已在 `PATH` 中。若使用上一步的编译产物，请将命令名换为 `./target/debug/probex-cli`。
 

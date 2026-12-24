@@ -119,7 +119,7 @@ Unplug and replug the probe after reloading udev rules.
 Connect the probe to a network reachable from your computer. Replace `192.168.11.30` with the probe’s actual address. Use a LAN you have permission to access and verify the endpoint before working on the target.
 
 1. In Desktop, open **Debugger** and switch to **TCP**. If you know the IPv4 address or resolvable hostname, enter it and click **Connect**. The default port is `7799`. Use `host:port` for other ports.
-2. To find a probe, select its IPv4 network under **Interface / subnet** and click **Scan LAN**. Click **Connect** beside the correct result. Discovery checks only TCP `7799` on that subnet.
+2. Click **Scan LAN**. Desktop checks TCP `7799` on **All interfaces** by default. You can also select a single interface. On large networks, discovery covers only the local `/24` of each adapter. Check the model and address in the combined list, then click **Connect** on that row.
 3. Check the endpoint and firmware under **Connection & firmware**. Choose JTAG, cJTAG or SWD according to the target wiring. See the [Desktop connection guide](../desktop/README.md#tcp-connection-and-lan-discovery).
 
 ![Desktop displaying two probes on the selected subnet using simulated data](../desktop/docs/screenshots/discovery.png)
@@ -422,7 +422,7 @@ allowed_artifact_root = "/home/you/projects"
 
 | Symptom / Error | Likely Cause | Fix |
 |---|---|---|
-| **LAN discovery finds nothing** | Wrong interface, different subnet or custom port | Refresh interfaces and select the correct IPv4 subnet. For a routed network or custom port, enter `host:port` manually. |
+| **LAN discovery finds nothing** | Outside the local `/24`, scan limit reached or custom port | Refresh interfaces and retry with one adapter. For an address outside the scan range or a custom port, enter `host:port` manually. |
 | **TCP connection fails** | Address changed, hostname does not resolve or port unreachable | Check the DHCP address and port. Try the numeric IP with `probex-cli --probe tcp://192.168.11.30:7799 probe-info` and check routing and firewall rules. |
 | **Probe busy after switching from USB to TCP** | An active or interrupted session owns the probe | Stop debugging or capture and close the previous session. After a client crash, ProbeX Ethernet may need the 30-second idle timeout. |
 | **USB interface busy** (CLI exit code `4`) | Another tool (Desktop, CLI, GDB Server, MCP) holds the probe via direct USB | Either close/`disconnect` the other tool, or run `probex-desktop` with `probexd` so tools share the probe |

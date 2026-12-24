@@ -201,3 +201,11 @@ fn desktop_lan_discovery_renders_real_probe() {
         probex_runtime::RuntimeClient::open(),
     );
 }
+
+#[test]
+#[ignore = "requires PROBEX_TCP_HIL pointing at a ProbeX WiFi ESP32-C6"]
+fn esp32c6_wifi_pinout_renders_real_probe() {
+    app::e2e_tests::tcp::esp32c6_wifi_pinout_renders_real_probe(
+        probex_runtime::RuntimeClient::open(),
+    );
+}

@@ -22,7 +22,7 @@
 ### ProbeX Ethernet
 
 - `firmware.profile_id = 7` 对应 `hpm5e00evk`。`probex-transport-native` 解析 `tcp://主机:端口`，跳过 USB 枚举。`probexd` 按 URI 标识网络探针。不同的 IP、主机名与 USB 序列号可能指向同一台设备，跨工具共享时请统一使用同一 URI。
-- [Desktop 的发现逻辑](../desktop/src/app/tcp/lan.rs) 使用选中网卡的 IPv4 网段，排除本机地址，在 TCP `7799` 上检查 ProbeX 协议响应。手动连接与扫描相互独立，扫描范围不包含其他端口。
+- [Desktop 的发现逻辑](../desktop/src/app/tcp/lan.rs) 默认轮流从所有可用 IPv4 网卡取地址，也可指定单张网卡。每个网段最多扫描本机所在的 `/24`，排除本机地址，仅检查 TCP `7799`。所有网卡共用最多 32 个工作线程和 1,024 次检查，12 秒后停止发起新请求。手动连接仍可使用其他端口。
 - 在 `desktop/` 运行 `cargo test --locked --bin probex-desktop tcp` 检查地址解析、USB/TCP 切换、协议应答和界面。真实探针测试默认跳过。若要验证已知地址，可在空闲的 ProbeX Ethernet 上运行 `PROBEX_TCP_HIL=tcp://192.168.11.30:7799 cargo test --locked --bin probex-desktop desktop_tcp_inspect -- --ignored`，将示例 IP 换成实际地址。
 
 ### ProbeX Lite 产品系列与 akaLink Lite 电平转换

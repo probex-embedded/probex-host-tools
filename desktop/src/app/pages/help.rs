@@ -10,8 +10,8 @@ impl App {
         kit::card(ui, l.t("Connect a debugger", "连接调试器"), |ui| {
             ui.label(l.t("On the Debugger page, select a USB probe or switch to TCP and enter an IPv4 address or hostname. The default port is 7799.",
                 "在调试器页选择 USB 探针，或切换到 TCP 并输入 IPv4 地址或主机名。默认端口为 7799。"));
-            ui.label(l.t("To find a probe, choose the interface and subnet, click Scan LAN, then Connect. For a custom port, enter host:port. UF2 maintenance requires USB.",
-                "查找探针时，先选择网卡和网段，点击“扫描局域网”，再点击“连接”。自定义端口请直接输入“主机名:端口”。UF2 运维需要 USB 连接。"));
+            ui.label(l.t("Scan LAN searches all interfaces by default. You can also select one interface. On large networks, only the local /24 is scanned. Click Connect next to a result or enter host:port for other addresses. UF2 maintenance requires USB.",
+                "点击“扫描局域网”默认查找所有网卡上的探针，也可单选网卡。大网段仅扫描本机所在的 /24。点击探针旁的“连接”，或直接输入“主机名:端口”访问其他地址。UF2 运维需要 USB 连接。"));
         });
         kit::card(ui, l.t("Program a target", "烧录目标设备"), |ui| {
             ui.label(l.t("Choose a device definition, a Flash bank and an image. Add a target script if the device needs additional initialization.",

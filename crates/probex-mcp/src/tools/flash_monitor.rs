@@ -977,10 +977,10 @@ pub(super) fn configure_breakpoints(
     else {
         return Ok(false);
     };
-    if !ctx
+    if ctx
         .flash_manifests
         .get(&session.0)
-        .is_some_and(|state| state.manifest == manifest)
+        .is_none_or(|state| state.manifest != manifest)
     {
         configure_manifest(ctx, session, manifest, false)?;
     }

@@ -768,11 +768,11 @@ impl Remote<'_, '_> {
             })?;
             if r.status == FirmwareStatus::Unavailable
                 && r.cleanup == FirmwareStatus::Ok
-                && r.detail == 0
+                && r.point_slot().is_none()
             {
                 return Ok(false);
             }
-            if r.token != 0 && r.detail != 0 {
+            if r.token != 0 && r.point_slot().is_some() {
                 self.breakpoints.insert(
                     key,
                     Point::Native {
@@ -786,7 +786,7 @@ impl Remote<'_, '_> {
             if r.status != FirmwareStatus::Ok
                 || r.cleanup != FirmwareStatus::Ok
                 || r.token == 0
-                || r.detail == 0
+                || r.point_slot().is_none()
             {
                 return Err(format!("Native install failed: {r:?}"));
             }
@@ -809,7 +809,7 @@ impl Remote<'_, '_> {
             } => {
                 let r = self.arm.native_point(ArmNativeOp::Remove { point_id })?;
                 // A reset may have invalidated the token before the host noticed.
-                let gone = r.status == FirmwareStatus::Unavailable && r.detail == 0;
+                let gone = r.status == FirmwareStatus::Unavailable && r.point_slot().is_none();
                 if (!gone && r.status != FirmwareStatus::Ok) || r.cleanup != FirmwareStatus::Ok {
                     return Err(format!("Native removal failed: {r:?}"));
                 }

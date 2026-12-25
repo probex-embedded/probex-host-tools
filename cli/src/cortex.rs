@@ -675,19 +675,7 @@ fn aligned(addr: u32, bytes: u32) -> Result<(), Failure> {
 }
 
 fn register(name: &str) -> Result<u8, Failure> {
-    match name.to_ascii_lowercase().as_str() {
-        "sp" => Some(13),
-        "lr" => Some(14),
-        "pc" => Some(15),
-        "xpsr" => Some(16),
-        "msp" => Some(17),
-        "psp" => Some(18),
-        number => number
-            .strip_prefix('r')
-            .and_then(|n| n.parse::<u8>().ok())
-            .filter(|n| *n <= 15),
-    }
-    .ok_or_else(|| Failure::usage(format!("unknown Cortex-M register {name}")))
+    probex_core::resolve_arm_core_reg_selector(name).map_err(|e| Failure::usage(e.to_string()))
 }
 
 fn show_status(status: ArmCoreStatus) {

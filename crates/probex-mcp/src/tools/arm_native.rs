@@ -72,6 +72,87 @@ pub(super) fn run_request(
     }
 }
 
+pub(super) fn extension_request(
+    action: &str,
+    args: &Value,
+) -> Result<Option<(u64, probex_runtime::Apv2DebugRequest)>, ToolError> {
+    use probex_core::{ArmCoreRegOp as Reg, ArmNativeOp as Op, ArmPointKind as Kind};
+    use probex_runtime::Apv2DebugRequest as Request;
+    let allowed: &[&str] = match action {
+        "apv2_batch" => &["register_ops"],
+        "apv2_inventory" => &[],
+        "apv2_install" => &["address", "span", "point_kind"],
+        "apv2_remove" | "apv2_result" => &["token"],
+        _ => return Ok(None),
+    };
+    if args.as_object().is_none_or(|obj| {
+        obj.keys().any(|key| {
+            !matches!(key.as_str(), "action" | "session_id" | "apv2_base")
+                && !allowed.contains(&key.as_str())
+        })
+    }) {
+        return Err(ToolError::invalid_params("Unexpected APv2 argument"));
+    }
+    let base = parse::req_u64(args, "apv2_base")?;
+    if base & 4095 != 0 || base >> 52 != 0 {
+        return Err(ToolError::invalid_params("Invalid APv2 base"));
+    }
+    let op = match action {
+        "apv2_batch" => {
+            let items = args["register_ops"]
+                .as_array()
+                .filter(|a| (1..=32).contains(&a.len()))
+                .ok_or_else(|| ToolError::invalid_params("Expected 1 to 32 register operations"))?;
+            let mut ops = Vec::new();
+            for item in items {
+                let sel = probex_core::resolve_arm_core_reg_selector(parse::req_str(item, "name")?)
+                    .map_err(|e| ToolError::invalid_params(e.to_string()))?;
+                ops.push(match parse::req_str(item, "op")? {
+                    "read" if item.get("value").is_none() => Reg::Read(sel),
+                    "write" => Reg::Write(sel, parse::req_u32(item, "value")?),
+                    _ => return Err(ToolError::invalid_params("Expected register read or write")),
+                });
+            }
+            Request::Registers(ops)
+        }
+        "apv2_inventory" => Request::Point(Op::Inventory),
+        "apv2_install" => {
+            let kind = match parse::req_str(args, "point_kind")? {
+                "execute" => Kind::Execute,
+                "read" => Kind::Read,
+                "write" => Kind::Write,
+                "access" => Kind::Access,
+                _ => return Err(ToolError::invalid_params("Invalid hardware point kind")),
+            };
+            let address = parse::req_u32(args, "address")?;
+            let size = parse::opt_u16(args, "span")?.unwrap_or(2);
+            if !size.is_power_of_two()
+                || address % u32::from(size) != 0
+                || (kind == Kind::Execute && size != 2)
+            {
+                return Err(ToolError::invalid_params("Invalid point span or alignment"));
+            }
+            Request::Point(Op::Install {
+                kind,
+                address,
+                size,
+            })
+        }
+        _ => {
+            let token = parse::req_u32(args, "token")?;
+            if token == 0 {
+                return Err(ToolError::invalid_params("Expected nonzero token"));
+            }
+            if action == "apv2_remove" {
+                Request::Point(Op::Remove { point_id: token })
+            } else {
+                Request::Result(token)
+            }
+        }
+    };
+    Ok(Some((base, op)))
+}
+
 pub(super) fn apv2_request(
     action: &str,
     args: &Value,
@@ -216,6 +297,9 @@ pub(super) fn receipt_json(ap: u8, result: ArmNativeReceipt) -> Value {
         .map(arm_status_json)
         .unwrap_or_else(|| json!({}));
     value["ap"] = json!(ap);
+    if matches!(result.action, 7 | 8) {
+        value["observed_dwt_matches"] = json!(result.observed_dwt_matches());
+    }
     value["status"] = json!(result.status.as_str());
     value["cleanup"] = json!(result.cleanup.as_str());
     value["token"] = json!((result.token != 0).then_some(result.token));
@@ -275,6 +359,29 @@ mod tests {
     use probex_core::FirmwareStatus;
 
     #[test]
+    fn routed_point_and_register_requests_preserve_base_and_reject_ambiguous_inputs() {
+        use probex_core::{ArmCoreRegOp, ArmNativeOp};
+        use probex_runtime::Apv2DebugRequest::*;
+        let args = json!({"apv2_base":"0x100001000","register_ops":[{"op":"read","name":"special_ns"},{"op":"write","name":"q7.3","value":7}]});
+        let Some((base, Registers(ops))) = extension_request("apv2_batch", &args).unwrap() else {
+            panic!()
+        };
+        assert_eq!(base, 0x1_0000_1000);
+        assert_eq!(ops, [ArmCoreRegOp::Read(35), ArmCoreRegOp::Write(95, 7)]);
+        let mut point = json!({"apv2_base":0,"point_kind":"access","span":32,"address":4096});
+        assert!(matches!(
+            extension_request("apv2_install", &point),
+            Ok(Some((0, Point(ArmNativeOp::Install { size: 32, .. }))))
+        ));
+        point["address"] = json!(4097);
+        assert!(extension_request("apv2_install", &point).is_err());
+        assert!(
+            extension_request("apv2_remove", &json!({"apv2_base":0,"ap":0,"token":7})).is_err()
+        );
+        assert!(extension_request("apv2_result", &json!({"apv2_base":0,"token":0})).is_err());
+    }
+
+    #[test]
     fn run_options_are_checked_before_execution() {
         for args in [
             json!({"timeout_ms":0}),
@@ -317,6 +424,16 @@ mod tests {
     #[test]
     fn arm_extensions_require_both_catalog_and_firmware_support() {
         for (catalog_mask, actions, expected) in [
+            (
+                0x1ffe,
+                0x1ffe,
+                json!([
+                    "step_with_registers",
+                    "apv2_core",
+                    "apv2_register_batch",
+                    "apv2_hardware_points"
+                ]),
+            ),
             (0xffe, 0xffe, json!(["step_with_registers", "apv2_core"])),
             (0x3fe, 0xffe, json!([])),
             (0xffe, 0x3fe, json!([])),

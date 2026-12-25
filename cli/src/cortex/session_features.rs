@@ -75,8 +75,8 @@ impl ArmSession {
 
         let receipt = self.point(operation)?;
         // A partial install can return an owned, dirty point for cleanup.
-        if receipt.token != 0 && receipt.detail != 0 {
-            let slot = receipt.detail >> 8;
+        if receipt.token != 0 && receipt.point_slot().is_some() {
+            let slot = (receipt.detail >> 8) & 255;
             self.features.points.insert(
                 key,
                 Point {

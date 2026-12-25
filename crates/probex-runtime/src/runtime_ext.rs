@@ -634,6 +634,14 @@ fn engine_command_payload(
         EngineCommand::ArmRun { clock_hz, op, .. } => {
             json!({"session":session,"clock_hz":clock_hz,"op":op})
         }
+        EngineCommand::ArmApv2Debug {
+            clock_hz,
+            base,
+            action,
+            ..
+        } => json!({
+            "session":session, "clock_hz":clock_hz, "base":base, "action":action,
+        }),
         EngineCommand::ArmApv2 {
             clock_hz,
             base,
@@ -2029,6 +2037,23 @@ impl RuntimeClient {
         })
     }
 
+    pub fn arm_apv2_debug(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        base: u64,
+        action: crate::Apv2DebugRequest,
+    ) -> Result<crate::Apv2DebugReply, ClientError> {
+        self.call_session(session, "arm_apv2_debug", |respond_to| {
+            EngineCommand::ArmApv2Debug {
+                clock_hz,
+                base,
+                action,
+                respond_to,
+            }
+        })
+    }
+
     pub fn arm_apv2(
         &self,
         session: SessionId,
@@ -2733,6 +2758,14 @@ struct RpcArmRunArgs {
 }
 
 #[derive(serde::Deserialize)]
+struct RpcArmApv2DebugArgs {
+    session: SessionId,
+    clock_hz: u32,
+    base: u64,
+    action: crate::Apv2DebugRequest,
+}
+
+#[derive(serde::Deserialize)]
 struct RpcArmApv2Args {
     session: SessionId,
     clock_hz: u32,
@@ -3297,6 +3330,17 @@ impl LiveRuntime {
                     }
                 )
             }
+            "arm_apv2_debug" => {
+                let args: RpcArmApv2DebugArgs = parse_rpc_args(payload)?;
+                run_session!(
+                    args.session,
+                    ArmApv2Debug {
+                        clock_hz: args.clock_hz,
+                        base: args.base,
+                        action: args.action,
+                    }
+                )
+            }
             "arm_apv2" => {
                 let args: RpcArmApv2Args = parse_rpc_args(payload)?;
                 run_session!(
@@ -3486,4 +3530,17 @@ impl LiveRuntime {
             })),
         }
     }
+}
+
+/// ADIv6 transactions use the complete MEM-AP address, never the APSEL stop ledger.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum Apv2DebugRequest {
+    Registers(Vec<ArmCoreRegOp>),
+    Point(ArmNativeOp),
+    Result(u32),
+}
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub enum Apv2DebugReply {
+    Registers(ArmCoreRegBatchResult),
+    Receipt(ArmNativeReceipt),
 }

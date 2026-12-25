@@ -720,6 +720,12 @@ pub enum EngineCommand {
         op: probex_core::ArmRun,
         respond_to: extensions::Resp<Option<probex_core::ArmRunResult>>,
     },
+    ArmApv2Debug {
+        clock_hz: u32,
+        base: u64,
+        action: crate::Apv2DebugRequest,
+        respond_to: extensions::Resp<crate::Apv2DebugReply>,
+    },
     ArmApv2 {
         clock_hz: u32,
         base: u64,

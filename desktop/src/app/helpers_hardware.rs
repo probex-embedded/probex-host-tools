@@ -679,6 +679,8 @@ pub(crate) fn native_operation_label(
         Resume => l.t("Resume", "继续运行"),
         Step => l.t("Step", "单步"),
         StepWithRegisters => l.t("Step with register snapshot", "单步并读取寄存器快照"),
+        Apv2RegisterBatch => l.t("APv2 register batches", "APv2 寄存器批处理"),
+        Apv2HardwarePoints => l.t("APv2 breakpoints and watchpoints", "APv2 断点和观察点"),
         Apv2Core => l.t("APv2 core debug", "APv2 核调试"),
         WaitForStop => l.t("Wait for stop", "等待停机"),
         HardwarePointInventory => l.t("Hardware point inventory", "硬件槽位查询"),

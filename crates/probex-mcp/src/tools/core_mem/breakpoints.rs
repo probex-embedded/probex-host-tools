@@ -163,9 +163,9 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             }
             Err(DebugError::ArmPoint(receipt)) => {
                 let mut v = arm_native::receipt_json(ap, receipt);
-                if receipt.action == 7 && receipt.detail != 0 {
+                if receipt.action == 7 && receipt.point_slot().is_some() {
                     v["point_id"] = json!(receipt.token);
-                    v["slot"] = json!(receipt.detail >> 8);
+                    v["slot"] = json!((receipt.detail >> 8) & 255);
                 }
                 match point {
                     DebugPoint::Remove { id, .. } => {
@@ -203,7 +203,7 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
                 value["point_id"] = json!(handle.id);
                 value["address"] = json!(format!("0x{:08x}", handle.address));
                 if let Some(r) = arm {
-                    value["slot"] = json!(r.detail >> 8);
+                    value["slot"] = json!(r.point_slot());
                 }
                 if let DebugPoint::Watchpoint { kind, options, .. } = point {
                     value["kind"] = json!(kind);

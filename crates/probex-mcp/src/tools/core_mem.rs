@@ -80,6 +80,22 @@ fn handle_core_control(ctx: &mut McpContext, args: &Value) -> Result<Value, Tool
         if !arm {
             return Err(ToolError::invalid_params("APv2 requires Cortex-M"));
         }
+        if let Some((base, request)) = arm_native::extension_request(action, args)? {
+            use probex_runtime::Apv2DebugReply;
+            let reply = ctx
+                .client
+                .arm_apv2_debug(session_id, clock_hz, base, request)
+                .map_err(ToolError::from_client)?;
+            let result = match reply {
+                Apv2DebugReply::Registers(batch) => {
+                    json!({"apv2_base":base,"items":batch.items,"cleanup_status":batch.cleanup_status})
+                }
+                Apv2DebugReply::Receipt(r) => {
+                    json!({"apv2_base":base,"receipt":r,"slot":r.point_slot(),"observed_dwt_matches":r.observed_dwt_matches()})
+                }
+            };
+            return Ok(json!({"session_id":sid,"arch":arch,"result":result}));
+        }
         let (base, op) = arm_native::apv2_request(action, args)?;
         let stop = ctx
             .client

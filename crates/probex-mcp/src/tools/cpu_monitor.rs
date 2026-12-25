@@ -16,7 +16,7 @@ use probex_runtime::RuntimeClient;
 use serde_json::{json, Value};
 
 use crate::{
-    cpu_trace::{CpuTraceDecoder, SystemViewDecoder},
+    cpu_trace::{CpuTraceDecoder, SystemViewDecoder, SystemViewFormat},
     parse,
     state::{McpContext, TargetArch},
     tools::{session_id_arg, ToolAnnotations, ToolError, ToolSpec},
@@ -33,7 +33,7 @@ const DEFAULT_TRACE_HZ: u32 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TraceFormat {
     Probe,
-    SystemView,
+    SystemView(SystemViewFormat),
 }
 
 #[derive(Clone, Copy)]
@@ -56,23 +56,39 @@ pub(crate) struct CpuMonitorStatus {
     pub bytes: u64,
     pub events: u64,
     pub samples: u64,
+    pub last_sample: Option<Value>,
     pub lost_records: u64,
+    pub overflow_notifications: u64,
+    pub target_drop_count: Option<u32>,
     pub duplicate_records: u64,
     pub malformed_records: u64,
     pub ignored_bytes: u64,
     pub buffered_bytes: usize,
     pub last_stats: Option<Value>,
     pub last_error: Option<String>,
-    publish_failed: bool,
+    published_samples: u64,
+    publish_error: Option<String>,
 }
 
 impl CpuMonitorStatus {
+    fn record_sample(&mut self, signals: &Value, payload: &Value) {
+        self.samples += 1;
+        self.last_sample = Some(json!({"signals": signals, "sample": payload["samples"][0]}));
+    }
+
+    fn record_publication(&mut self, error: Option<String>) {
+        if error.is_none() {
+            self.published_samples += 1;
+        }
+        self.publish_error = error;
+    }
+
     fn desktop_delivery(&self, daemon_connected: bool) -> &'static str {
         if !daemon_connected {
             "unavailable"
-        } else if self.publish_failed {
+        } else if self.publish_error.is_some() {
             "unconfirmed"
-        } else if self.samples > 0 {
+        } else if self.published_samples > 0 {
             "broker_accepted"
         } else {
             "pending"
@@ -107,7 +123,12 @@ impl CpuMonitor {
             "bytes": status.bytes,
             "events": status.events,
             "samples": status.samples,
+            "last_sample": status.last_sample,
+            "published_samples": status.published_samples,
+            "publish_error": status.publish_error,
             "lost_records": status.lost_records,
+            "overflow_notifications": status.overflow_notifications,
+            "target_drop_count": status.target_drop_count,
             "duplicate_records": status.duplicate_records,
             "malformed_records": status.malformed_records,
             "ignored_bytes": status.ignored_bytes,
@@ -306,10 +327,12 @@ fn source_from_args(ctx: &mut McpContext, args: &Value) -> Result<Source, ToolEr
     }
     let trace_format = match parse::opt_str(args, "trace_format").unwrap_or("probe") {
         "probe" => TraceFormat::Probe,
-        "systemview" => TraceFormat::SystemView,
+        "systemview" => TraceFormat::SystemView(SystemViewFormat::Auto),
+        "systemview_fixed" => TraceFormat::SystemView(SystemViewFormat::Fixed),
+        "systemview_variable" => TraceFormat::SystemView(SystemViewFormat::Variable),
         other => {
             return Err(ToolError::invalid_params(format!(
-                "trace_format must be 'probe' or 'systemview', got '{other}'"
+                "trace_format must be 'probe', 'systemview', 'systemview_fixed' or 'systemview_variable', got '{other}'"
             )))
         }
     };
@@ -376,7 +399,7 @@ pub fn spec() -> ToolSpec {
                 "action": {"type":"string","enum":["start","status","stop"]},
                 "session_id": {"type":"integer"},
                 "view_id": {"type":"integer","description":"Desktop view id, default 1000"},
-                "trace_format": {"type":"string","enum":["probe","systemview"],"default":"probe"},
+                "trace_format": {"type":"string","enum":["probe","systemview","systemview_fixed","systemview_variable"],"default":"probe"},
                 "source": {"type":"object","required":["kind"],"properties":{
                     "kind":{"enum":["rtt"]},
                     "ap":{"type":"integer"},
@@ -446,12 +469,16 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
     let worker_status = status.clone();
     let mut client = ctx.client.clone();
     let worker_spec = spec.clone();
+    let daemon_connected = ctx.client.is_daemon();
     let source_session = source.session.0;
     let worker = thread::Builder::new()
         .name("probex-cpu-monitor".into())
         .spawn(move || {
             let mut decoder = CpuTraceDecoder::new();
-            let mut systemview = SystemViewDecoder::new();
+            let mut systemview = match source.trace_format {
+                TraceFormat::Probe => SystemViewDecoder::new(),
+                TraceFormat::SystemView(format) => SystemViewDecoder::with_format(format),
+            };
             let mut aggregator = Aggregator::default();
             let mut last_publish = Instant::now();
             while !worker_stop.load(Ordering::Relaxed) {
@@ -470,12 +497,14 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
                 let empty = bytes.is_empty();
                 let (events, decoder_stats) = match source.trace_format {
                     TraceFormat::Probe => (decoder.feed(&bytes), decoder.stats()),
-                    TraceFormat::SystemView => (systemview.feed(&bytes), systemview.stats()),
+                    TraceFormat::SystemView(_) => (systemview.feed(&bytes), systemview.stats()),
                 };
                 {
                     let mut stats = worker_status.lock().unwrap();
                     stats.events += events.len() as u64;
                     stats.lost_records = decoder_stats.lost_records;
+                    stats.overflow_notifications = decoder_stats.overflow_notifications;
+                    stats.target_drop_count = decoder_stats.target_drop_count;
                     stats.duplicate_records = decoder_stats.duplicate_records;
                     stats.malformed_records = decoder_stats.malformed_records;
                     stats.ignored_bytes = decoder_stats.ignored_bytes;
@@ -485,6 +514,7 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
                     aggregator.feed(event, &worker_spec);
                 }
                 if last_publish.elapsed() >= Duration::from_millis(u64::from(publish_ms)) {
+                    last_publish = Instant::now();
                     let stats = source.stats_addr.and_then(|address| {
                         match read_stats(&mut client, source, address, worker_spec.trace_hz) {
                             Ok(stats) => {
@@ -507,34 +537,28 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
                     if let Some((layout, payload)) =
                         aggregator.emit(&worker_spec, force, stats.as_ref())
                     {
-                        let published = client.request(&IpcRequest::PublishView {
-                            view_id,
-                            layout,
-                            signals: worker_spec.signals.clone(),
-                            samples: payload,
-                        });
-                        if !matches!(&published, Ok(IpcResponse::Ok)) {
-                            worker_status.lock().unwrap().publish_failed = true;
-                        }
-                        match published {
-                            Ok(IpcResponse::Ok) => {
-                                worker_status.lock().unwrap().samples += 1;
-                                last_publish = Instant::now();
-                            }
-                            Ok(IpcResponse::Error { error }) => {
-                                worker_status.lock().unwrap().last_error =
-                                    Some(format!("publish_view: {error}"));
-                                break;
-                            }
-                            Ok(other) => {
-                                worker_status.lock().unwrap().last_error =
-                                    Some(format!("unexpected publish response: {other:?}"));
-                                break;
-                            }
-                            Err(error) => {
-                                worker_status.lock().unwrap().last_error = Some(error.to_string());
-                                break;
-                            }
+                        worker_status
+                            .lock()
+                            .unwrap()
+                            .record_sample(&worker_spec.signals, &payload);
+                        if daemon_connected {
+                            let published = client.request(&IpcRequest::PublishView {
+                                view_id,
+                                layout,
+                                signals: worker_spec.signals.clone(),
+                                samples: payload,
+                            });
+                            let error = match published {
+                                Ok(IpcResponse::Ok) => None,
+                                Ok(IpcResponse::Error { error }) => {
+                                    Some(format!("publish_view: {error}"))
+                                }
+                                Ok(other) => {
+                                    Some(format!("unexpected publish response: {other:?}"))
+                                }
+                                Err(error) => Some(error.to_string()),
+                            };
+                            worker_status.lock().unwrap().record_publication(error);
                         }
                     }
                 }
@@ -547,7 +571,7 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
     ctx.cpu_monitor = Some(CpuMonitor {
         source_session,
         view_id,
-        daemon_connected: ctx.client.is_daemon(),
+        daemon_connected,
         stop,
         status,
         worker: Some(worker),

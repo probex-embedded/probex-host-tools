@@ -96,6 +96,8 @@ Desktop 生成的 stdio 配置使用当前选中的探针。内嵌 HTTP 服务�
 | `probex_spi` | 查询探针 SPI 能力，执行 DMA 收发、跨步骤保持片选 CS#、分段多线 Flash 操作及控制配置引脚 |
 | `probex_gpio` | 枚举单引脚 GPIO 实例，独立租用并读取电平或执行定时高低电平序列 |
 
+`probex_cpu_monitor` 的 `systemview` 仅在流起始处识别格式。前缀有歧义时，SEGGER 数据请选择 `systemview_variable`，16 字节测试记录请选择 `systemview_fixed`。`samples` 统计聚合窗口数，无守护进程时仍可读取 `last_sample`。`published_samples` 统计代理确认数，`publish_error` 记录最近一次发布的错误。
+
 ---
 
 ## 内置 MCP 资源（Resources）

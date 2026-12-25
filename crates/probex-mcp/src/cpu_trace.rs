@@ -23,6 +23,7 @@ pub enum CpuTraceEventKind {
     TaskReady,
     TaskBlocked,
     TaskSuspended,
+    Overflow,
     Unknown(u16),
 }
 
@@ -56,6 +57,10 @@ pub struct CpuTraceEvent {
 pub struct CpuTraceStats {
     pub events: u64,
     pub lost_records: u64,
+    #[serde(default)]
+    pub overflow_notifications: u64,
+    #[serde(default)]
+    pub target_drop_count: Option<u32>,
     pub duplicate_records: u64,
     pub malformed_records: u64,
     pub ignored_bytes: u64,
@@ -201,22 +206,42 @@ mod tests {
     }
 }
 
-/// Minimal SystemView decoder used by the ProbeX CPU monitor.
-///
-/// It auto-detects the 16-byte bench format and the common variable-length
-/// SystemView event records. It is an adapter, not a claim of complete
-/// Percepio protocol coverage.
+/// The legacy bench format has no magic. Detect it only at stream start.
+/// Callers with a known producer can bypass the ambiguous prefix entirely.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SystemViewFormat {
+    #[default]
+    Auto,
+    Fixed,
+    Variable,
+}
+
 #[derive(Debug, Default)]
 pub struct SystemViewDecoder {
+    format: SystemViewFormat,
     buffer: Vec<u8>,
     sequence: u64,
     timestamp: u64,
     stats: CpuTraceStats,
 }
 
+enum PacketError {
+    Incomplete,
+    Malformed,
+}
+
+type VariableRecord = (CpuTraceEventKind, u16, u8, u32, u64, usize);
+
 impl SystemViewDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_format(format: SystemViewFormat) -> Self {
+        Self {
+            format,
+            ..Self::default()
+        }
     }
 
     pub fn stats(&self) -> CpuTraceStats {
@@ -233,7 +258,20 @@ impl SystemViewDecoder {
             if self.buffer.is_empty() {
                 break;
             }
-            if self.fixed_record_available() {
+            if self.format == SystemViewFormat::Auto {
+                let prefix = &self.buffer[..self.buffer.len().min(4)];
+                if !(1..24).contains(&prefix[0]) || prefix[1..].iter().any(|&b| b != 0) {
+                    self.format = SystemViewFormat::Variable;
+                } else if prefix.len() < 4 {
+                    break;
+                } else {
+                    self.format = SystemViewFormat::Fixed;
+                }
+            }
+            if self.format == SystemViewFormat::Fixed {
+                if self.buffer.len() < 16 {
+                    break;
+                }
                 let record = &self.buffer[..16];
                 let id = u16::from_le_bytes(record[0..2].try_into().expect("two bytes"));
                 let timestamp = u32::from_le_bytes(record[4..8].try_into().expect("four bytes"));
@@ -279,17 +317,28 @@ impl SystemViewDecoder {
                 continue;
             }
 
-            let Some((kind, task_id, state, arg, delta, consumed)) = self.variable_record() else {
-                let id = *self.buffer.first().expect("non-empty buffer");
-                if Self::known_variable_event(id) {
-                    break;
+            let (kind, task_id, state, arg, delta, consumed) = match self.variable_record() {
+                Ok(record) => record,
+                Err(PacketError::Incomplete) => break,
+                Err(PacketError::Malformed) => {
+                    self.buffer.remove(0);
+                    self.stats.ignored_bytes += 1;
+                    self.stats.malformed_records += 1;
+                    continue;
                 }
-                self.buffer.remove(0);
-                self.stats.ignored_bytes += 1;
-                self.stats.malformed_records += 1;
-                continue;
             };
+            // Sync is ten zero bytes. Zero-delta NOP pairs carry no event.
+            let id = self.buffer[0];
             self.buffer.drain(..consumed);
+            if id == 0 && delta == 0 {
+                continue;
+            }
+            if kind == CpuTraceEventKind::Overflow {
+                // The SDK can report a cumulative counter from before attach.
+                // Keep the wire value separate from sequence gaps in PXCT.
+                self.stats.overflow_notifications += 1;
+                self.stats.target_drop_count = Some(arg);
+            }
             self.timestamp = self.timestamp.saturating_add(delta);
             self.sequence += 1;
             events.push(CpuTraceEvent {
@@ -304,18 +353,6 @@ impl SystemViewDecoder {
             self.stats.events += 1;
         }
         events
-    }
-
-    fn known_variable_event(id: u8) -> bool {
-        matches!(id, 0 | 2 | 3 | 4 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 17)
-    }
-
-    fn fixed_record_available(&self) -> bool {
-        self.buffer.len() >= 16
-            && self.buffer[1] == 0
-            && self.buffer[2] == 0
-            && self.buffer[3] == 0
-            && u16::from_le_bytes(self.buffer[0..2].try_into().expect("two bytes")) < 24
     }
 
     fn unwrap_timestamp(&self, raw: u32) -> u64 {
@@ -333,76 +370,87 @@ impl SystemViewDecoder {
         }
     }
 
-    fn variable_record(&self) -> Option<(CpuTraceEventKind, u16, u8, u32, u64, usize)> {
-        let id = *self.buffer.first()?;
-        let mut position = 1;
-        let (kind, task_id, state, arg, payload_values) = match id {
-            0 | 3 | 5 | 10 | 11 | 17 => {
-                let kind = match id {
-                    3 => CpuTraceEventKind::IsrExit,
-                    5 => CpuTraceEventKind::TaskBlocked,
-                    10 | 11 => CpuTraceEventKind::Marker,
-                    17 => CpuTraceEventKind::TaskSwitch,
-                    _ => CpuTraceEventKind::Marker,
-                };
-                (
-                    kind,
-                    CPU_TRACE_TASK_NONE,
-                    if id == 3 || id == 5 { 2 } else { 1 },
-                    0,
-                    0,
-                )
-            }
-            2 | 4 | 6 | 7 | 12 | 13 => {
-                let (first, next) = self.varint(position)?;
-                position = next;
-                if id == 7 {
-                    let (second, next) = self.varint(position)?;
-                    position = next;
-                    (
-                        CpuTraceEventKind::TaskBlocked,
-                        u16::try_from(first).unwrap_or(CPU_TRACE_TASK_NONE),
-                        3,
-                        second,
-                        1,
-                    )
-                } else {
-                    let kind = match id {
-                        2 => CpuTraceEventKind::IsrEnter,
-                        4 => CpuTraceEventKind::TaskSwitch,
-                        6 => CpuTraceEventKind::TaskReady,
-                        _ => CpuTraceEventKind::Marker,
-                    };
-                    (
-                        kind,
-                        u16::try_from(first).unwrap_or(CPU_TRACE_TASK_NONE),
-                        1,
-                        if id == 2 { first } else { 0 },
-                        1,
-                    )
+    fn variable_record(&self) -> Result<VariableRecord, PacketError> {
+        use CpuTraceEventKind::*;
+        let (id, mut position) = self.varint(0)?;
+        let mut read = || {
+            let (value, next) = self.varint(position)?;
+            position = next;
+            Ok::<_, PacketError>(value)
+        };
+        let task = |value: u32| u16::try_from(value).unwrap_or(CPU_TRACE_TASK_NONE);
+        let (kind, task_id, state, arg) = match id {
+            0 | 10 | 11 | 20 => (Marker, CPU_TRACE_TASK_NONE, 1, 0),
+            3 | 18 => (IsrExit, CPU_TRACE_TASK_NONE, 2, 0),
+            5 => (TaskBlocked, CPU_TRACE_TASK_NONE, 2, 0),
+            17 => (TaskSwitch, CPU_TRACE_TASK_NONE, 1, 0),
+            2 => (IsrEnter, CPU_TRACE_TASK_NONE, 1, read()?),
+            4 => (TaskSwitch, task(read()?), 1, 0),
+            6 => (TaskReady, task(read()?), 1, 0),
+            7 => (TaskBlocked, task(read()?), 3, read()?),
+            1 => (Overflow, CPU_TRACE_TASK_NONE, 0, read()?),
+            8 | 12 | 15 | 16 | 19 => (Marker, CPU_TRACE_TASK_NONE, 1, read()?),
+            9 | 14 | 22 => {
+                // TASK_INFO and MODULEDESC prefix the string with two integers.
+                if id != 14 {
+                    read()?;
+                    read()?;
                 }
+                let first = *self.buffer.get(position).ok_or(PacketError::Incomplete)?;
+                position += 1;
+                let length = if first == 255 {
+                    let bytes = self
+                        .buffer
+                        .get(position..position + 2)
+                        .ok_or(PacketError::Incomplete)?;
+                    position += 2;
+                    usize::from(u16::from_be_bytes([bytes[0], bytes[1]]))
+                } else {
+                    usize::from(first)
+                };
+                position += length;
+                (Marker, CPU_TRACE_TASK_NONE, 0, id)
             }
-            _ => return None,
+            21 => {
+                for _ in 0..4 {
+                    read()?;
+                }
+                (Marker, CPU_TRACE_TASK_NONE, 0, id)
+            }
+            13 | 23 => {
+                read()?;
+                read()?;
+                (Marker, CPU_TRACE_TASK_NONE, 1, id)
+            }
+            // Extended packets carry a byte count. Their payload can contain
+            // arbitrary bytes, including sequences resembling scheduler events.
+            24.. => {
+                let length = read()?;
+                if length > 0x3fff {
+                    return Err(PacketError::Malformed);
+                }
+                position += length as usize;
+                (Marker, CPU_TRACE_TASK_NONE, 0, id)
+            }
         };
         let (delta, end) = self.varint(position)?;
-        if payload_values == 0 && position != 1 {
-            return None;
-        }
-        let _ = state;
-        Some((kind, task_id, state, arg, u64::from(delta), end))
+        Ok((kind, task_id, state, arg, u64::from(delta), end))
     }
 
-    fn varint(&self, mut position: usize) -> Option<(u32, usize)> {
+    fn varint(&self, mut position: usize) -> Result<(u32, usize), PacketError> {
         let mut value = 0u32;
         for shift in (0..35).step_by(7) {
-            let byte = *self.buffer.get(position)?;
+            let byte = *self.buffer.get(position).ok_or(PacketError::Incomplete)?;
+            if shift == 28 && byte > 0x0f {
+                return Err(PacketError::Malformed);
+            }
             position += 1;
             value |= u32::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
-                return Some((value, position));
+                return Ok((value, position));
             }
         }
-        None
+        Err(PacketError::Malformed)
     }
 }
 
@@ -445,12 +493,71 @@ mod systemview_tests {
     }
 
     #[test]
-    fn resynchronizes_after_unknown_variable_event() {
-        let mut decoder = SystemViewDecoder::new();
-        let events = decoder.feed(&[0x7f, 4, 1, 10]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].task_id, 1);
-        assert!(decoder.stats().ignored_bytes >= 1);
+    fn extended_packets_preserve_timing_across_every_split() {
+        let stream = [
+            2, 15, 1, 18, 3, 26, 3, 4, 1, 10, 2, 0x80, 1, 0, 0x81, 1, 4, 9, 1,
+        ];
+        for split in 0..=stream.len() {
+            let mut decoder = SystemViewDecoder::new();
+            let mut events = decoder.feed(&stream[..split]);
+            events.extend(decoder.feed(&stream[split..]));
+            assert_eq!(events.len(), 5);
+            assert_eq!(events[1].kind, CpuTraceEventKind::IsrExit);
+            assert_eq!(events[2].arg, 26);
+            assert_eq!(events[3].arg, 128);
+            assert_eq!(events[4].timestamp_cycles, 136);
+            assert_eq!(decoder.stats().malformed_records, 0);
+            assert_eq!(decoder.stats().buffered_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn rejects_overflowing_varints_and_oversized_packets() {
+        for bytes in [&[0xff, 0xff, 0xff, 0xff, 0x10][..], &[26, 0x80, 0x80, 1]] {
+            let mut decoder = SystemViewDecoder::new();
+            decoder.feed(bytes);
+            assert!(decoder.stats().malformed_records > 0);
+        }
+    }
+
+    #[test]
+    fn preserves_framing_across_every_rtt_split() {
+        let fixed = [record(4, 7, 1, 0), record(3, 8, 0, 0)].concat();
+        let mut wire = vec![0; 10];
+        wire.extend_from_slice(&[
+            10, 1, 9, 1, 4, 2, 65, 66, 2, 14, 255, 0, 1, 67, 3, 21, 1, 2, 3, 4, 1, 22, 5, 6, 0, 1,
+            23, 2, 3, 1, 1, 7, 1, 127, 2, 4, 8, 1, 4, 5, 3,
+        ]);
+        for stream in [&fixed, &wire] {
+            let expected = SystemViewDecoder::new().feed(stream);
+            for split in 0..=stream.len() {
+                let mut d = SystemViewDecoder::new();
+                let mut got = d.feed(&stream[..split]);
+                got.extend(d.feed(&stream[split..]));
+                assert_eq!(got, expected);
+                assert_eq!(d.stats().buffered_bytes, 0);
+                assert_eq!(d.stats().ignored_bytes, 0);
+            }
+        }
+        let mut d = SystemViewDecoder::new();
+        let events = d.feed(&wire);
+        assert_eq!(events.len(), 9);
+        assert_eq!(events.last().unwrap().task_id, 5);
+        assert_eq!(events.last().unwrap().timestamp_cycles, 14);
+        assert_eq!(d.stats().overflow_notifications, 1);
+        assert_eq!(d.stats().target_drop_count, Some(7));
+        d.feed(&[1, 9, 1]);
+        assert_eq!(d.stats().overflow_notifications, 2);
+        assert_eq!(d.stats().target_drop_count, Some(9));
+        assert_eq!(d.stats().lost_records, 0);
+    }
+
+    #[test]
+    fn explicit_wire_format_disambiguates_zero_values() {
+        let mut d = SystemViewDecoder::with_format(SystemViewFormat::Variable);
+        let events = d.feed(&[4, 0, 0, 0, 0, 3, 1]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, CpuTraceEventKind::IsrExit);
     }
 
     #[test]

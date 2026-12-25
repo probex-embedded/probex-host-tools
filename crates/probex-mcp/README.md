@@ -96,6 +96,8 @@ Desktop’s generated stdio configuration uses the selected probe. Its embedded 
 | `probex_spi` | Query SPI capabilities, run DMA transfers, hold CS# across steps, perform phased multi-lane flash commands, or toggle config pins |
 | `probex_gpio` | Enumerate single-pin GPIO instances, open leases, and read levels or execute timed pin sequences |
 
+For `probex_cpu_monitor`, `systemview` detects framing once at stream start. For ambiguous prefixes, choose `systemview_variable` for SEGGER streams or `systemview_fixed` for 16-byte bench records. `samples` counts aggregated windows. `last_sample` remains available without a daemon. `published_samples` counts broker acknowledgements and `publish_error` describes the last publication failure.
+
 ---
 
 ## Built-in MCP Resources

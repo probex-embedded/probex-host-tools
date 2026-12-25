@@ -10,7 +10,7 @@
 
 ## Cortex-M catalog
 
-**7,192 device or processor records across 21 vendor labels** have at least one loadable algorithm, with **8,085 bank bindings**. A multicore device can appear several times. Hashing the code loaded into RAM gives 385 distinct digests. The archive contains 7,021 raw bank records and 483 FLM files. The runtime catalog also merges board definitions.
+**7,193 device or processor records across 22 vendor labels** have at least one loadable algorithm, with **8,086 bank bindings**. A multicore device can appear several times. Hashing the code loaded into RAM gives 386 distinct digests. The archive contains 7,021 raw bank records and 483 FLM files. The runtime catalog also merges board definitions.
 
 The last three columns show one candidate per record from Insight’s offline review. `dedicated` uses a special algorithm or NVMC, `download` can try the selected bank’s loader, and `blocked` has no eligible path. The AP, target state, protection, work RAM and GDB bank selection can further restrict use. These counts describe catalog coverage, not hardware qualification.
 
@@ -36,8 +36,13 @@ The last three columns show one candidate per record from Insight’s offline re
 | WCH | 4 | 4 | 0 | 4 | 0 |
 | Infineon (Cypress) | 2 | 2 | 0 | 2 | 0 |
 | Analog Devices | 1 | 1 | 0 | 1 | 0 |
+| RaspberryPi | 1 | 1 | 0 | 0 | 1 |
 | Nuvoton | 1 | 1 | 0 | 1 | 0 |
-| **Total** | **7,192** | **8,085** | **1,110** | **6,034** | **48** |
+| **Total** | **7,193** | **8,086** | **1,110** | **6,034** | **49** |
+
+## Pico 2
+
+For a 4 MiB Pico 2 use SWD and AP0. Halt core 1 before core 0, stop DMA and reserve 8 KiB at 0x20070000. Select `--device Pico2-RP2350` in CLI and GDBServer. In an Arm SWD session with a `cortex-m-bundled` MCP build, call `probex_flash` with `action=program` and `device=Pico2-RP2350`. No DFP is required. Use hardware breakpoints.
 
 ## Check an image before programming
 

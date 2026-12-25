@@ -59,7 +59,9 @@ struct FlashPoints {
     stepping: Option<u32>,
     g: Generic,
     clock: u32,
+    // Applied journals stay authoritative for recovery until the next halt-to-run boundary.
     sectors: std::collections::BTreeMap<u32, Point>,
+    pending: std::collections::BTreeMap<u32, Point>,
     uncertain: bool,
 }
 use probex_cortex::cortex_flash::{sector_at, sector_base, Generic};
@@ -99,6 +101,7 @@ fn owner(clock: u32, g: Generic) -> Box<dyn FlashPoint> {
         g,
         clock,
         sectors: Default::default(),
+        pending: Default::default(),
         uncertain: false,
     })
 }
@@ -204,11 +207,25 @@ impl FlashPoint for FlashPoints {
         Ok(())
     }
     fn rearm(&mut self, wire: &mut dyn CortexWire, pc: u32, completed: bool) -> Result<(), String> {
+        let base = sector_base(self.g.part, pc);
+        // A pending journal here means we just stepped the restored original.
+        // Commit the requested layout directly, without reinserting the old one.
+        if let Some(next) = self.pending.remove(&base) {
+            let old = self.sectors.insert(base, next);
+            self.patch(wire, pc, false)?;
+            if let Some(old) = old {
+                old.remove()?;
+            }
+            return Ok(());
+        }
         self.reassign(wire, pc, completed)
     }
     fn addresses(&self) -> Vec<u32> {
         self.sectors
-            .values()
+            .iter()
+            .filter(|(base, _)| !self.pending.contains_key(base))
+            .map(|(_, p)| p)
+            .chain(self.pending.values())
             .flat_map(|p| p.journal.addresses.iter().copied())
             .chain(self.tokens.keys().copied())
             .collect()
@@ -227,7 +244,7 @@ impl FlashPoint for FlashPoints {
             return Ok(());
         }
         let base = sector_base(self.g.part, address);
-        let old = self.sectors.get(&base);
+        let old = self.pending.get(&base).or_else(|| self.sectors.get(&base));
         let mut addresses = old.map(|p| p.journal.addresses.clone()).unwrap_or_default();
         if !edit_addresses(&mut addresses, address, set)? {
             return Ok(());
@@ -239,45 +256,96 @@ impl FlashPoint for FlashPoints {
             }
             arm.halt()?;
         }
-        // Validate the complete new layout against the saved original before erasing.
-        let next = if addresses.is_empty() {
-            None
-        } else {
-            Some(Point::prepare(&self.g, &mut arm, address, addresses, old)?)
+        let applied = self.sectors.get(&base);
+        let next = match layout_change(applied.map(|p| p.journal.addresses.as_slice()), &addresses)
+        {
+            Change::Unchanged => None,
+            Change::Restore => {
+                self.uncertain = true;
+                let p = applied.ok_or("Missing applied sector")?;
+                p.execute(&mut arm, true)?;
+                p.remove()?;
+                self.sectors.remove(&base);
+                self.uncertain = false;
+                None
+            }
+            Change::Stage => Some(Point::prepare(&self.g, &mut arm, address, addresses, old)?),
         };
-        self.uncertain = true;
-        if let Some(old) = old {
-            old.execute(&mut arm, true)?;
+        let previous = if let Some(point) = next {
+            self.pending.insert(base, point)
+        } else {
+            self.pending.remove(&base)
+        };
+        if !set {
+            self.heat.forget(address);
         }
-        if let Some(next) = &next {
+        if let Some(p) = previous {
+            p.remove()?;
+        }
+        Ok(())
+    }
+
+    fn flush(
+        &mut self,
+        wire: &mut dyn CortexWire,
+        displacing: Option<u32>,
+    ) -> Result<bool, String> {
+        if self.pending.is_empty() {
+            return Ok(false);
+        }
+        if self.uncertain {
+            return Err("Flash recovery required".into());
+        }
+        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
+        if !arm.halted()? {
+            return Err("Halt before applying Flash edits".into());
+        }
+        // Reuse the hardware step's restore/rearm pair for an edited hit sector.
+        // Other sectors must already be armed before the core can run.
+        let deferred = displacing
+            .filter(|pc| !self.tokens.contains_key(pc))
+            .map(|pc| sector_base(self.g.part, pc))
+            .filter(|base| self.sectors.contains_key(base));
+        let mut changed = false;
+        while let Some((&base, next)) = self
+            .pending
+            .iter()
+            .find(|(base, _)| Some(**base) != deferred)
+        {
+            changed = true;
+            let old = self.sectors.get(&base);
+            self.uncertain = true;
+            if let Some(old) = old {
+                old.execute(&mut arm, true)?;
+            }
             if let Err(e) = next.execute(&mut arm, false) {
                 if let Err(cleanup) = next.execute(&mut arm, true) {
-                    self.sectors.insert(base, next.clone());
+                    let recovery = self
+                        .pending
+                        .remove(&base)
+                        .ok_or("Missing recovery journal")?;
+                    self.sectors.insert(base, recovery);
                     return Err(format!("{e}. Restore failed: {cleanup}"));
                 }
                 if let Some(old) = old {
                     old.execute(&mut arm, false)?;
                 }
                 self.uncertain = false;
-                next.remove()?;
                 return Err(e);
             }
+            let point = self.pending.remove(&base).ok_or("Missing staged journal")?;
+            let previous = self.sectors.insert(base, point);
+            self.uncertain = false;
+            if let Some(p) = previous {
+                p.remove()?;
+            }
         }
-        if !set {
-            self.heat.forget(address);
-        }
-        let prev = if let Some(next) = next {
-            self.sectors.insert(base, next)
-        } else {
-            self.sectors.remove(&base)
-        };
-        self.uncertain = false;
-        if let Some(prev) = prev {
-            prev.remove()?;
-        }
-        Ok(())
+        Ok(changed)
     }
     fn displace(&mut self, wire: &mut dyn CortexWire, pc: u32) -> Result<Option<u32>, String> {
+        if self.pending.contains_key(&sector_base(self.g.part, pc)) {
+            return Ok(None);
+        }
         let point = self
             .sectors
             .get(&(sector_base(self.g.part, pc)))
@@ -316,6 +384,10 @@ impl FlashPoint for FlashPoints {
         while let Some((&pc, _)) = self.tokens.first_key_value() {
             self.release(wire, pc)?;
         }
+        while let Some((&base, p)) = self.pending.first_key_value() {
+            p.remove()?;
+            self.pending.remove(&base);
+        }
         if self.sectors.is_empty() {
             return Ok(());
         }
@@ -331,6 +403,41 @@ impl FlashPoint for FlashPoints {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Unchanged,
+    Stage,
+    Restore,
+}
+
+fn layout_change(applied: Option<&[u32]>, desired: &[u32]) -> Change {
+    if applied.unwrap_or_default() == desired {
+        Change::Unchanged
+    } else if desired.is_empty() {
+        Change::Restore
+    } else {
+        Change::Stage
+    }
+}
+
+#[test]
+fn sector_edits_collapse_until_execution() {
+    let mut desired = Vec::new();
+    for pc in [8, 2, 6, 4] {
+        edit_addresses(&mut desired, pc, true).unwrap();
+        assert_eq!(layout_change(None, &desired), Change::Stage);
+    }
+    let applied = desired.clone();
+    for pc in [6, 2, 4] {
+        edit_addresses(&mut desired, pc, false).unwrap();
+        assert_eq!(layout_change(Some(&applied), &desired), Change::Stage);
+    }
+    assert_eq!(layout_change(Some(&applied), &applied), Change::Unchanged);
+    edit_addresses(&mut desired, 8, false).unwrap();
+    assert_eq!(layout_change(Some(&applied), &desired), Change::Restore);
+    assert_eq!(layout_change(None, &desired), Change::Unchanged);
 }
 
 fn edit_addresses(addresses: &mut Vec<u32>, address: u32, set: bool) -> Result<bool, String> {

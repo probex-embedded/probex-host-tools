@@ -93,7 +93,7 @@ probex-cli --probe tcp://192.168.11.30:7799 probe-info
 - **芯片与板卡覆盖**：
   - **MCU / SoC**：HPMicro、STM32、NXP（i.MX RT / MCX / LPC / Kinetis）、Renesas RA、GD32 / GD32VF、WCH CH32（支持 `wch-sdi` / `wch-rvswd`，见 [WCH 内核分类](docs/WCH-cores.zh-CN.md)）、Nordic nRF、Infineon PSoC 6、ArteryTek、NSING、XHSC 等，并支持导入外部 CMSIS-Pack / `.flm` / J-Link XML。
   - **外部存储与可编程逻辑**：通用 SPI NOR Flash（JEDEC / SFDP），以及 AMD/Xilinx、Gowin、Lattice、Efinix、Anlogic、Intel/Altera、GateMate、ForgeFPGA 等 FPGA 开发板。
-- **[芯片、Flash 算法与软断点](docs/flash-support.zh-CN.md)**：内置 7,192 条可加载算法的器件或处理器记录、8,085 条 Bank 绑定，支持按地址规划多区域烧录。GDB Flash 软断点默认关闭。
+- **[芯片、Flash 算法与软断点](docs/flash-support.zh-CN.md)**：内置 7,193 条可加载算法的器件或处理器记录、8,086 条 Bank 绑定，支持按地址规划多区域烧录。GDB Flash 软断点默认关闭。
 - **HPM XPI NOR Flashloader（[`flashloader/`](flashloader/)）**：
   - 架构与接口说明：[简体中文](flashloader/README.zh-CN.md) · [English](flashloader/README.md)
   - 统一 Loader 函数表与编译构建：[简体中文](flashloader/unified/README.zh-CN.md) · [English](flashloader/unified/README.md)

@@ -215,7 +215,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "probex_breakpoints",
-            description: "Manage RISC-V breakpoints/watchpoints and native Cortex-M FPB breakpoints and DWT watchpoints.",
+            description: "Manage RISC-V and Cortex-M points. For a Pico 2 Flash patch use kind=software and device=Pico2-RP2350 for both set_bp and clear_bp. Halt SWD AP0 first.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -228,6 +228,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "address": { "type": ["integer", "string"] },
                     "symbol": { "type": "string" },
                     "source": { "type": "string" },
+                    "device":{"type":"string","description":"Pico2-RP2350 for Cortex-M Flash software breakpoints"},
                     "kind": { "type": "string", "enum": ["hardware", "software", "auto"], "default": "hardware", "description": "RISC-V auto tries hardware first. Only exhausted slots allow patching NOR in a declared board XPI bank." },
                     "ap": { "type": "integer" },
                     "point_id": { "type": ["integer", "string"] },

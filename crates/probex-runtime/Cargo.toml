@@ -9,6 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
+cortex-points = ["cortex-flash"]
 cortex-flash = ["dep:probex-cortex"]
 
 [[bin]]

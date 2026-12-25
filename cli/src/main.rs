@@ -386,6 +386,9 @@ enum Command {
     /// Set a breakpoint. Use shell or run to keep it across commands.
     Break {
         addr: String,
+        /// Patch a Pico 2 Flash sector with BKPT until unbreak or disconnect.
+        #[arg(long, conflicts_with = "hw")]
+        flash: bool,
         /// A debug-module trigger rather than an `ebreak` patch.
         #[arg(long)]
         hw: bool,
@@ -845,7 +848,10 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
             kind: dispatch::reset_kind(kind.as_deref().unwrap_or("ndm"))?,
             halt: *halt,
         },
-        Command::Break { addr, hw } => Invocation::Break {
+        Command::Break { flash: true, .. } => {
+            return Err(Failure::usage("--flash requires Pico2-RP2350 over SWD"))
+        }
+        Command::Break { addr, hw, .. } => Invocation::Break {
             addr: dispatch::address(addr)?,
             hardware: *hw,
         },
@@ -910,6 +916,18 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flash_breakpoint_requires_explicit_selection() {
+        let args = Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--flash"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Some(Command::Break { flash: true, .. })
+        ));
+        assert!(
+            Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--flash", "--hw"]).is_err()
+        );
+    }
 
     #[test]
     fn uf2_update_takes_an_image_without_a_target() {

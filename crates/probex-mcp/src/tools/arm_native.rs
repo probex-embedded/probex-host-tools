@@ -78,9 +78,10 @@ pub(super) fn apv2_request(
 ) -> Result<(u64, probex_core::Apv2Action), ToolError> {
     use probex_core::Apv2Action::*;
     if args.as_object().is_none_or(|o| {
-        o.keys().any(|k| {
-            !matches!(k.as_str(), "session_id" | "action" | "apv2_base")
-                && !(action == "apv2_wait" && matches!(k.as_str(), "after_stop_id" | "timeout_ms"))
+        o.keys().any(|k| match k.as_str() {
+            "session_id" | "action" | "apv2_base" => false,
+            "after_stop_id" | "timeout_ms" => action != "apv2_wait",
+            _ => true,
         })
     }) {
         return Err(ToolError::invalid_params(

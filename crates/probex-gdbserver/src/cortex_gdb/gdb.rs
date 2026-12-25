@@ -337,7 +337,7 @@ impl Remote<'_> {
                                 Ok(None) => {
                                     self.staged = flash::Transaction::default();
                                     running = true;
-                                    polled = None;
+                                    polled = Some(Instant::now());
                                     continue;
                                 }
                                 Err(error) => {
@@ -354,22 +354,14 @@ impl Remote<'_> {
                 last_reply = rsp::encode(reply.as_bytes());
                 stream.write_all(&last_reply).map_err(show)?;
             }
-            // Probe immediately after continue, then bound polling even if
+            // Continue already observed the core. Bound subsequent polling even if
             // the peer is continuously sending packets.
             if running && polled.is_none_or(|last| last.elapsed() >= RUN_POLL) {
                 let cause = self.arm.halted_dfsr()?;
                 polled = Some(Instant::now());
                 if let Some(dfsr) = cause {
                     running = false;
-                    // Removing DWT comparators loses MATCHED and can change slots.
-                    last_stop = self.stop_reply(dfsr);
-                    if self.software.active() {
-                        if dfsr & 2 != 0 {
-                            let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
-                            self.hit = self.software.points.contains(&pc).then_some(pc);
-                        }
-                        self.restore_flash()?;
-                    }
+                    last_stop = self.finish_stop(dfsr)?;
                     last_reply = rsp::encode(last_stop.as_bytes());
                     stream.write_all(&last_reply).map_err(show)?;
                 }
@@ -487,11 +479,30 @@ impl Remote<'_> {
             self.hit = None;
             self.update_flash(false)?;
         }
-        if let Err(error) = self.arm.resume() {
-            self.restore_flash()?;
-            return Err(error);
+        match self.arm.resume_and_poll() {
+            Ok(Some(dfsr)) => {
+                self.staged = flash::Transaction::default();
+                self.finish_stop(dfsr).map(Some)
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.restore_flash()?;
+                Err(error)
+            }
         }
-        Ok(None)
+    }
+
+    fn finish_stop(&mut self, dfsr: u32) -> Result<String, String> {
+        // Removing DWT comparators loses MATCHED and can change slots.
+        let reply = self.stop_reply(dfsr);
+        if self.software.active() {
+            if dfsr & 2 != 0 {
+                let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
+                self.hit = self.software.points.contains(&pc).then_some(pc);
+            }
+            self.restore_flash()?;
+        }
+        Ok(reply)
     }
 
     fn stop_reply(&mut self, dfsr: u32) -> String {

@@ -715,6 +715,17 @@ pub enum EngineCommand {
     ArmNativeCapabilities {
         respond_to: extensions::Resp<Option<probex_core::ArmNativeCapabilities>>,
     },
+    ArmRun {
+        clock_hz: u32,
+        op: probex_core::ArmRun,
+        respond_to: extensions::Resp<Option<probex_core::ArmRunResult>>,
+    },
+    ArmApv2 {
+        clock_hz: u32,
+        base: u64,
+        action: probex_core::Apv2Action,
+        respond_to: extensions::Resp<Option<probex_core::Apv2Stop>>,
+    },
     ArmNativeCommand {
         clock_hz: u32,
         ap: u8,

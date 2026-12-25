@@ -2228,6 +2228,8 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "arm_dap_batch"
         | "arm_mem_read"
         | "arm_mem_write"
+        | "arm_run"
+        | "arm_apv2"
         | "arm_native_command"
         | "arm_native_capture"
         | "arm_core_registers_batch"

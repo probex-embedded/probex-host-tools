@@ -46,6 +46,59 @@ fn handle_core_control(ctx: &mut McpContext, args: &Value) -> Result<Value, Tool
     let ap = parse::opt_u8(args, "ap")?.unwrap_or(default_ap);
     let if_stop_id = parse::opt_u64(args, "if_stop_id")?;
     let arm = matches!(arch, TargetArch::ArmSwd | TargetArch::ArmJtag);
+    if matches!(
+        action,
+        "resume_wait" | "apv2_resume_wait" | "step_registers"
+    ) {
+        if !arm {
+            return Err(ToolError::invalid_params("ARM session required"));
+        }
+        let op = arm_native::run_request(action, ap, args)?;
+        let run = ctx
+            .client
+            .arm_run(session_id, clock_hz, op)
+            .map_err(ToolError::from_client)?
+            .ok_or_else(|| {
+                ToolError::invalid_params(
+                    "Native operation unavailable for firmware, payload or clock",
+                )
+            })?;
+        let receipt = run.observation.unwrap_or(run.command);
+        let stopped = receipt.status == probex_core::FirmwareStatus::Ok
+            && receipt.cleanup == probex_core::FirmwareStatus::Ok
+            && receipt.core.is_some_and(|c| c.halted)
+            && receipt.stop_id.is_some();
+        let mut result = json!({"command":run.command,"receipt":receipt,"stopped":stopped,"core":receipt.core,"registers":run.registers});
+        if let probex_core::ArmRun::Apv2ResumeWait { base, .. } = op {
+            result["apv2_base"] = json!(base)
+        } else {
+            result["ap"] = json!(ap)
+        }
+        return Ok(json!({"session_id":sid,"arch":arch,"result":result}));
+    }
+    if action.starts_with("apv2_") || args.get("apv2_base").is_some() {
+        if !arm {
+            return Err(ToolError::invalid_params("APv2 requires Cortex-M"));
+        }
+        let (base, op) = arm_native::apv2_request(action, args)?;
+        let stop = ctx
+            .client
+            .arm_apv2(session_id, clock_hz, base, op)
+            .map_err(ToolError::from_client)?
+            .ok_or_else(|| {
+                ToolError::invalid_params("APv2 unavailable for this firmware, payload or clock")
+            })?;
+        let mut result = json!({"apv2_base":base,"receipt":stop.receipt,"core":stop.core,"registers":stop.registers});
+        if let probex_core::Apv2Action::Wait { after, .. } = op {
+            result["stopped"] = json!(
+                stop.receipt.status == probex_core::FirmwareStatus::Ok
+                    && stop.receipt.stop_id.is_some_and(|id| id != after)
+            );
+            result["observation"] = json!({"state":if stop.core.halted {"halted"} else {"running"},
+                "stop_id":stop.receipt.stop_id,"pc":stop.receipt.pc});
+        }
+        return Ok(json!({"session_id":sid,"arch":arch,"result":result}));
+    }
     let view = args.get("context").and_then(Value::as_str);
     let capture_core = arm && matches!(view, Some("core" | "brief" | "fault"));
     let context = match args.get("context") {

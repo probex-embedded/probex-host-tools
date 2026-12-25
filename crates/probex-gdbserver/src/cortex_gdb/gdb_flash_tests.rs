@@ -1533,6 +1533,8 @@ fn rsp_reports_owned_dwt_hits_and_replays_the_cached_stop() {
     let target = Target::new(settings("Cortex-M4", None, ""), None, None, vec![]).unwrap();
     for (cmd, run, function, expected) in [
         ("Z2,2000,4", "c", 6u32, "T05watch:2000;"),
+        ("Z3,2000,4", "vCont;c", 5, "T05rwatch:2000;"),
+        ("Z4,2000,4", "vCont;c:1", 7, "T05awatch:2000;"),
         ("Z3,2000,4", "s", 5, "T05rwatch:2000;"),
         ("Z4,2000,4", "vCont;s:1", 7, "T05awatch:2000;"),
         ("Z4,2000,4", "s", 5, "S05"),
@@ -1562,9 +1564,7 @@ fn rsp_reports_owned_dwt_hits_and_replays_the_cached_stop() {
                 .get_mut()
                 .extend(rsp::encode(command.as_bytes()));
         }
-        if run != "c" {
-            client.commands.get_mut().extend(rsp::encode(b"?"));
-        }
+        client.commands.get_mut().extend(rsp::encode(b"?"));
         target.serve_arm(arm, &mut client, |_| {}, |_| {}).unwrap();
         let packet = rsp::encode(expected.as_bytes());
         assert_eq!(
@@ -1573,7 +1573,7 @@ fn rsp_reports_owned_dwt_hits_and_replays_the_cached_stop() {
                 .windows(packet.len())
                 .filter(|p| *p == packet)
                 .count(),
-            if run == "c" { 1 } else { 2 },
+            2,
             "{cmd} {run} {:?}",
             client.replies
         );

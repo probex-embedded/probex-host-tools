@@ -631,6 +631,17 @@ fn engine_command_payload(
         EngineCommand::NativeCatalog { .. } => json!({"session":session}),
         EngineCommand::ArmPoints { ap, .. } => json!({"session":session,"ap":ap}),
         EngineCommand::ArmNativeCapabilities { .. } => json!({"session": session}),
+        EngineCommand::ArmRun { clock_hz, op, .. } => {
+            json!({"session":session,"clock_hz":clock_hz,"op":op})
+        }
+        EngineCommand::ArmApv2 {
+            clock_hz,
+            base,
+            action,
+            ..
+        } => json!({
+            "session":session, "clock_hz":clock_hz, "base":base, "action":action,
+        }),
         EngineCommand::ArmNativeCommand {
             clock_hz, ap, op, ..
         } => json!({
@@ -2005,6 +2016,34 @@ impl RuntimeClient {
         })
     }
 
+    pub fn arm_run(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        op: probex_core::ArmRun,
+    ) -> Result<Option<probex_core::ArmRunResult>, ClientError> {
+        self.call_session(session, "arm_run", |respond_to| EngineCommand::ArmRun {
+            clock_hz,
+            op,
+            respond_to,
+        })
+    }
+
+    pub fn arm_apv2(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        base: u64,
+        action: probex_core::Apv2Action,
+    ) -> Result<Option<probex_core::Apv2Stop>, ClientError> {
+        self.call_session(session, "arm_apv2", |respond_to| EngineCommand::ArmApv2 {
+            clock_hz,
+            base,
+            action,
+            respond_to,
+        })
+    }
+
     pub fn arm_native_command(
         &self,
         session: SessionId,
@@ -2687,6 +2726,21 @@ struct RpcArmNresetArgs {
 }
 
 #[derive(serde::Deserialize)]
+struct RpcArmRunArgs {
+    session: SessionId,
+    clock_hz: u32,
+    op: probex_core::ArmRun,
+}
+
+#[derive(serde::Deserialize)]
+struct RpcArmApv2Args {
+    session: SessionId,
+    clock_hz: u32,
+    base: u64,
+    action: probex_core::Apv2Action,
+}
+
+#[derive(serde::Deserialize)]
 struct RpcArmNativeCommandArgs {
     session: SessionId,
     clock_hz: u32,
@@ -3232,6 +3286,27 @@ impl LiveRuntime {
             "arm_native_capabilities" => {
                 let args: RpcSessionArgs = parse_rpc_args(payload)?;
                 run_session!(args.session, ArmNativeCapabilities {})
+            }
+            "arm_run" => {
+                let args: RpcArmRunArgs = parse_rpc_args(payload)?;
+                run_session!(
+                    args.session,
+                    ArmRun {
+                        clock_hz: args.clock_hz,
+                        op: args.op,
+                    }
+                )
+            }
+            "arm_apv2" => {
+                let args: RpcArmApv2Args = parse_rpc_args(payload)?;
+                run_session!(
+                    args.session,
+                    ArmApv2 {
+                        clock_hz: args.clock_hz,
+                        base: args.base,
+                        action: args.action,
+                    }
+                )
             }
             "arm_native_command" => {
                 let args: RpcArmNativeCommandArgs = parse_rpc_args(payload)?;

@@ -189,6 +189,11 @@ struct Args {
     #[arg(long, conflicts_with_all = ["no_flash", "dfp"])]
     flash_breakpoints: Option<std::path::PathBuf>,
 
+    #[cfg(feature = "cortex-m")]
+    /// Allocate Z0 points across FPB and the selected Flash bank.
+    #[arg(long, requires = "flash_breakpoints")]
+    auto_breakpoints: bool,
+
     /// Disable built-in GDB Flash programming for this session.
     #[arg(long)]
     no_flash: bool,
@@ -616,6 +621,7 @@ fn run_cortex(args: Args, link: probex_cortex::programmer::ArmLink) -> Result<()
     let mut target = profile.gdb_target(settings, enable_flash, flash_base)?;
     if let Some(path) = args.flash_breakpoints.clone() {
         target = target.with_flash_breakpoints(device, path, flash_base)?;
+        target.auto_breakpoints = args.auto_breakpoints;
     }
     let runtime = args.runtime()?;
     let server = Server::bind(Config {

@@ -17,6 +17,7 @@ pub(super) struct Options {
 #[derive(Default)]
 pub(super) struct Session {
     pub points: BTreeSet<u32>,
+    pub auto_hw: BTreeSet<u32>,
     pub uncertain: bool,
     pub rearmed: bool,
     run: Option<Journal>,

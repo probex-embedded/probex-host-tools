@@ -386,6 +386,9 @@ enum Command {
     /// Set a breakpoint. Use shell or run to keep it across commands.
     Break {
         addr: String,
+        /// Allow Flash patching when reserving the last comparator for expensive instructions.
+        #[arg(long,conflicts_with_all=["flash","hw"])]
+        auto: bool,
         /// Patch a Cortex-M Flash sector with BKPT until unbreak or disconnect.
         #[arg(long, conflicts_with = "hw")]
         flash: bool,
@@ -848,7 +851,7 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
             kind: dispatch::reset_kind(kind.as_deref().unwrap_or("ndm"))?,
             halt: *halt,
         },
-        Command::Break { flash: true, .. } => {
+        Command::Break { flash: true, .. } | Command::Break { auto: true, .. } => {
             return Err(Failure::usage("--flash requires a catalog device over SWD"))
         }
         Command::Break { addr, hw, .. } => Invocation::Break {
@@ -919,6 +922,12 @@ mod tests {
 
     #[test]
     fn flash_breakpoint_requires_explicit_selection() {
+        Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--auto"]).unwrap();
+        for flag in ["--hw", "--flash"] {
+            assert!(
+                Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--auto", flag]).is_err()
+            );
+        }
         let args = Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--flash"]).unwrap();
         assert!(matches!(
             args.command,

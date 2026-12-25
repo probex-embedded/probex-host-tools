@@ -10,7 +10,7 @@ use super::{refused, ArmSession};
 use crate::{commands::Rtt, dispatch, output, watch::Watch, Failure};
 
 pub(super) struct SessionFeatures {
-    flash: std::collections::BTreeSet<u32>,
+    pub(super) flash: std::collections::BTreeSet<u32>,
     points: BTreeMap<(bool, u32), Point>,
     control_addr: Option<u32>,
 }

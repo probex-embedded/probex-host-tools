@@ -511,8 +511,8 @@ fn execute(
             session.registers(ops)?;
         }
         Command::Break {
-            addr, flash: true, ..
-        } => {
+            addr, flash, auto, ..
+        } if *flash || *auto => {
             if cli.device.is_none()
                 || cli.dfp.is_some()
                 || ap != 0
@@ -523,8 +523,18 @@ fn execute(
                     "Flash points require --daemon off --device <device> over SWD AP0",
                 ));
             }
-            session
-                .install_flash_point(cli.device.as_deref().unwrap(), dispatch::address(addr)?)?;
+            let address = dispatch::address(addr)?;
+            let device = cli.device.as_deref().unwrap();
+            if *auto {
+                probex_cortex_points::binding(device, address).map_err(Failure::usage)?;
+                if session.features.flash.contains(&address) {
+                    return Ok(());
+                }
+                if probex_cortex_points::use_fpb(address, |a| session.word(a))? {
+                    return session.install_breakpoint(address);
+                }
+            }
+            session.install_flash_point(device, address)?;
         }
         Command::Break { addr, .. } => session.install_breakpoint(dispatch::address(addr)?)?,
         Command::Unbreak { addr } => session.remove_point(false, dispatch::address(addr)?)?,

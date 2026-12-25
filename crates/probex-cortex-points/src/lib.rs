@@ -36,16 +36,18 @@ impl Point {
             "Flash backup changed",
         )?;
         finish_step(self.secure, arm)?;
-        cortex_patch::execute(
-            arm,
-            cortex_patch::Request {
-                device: self.device.clone(),
-                journal: self.journal.clone(),
-                restore,
-                preflight: false,
-            },
-        )
-        .map_err(|e| format!("{e}. Flash backup path {}", self.path.display()))
+        in_view(arm, self.journal.identity[0], |arm| {
+            cortex_patch::execute(
+                arm,
+                cortex_patch::Request {
+                    device: self.device.clone(),
+                    journal: self.journal.clone(),
+                    restore,
+                    preflight: false,
+                },
+            )
+            .map_err(|e| format!("{e}. Flash backup path {}", self.path.display()))
+        })
     }
 }
 
@@ -127,7 +129,7 @@ impl Point {
         if let Some(old) = old {
             data.clone_from(&old.journal.original[&base]);
         } else {
-            arm.debug_memory(base, &mut data, true)?;
+            in_view(arm, g.part, |arm| arm.debug_memory(base, &mut data, true))?;
         }
         let journal = Journal {
             identity: identity_for(g.part, checks)?,
@@ -152,6 +154,17 @@ impl Point {
         })
     }
 }
+fn in_view<T>(
+    arm: &mut Arm<'_>,
+    part: u32,
+    op: impl FnOnce(&mut Arm<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    if let Some(core) = cortex_patch::attached_view(part) {
+        arm.with_secure_debug_view(&core, op)
+    } else {
+        op(arm)
+    }
+}
 impl FlashPoint for FlashPoints {
     fn part(&self) -> u32 {
         self.g.part
@@ -171,7 +184,7 @@ impl FlashPoint for FlashPoints {
             if !arm.halted()? {
                 return Err("Halt before automatic placement".into());
             }
-            use_fpb(pc, |a| arm.word(a))?
+            in_view(&mut arm, self.g.part, |arm| use_fpb(pc, |a| arm.word(a)))?
         };
         if hw {
             self.claim(wire, pc)?;
@@ -274,7 +287,9 @@ impl FlashPoint for FlashPoints {
         )?;
         let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
         self.uncertain = true;
-        let next = arm.displace_flash(&point.journal, pc)?;
+        let next = in_view(&mut arm, self.g.part, |arm| {
+            arm.displace_flash(&point.journal, pc)
+        })?;
         self.uncertain = false;
         if next.is_some() {
             self.heat.hit(pc, false);

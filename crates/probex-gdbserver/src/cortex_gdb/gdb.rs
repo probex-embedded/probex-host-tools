@@ -106,6 +106,13 @@ impl Target {
         let flash = self.flash.as_ref().ok_or("Flash programming is disabled")?;
         let options = points::Options::new(device, self.settings.ap, path, bank)?;
         flash.check_span(options.bank()?, true)?;
+        if probex_cortex::cortex_patch::attached_view(options.part()).is_some() {
+            use probex_cortex::programmer::CortexSecurityState;
+            if self.settings.security_state == Some(CortexSecurityState::NonSecure) {
+                return Err("Incompatible non-secure Flash breakpoint view".into());
+            }
+            self.settings.security_state = Some(CortexSecurityState::Disabled);
+        }
         self.software = Some(options);
         Ok(self)
     }

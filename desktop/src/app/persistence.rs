@@ -155,8 +155,19 @@ impl PreferenceWriter {
     }
 
     pub(crate) fn finish(&mut self) {
-        self.wake.take();
-        let _ = self.done.recv_timeout(Duration::from_millis(500));
+        // Tests reopen the settings file immediately after shutdown. Wait for
+        // the writer's completion signal even when sync_all exceeds the UI budget.
+        #[cfg(test)]
+        if self.wake.take().is_some() {
+            self.done
+                .recv_timeout(Duration::from_secs(15))
+                .expect("preferences writer did not finish before reopening settings");
+        }
+        #[cfg(not(test))]
+        {
+            self.wake.take();
+            let _ = self.done.recv_timeout(Duration::from_millis(500));
+        }
     }
 }
 

@@ -446,6 +446,61 @@ impl SessionEngine {
                 let _ = respond_to.send(res);
                 None
             }
+            EngineCommand::ArmRun {
+                clock_hz,
+                op,
+                respond_to,
+            } => {
+                use probex_core::ArmRun;
+                // Keep resume and the optional wait on the same engine turn.
+                let result = if matches!(
+                    self.mode,
+                    super::SessionMode::ArmSwd | super::SessionMode::ArmJtag
+                ) {
+                    self.core_session.arm_run(clock_hz, op)
+                } else {
+                    Err(probex_core::ProberError::InvalidState {
+                        reason: "ARM session required".into(),
+                    })
+                };
+                if let (
+                    Ok(Some(run)),
+                    ArmRun::ResumeWait { ap, .. } | ArmRun::StepRegisters { ap, .. },
+                ) = (&result, op)
+                {
+                    self.observe_arm(ap, &run.command);
+                    if let Some(receipt) = &run.observation {
+                        self.observe_arm(ap, receipt)
+                    }
+                }
+                let _ = respond_to.send(result.map_err(SessionError::from));
+                None
+            }
+            EngineCommand::ArmApv2 {
+                clock_hz,
+                base,
+                action,
+                respond_to,
+            } => {
+                if !matches!(
+                    self.mode,
+                    super::SessionMode::ArmSwd | super::SessionMode::ArmJtag
+                ) {
+                    let _ = respond_to.send(Err(SessionError::from(
+                        probex_core::ProberError::InvalidState {
+                            reason: "APv2 requires an ARM session".into(),
+                        },
+                    )));
+                    return None;
+                }
+                // ADIv6 addresses must never alias entries in the APSEL stop ledger.
+                let result = self
+                    .core_session
+                    .try_apv2_core(clock_hz, base, action)
+                    .map_err(SessionError::from);
+                let _ = respond_to.send(result);
+                None
+            }
             EngineCommand::ArmNativeCommand {
                 clock_hz,
                 ap,

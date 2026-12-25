@@ -2556,3 +2556,102 @@ fn cortex_plan_rejects_mismatched_payloads_and_observes_cancellation_during_vali
     }
     assert_eq!(sent.try_iter().count(), 0);
 }
+
+#[test]
+fn apv2_step_returns_the_same_stop_without_aliasing_apsel() {
+    let mut reply = vec![14, 0, 10, 0, 0, 15];
+    for word in [1u32, 0x410fd211, 3, 0x30003, 1, 15, 0]
+        .into_iter()
+        .chain(0..17)
+    {
+        reply.extend(word.to_le_bytes());
+    }
+    let (mut engine, _) = engine(opened(vec![vec![14, 0, 1, 2, 4, 10, 254, 15, 0, 0], reply]));
+    let issue = |engine: &mut SessionEngine| {
+        let (respond_to, rx) = std::sync::mpsc::sync_channel(1);
+        assert!(engine
+            .handle_extension(super::EngineCommand::ArmApv2 {
+                clock_hz: 1_000_000,
+                base: 0x1_0000_9000,
+                action: probex_core::Apv2Action::StepRegisters,
+                respond_to
+            })
+            .is_none());
+        rx.recv().unwrap()
+    };
+    assert!(issue(&mut engine).is_err());
+    engine.mode = super::SessionMode::ArmSwd;
+    let stop = issue(&mut engine).unwrap().unwrap();
+    assert_eq!(stop.receipt.stop_id, Some(3));
+    assert_eq!(stop.registers.unwrap()[15], 15);
+    assert!(engine.arm_stops.is_empty());
+}
+
+#[test]
+fn resume_reuses_immediate_stops_and_never_reissues_a_mutation() {
+    use probex_core::ArmRun;
+    let receipt = |action: u8, halted: bool| {
+        let mut r = vec![0; 34];
+        r[0] = 14;
+        r[2] = action;
+        r[5] = 4;
+        if action == 3 {
+            r[5] |= 3;
+            r[6] = 1;
+        }
+        if halted {
+            r[5] |= 8;
+            r[14] = 9;
+            r[20] = 2;
+            r[22] = 2;
+            r[26] = 32;
+        }
+        r
+    };
+    for op in [
+        ArmRun::ResumeWait {
+            ap: 3,
+            stop_id: 7,
+            wait_ms: 5,
+        },
+        ArmRun::Apv2ResumeWait {
+            base: 0x1_0000_4000,
+            wait_ms: 5,
+        },
+    ] {
+        for (immediate, lost) in [(true, false), (false, false), (false, true)] {
+            let mut frames = vec![
+                hello(),
+                vec![14, 0, 1, 2, 8, 10, 254, 15, 0, 0],
+                receipt(3, immediate),
+            ];
+            if !lost && !immediate {
+                frames.push(receipt(5, true));
+            }
+            let (wire, sent) = Scripted::recording(frames);
+            let mut session = Session::new(Box::new(wire));
+            session.init().unwrap();
+            let run = session.arm_run(1_000_000, op);
+            if lost {
+                assert!(run.unwrap_err().to_string().contains("resume token 1"));
+            } else {
+                let run = run.unwrap().unwrap();
+                assert_eq!(run.observation.unwrap_or(run.command).pc, Some(32));
+            }
+            let packets: Vec<_> = sent.try_iter().skip(2).collect();
+            assert_eq!(packets.len(), if immediate { 1 } else { 2 });
+            let offset = if matches!(op, ArmRun::ResumeWait { .. }) {
+                1
+            } else {
+                2
+            };
+            assert_eq!(packets[0][offset], 3);
+            if !immediate {
+                assert_eq!(packets[1][offset], 5);
+            }
+            if offset == 1 {
+                assert_eq!(&packets[0][13..17], &7u32.to_le_bytes());
+            }
+        }
+    }
+}

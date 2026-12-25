@@ -15,6 +15,106 @@ pub(super) fn stop_guard(args: &Value) -> Result<Option<u32>, ToolError> {
     Ok(id)
 }
 
+pub(super) fn run_request(
+    action: &str,
+    ap: u8,
+    args: &Value,
+) -> Result<probex_core::ArmRun, ToolError> {
+    use probex_core::ArmRun;
+    if !matches!(
+        action,
+        "resume_wait" | "step_registers" | "apv2_resume_wait"
+    ) {
+        return Err(ToolError::invalid_params("Unknown ARM run operation"));
+    }
+    let v2 = action == "apv2_resume_wait";
+    let step = action == "step_registers";
+    for key in args
+        .as_object()
+        .ok_or_else(|| ToolError::invalid_params("Expected arguments"))?
+        .keys()
+    {
+        let allowed = match key.as_str() {
+            "session_id" | "action" => true,
+            "apv2_base" => v2,
+            "ap" | "if_stop_id" => !v2,
+            "timeout_ms" => !step,
+            _ => false,
+        };
+        if !allowed {
+            return Err(ToolError::invalid_params(format!(
+                "Unsupported {action} option: {key}"
+            )));
+        }
+    }
+    let stop_id = stop_guard(args)?.unwrap_or(0);
+    if step {
+        return Ok(ArmRun::StepRegisters { ap, stop_id });
+    }
+    let wait_ms = parse::req_u32(args, "timeout_ms")?;
+    if !(1..=255).contains(&wait_ms) {
+        return Err(ToolError::invalid_params(
+            "Expected a firmware wait window of 1..255 ms",
+        ));
+    }
+    let wait_ms = wait_ms as u16;
+    if v2 {
+        let base = parse::opt_u64(args, "apv2_base")?
+            .filter(|v| v & 4095 == 0 && v >> 52 == 0)
+            .ok_or_else(|| ToolError::invalid_params("Invalid APv2 base"))?;
+        Ok(ArmRun::Apv2ResumeWait { base, wait_ms })
+    } else {
+        Ok(ArmRun::ResumeWait {
+            ap,
+            stop_id,
+            wait_ms,
+        })
+    }
+}
+
+pub(super) fn apv2_request(
+    action: &str,
+    args: &Value,
+) -> Result<(u64, probex_core::Apv2Action), ToolError> {
+    use probex_core::Apv2Action::*;
+    if args.as_object().is_none_or(|o| {
+        o.keys().any(|k| match k.as_str() {
+            "session_id" | "action" | "apv2_base" => false,
+            "after_stop_id" | "timeout_ms" => action != "apv2_wait",
+            _ => true,
+        })
+    }) {
+        return Err(ToolError::invalid_params(
+            "Unsupported APv2 options; APSEL and guarded controls cannot be combined with APv2",
+        ));
+    }
+    let base = parse::opt_u64(args, "apv2_base")?
+        .filter(|base| base & 4095 == 0 && base >> 52 == 0)
+        .ok_or_else(|| ToolError::invalid_params("Expected 4 KiB aligned 52-bit apv2_base"))?;
+    let op = match action {
+        "apv2_status" => Status,
+        "apv2_halt" => Halt,
+        "apv2_resume" => Resume,
+        "apv2_step" => Step,
+        "apv2_registers" => Registers,
+        "apv2_step_registers" => StepRegisters,
+        "apv2_wait" => Wait {
+            after: parse::opt_u32(args, "after_stop_id")?.unwrap_or(0),
+            wait_ms: parse::opt_u32(args, "timeout_ms")?
+                .filter(|v| (1..=255).contains(v))
+                .ok_or_else(|| {
+                    ToolError::invalid_params("APv2 wait requires timeout_ms within firmware limit")
+                })? as u16,
+        },
+        _ => {
+            return Err(ToolError::invalid_params(
+                "Use an apv2_ action with apv2_base",
+            ))
+        }
+    };
+    Ok((base, op))
+}
+
 pub(super) fn control(
     ctx: &McpContext,
     session: SessionId,
@@ -173,6 +273,71 @@ fn rv32_receipt_json(r: Rv32NativeReceipt) -> Value {
 mod tests {
     use super::*;
     use probex_core::FirmwareStatus;
+
+    #[test]
+    fn run_options_are_checked_before_execution() {
+        for args in [
+            json!({"timeout_ms":0}),
+            json!({"timeout_ms":256}),
+            json!({"timeout_ms":5,"steps":2}),
+            json!({"timeout_ms":5,"apv2_base":0}),
+        ] {
+            assert!(run_request("resume_wait", 1, &args).is_err());
+        }
+        assert!(run_request(
+            "apv2_resume_wait",
+            1,
+            &json!({"apv2_base":0,"timeout_ms":5,"if_stop_id":2})
+        )
+        .is_err());
+        assert!(matches!(
+            run_request("step_registers", 7, &json!({"if_stop_id":9})).unwrap(),
+            probex_core::ArmRun::StepRegisters { ap: 7, stop_id: 9 }
+        ));
+    }
+
+    #[test]
+    fn apv2_requires_an_explicit_full_address_and_never_drops_guards() {
+        let mut args = json!({"apv2_base":"0x100009000"});
+        assert_eq!(
+            apv2_request("apv2_step_registers", &args).unwrap(),
+            (0x1_0000_9000, probex_core::Apv2Action::StepRegisters)
+        );
+        assert!(apv2_request("step", &args).is_err());
+        for key in ["ap", "if_stop_id", "steps", "context"] {
+            args[key] = json!(1);
+            assert!(apv2_request("apv2_step", &args).is_err());
+            args.as_object_mut().unwrap().remove(key);
+        }
+        for base in [json!(null), json!(1), json!(1u64 << 52)] {
+            assert!(apv2_request("apv2_resume", &json!({"apv2_base":base})).is_err());
+        }
+    }
+
+    #[test]
+    fn arm_extensions_require_both_catalog_and_firmware_support() {
+        for (catalog_mask, actions, expected) in [
+            (0xffe, 0xffe, json!(["step_with_registers", "apv2_core"])),
+            (0x3fe, 0xffe, json!([])),
+            (0xffe, 0x3fe, json!([])),
+        ] {
+            let catalog = NativeDebugCapabilities {
+                cortex_m: Some(NativeDebugProfile {
+                    transports: vec![probex_proto::NativeDebugTransport::ArmSwd],
+                    operations: NativeDebugOperation::cortex_m(catalog_mask),
+                }),
+                rv32: None,
+            };
+            let caps = Some(ArmNativeCapabilities {
+                tracked_cores: 2,
+                tracked_points: 8,
+                max_wait_ms: 10,
+                actions,
+            });
+            let value = capabilities_json(arm_profile(Some(catalog), caps), caps);
+            assert_eq!(value["extension_operations"], expected);
+        }
+    }
 
     #[test]
     fn arm_caps_preserve_session_link_and_legacy_limits() {

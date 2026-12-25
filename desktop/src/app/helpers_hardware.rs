@@ -678,6 +678,8 @@ pub(crate) fn native_operation_label(
         Halt => l.t("Halt", "暂停"),
         Resume => l.t("Resume", "继续运行"),
         Step => l.t("Step", "单步"),
+        StepWithRegisters => l.t("Step with register snapshot", "单步并读取寄存器快照"),
+        Apv2Core => l.t("APv2 core debug", "APv2 核调试"),
         WaitForStop => l.t("Wait for stop", "等待停机"),
         HardwarePointInventory => l.t("Hardware point inventory", "硬件槽位查询"),
         InstallHardwarePoint => l.t(

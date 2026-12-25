@@ -12,16 +12,17 @@ fn core_control_schema() -> Value {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["status", "capabilities", "stop_snapshot", "wait_stop", "trigger_candidates", "step_past_owned", "halt", "resume", "step", "reset", "control_all", "fence_i", "configure_semihosting", "native_caps", "operation_result"],
+                "enum": ["status", "capabilities", "stop_snapshot", "wait_stop", "trigger_candidates", "step_past_owned", "halt", "resume", "step", "reset", "control_all", "fence_i", "configure_semihosting", "native_caps", "operation_result", "apv2_status", "apv2_halt", "apv2_resume", "apv2_step", "apv2_registers", "apv2_step_registers", "apv2_wait", "resume_wait", "apv2_resume_wait", "step_registers"],
                 "default": "status"
             },
             "session_id": { "type": "integer" },
+            "apv2_base": {"type":["integer","string"],"description":"Required only for apv2_* actions. Full aligned ADIv6 MEM-AP address, without ap or guards. Registers are R0-R15 and xPSR. apv2_wait requires timeout_ms within native_caps limit."},
             "ap": { "type": "integer", "description": "Cortex-M MEM-AP index" },
             "if_stop_id": { "type": ["integer", "string"], "description": "Guard resume/step or match stop for trigger_candidates/step_past_owned" },
             "token": { "type": ["integer", "string"], "description": "Mutation token for operation_result" },
             "slot_mask": { "type": ["integer", "string"], "description": "Optional 1..4-bit trigger slot mask for trigger_candidates" },
             "after_stop_id": { "type": ["integer", "string"], "description": "For wait_stop: wait for newer stop" },
-            "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "default": 1000, "description": "wait_stop timeout (0=poll once)" },
+            "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "default": 1000, "description": "wait_stop timeout (0=poll once). For resume_wait, apv2_resume_wait and apv2_wait explicitly specify 1..native_caps.max_wait_ms. Resume returns an immediate stop or waits once." },
             "steps": { "type": "integer", "default": 1 },
             "reset_kind": {
                 "type": "string",

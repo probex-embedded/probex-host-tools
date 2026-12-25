@@ -53,6 +53,7 @@ impl Point {
 
 mod adaptive;
 struct FlashPoints {
+    cache: probex_cortex::programmer::FlashStepCache,
     heat: probex_cortex::cortex_points::BreakpointHeat,
     tokens: std::collections::BTreeMap<u32, u32>,
     stepping: Option<u32>,
@@ -91,6 +92,7 @@ pub fn automatic(clock: u32, address: u32, g: Generic) -> FlashPointOp {
 }
 fn owner(clock: u32, g: Generic) -> Box<dyn FlashPoint> {
     Box::new(FlashPoints {
+        cache: Default::default(),
         heat: Default::default(),
         tokens: Default::default(),
         stepping: None,
@@ -288,7 +290,7 @@ impl FlashPoint for FlashPoints {
         let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
         self.uncertain = true;
         let next = in_view(&mut arm, self.g.part, |arm| {
-            arm.displace_flash(&point.journal, pc)
+            arm.displace_flash_cached(&point.journal, pc, &mut self.cache)
         })?;
         self.uncertain = false;
         if next.is_some() {

@@ -36,6 +36,7 @@ impl DebugStream for TcpStream {
 }
 
 pub struct Target {
+    pub auto_breakpoints: bool,
     software: Option<points::Options>,
     settings: Settings,
     memory_ap: Option<u8>,
@@ -84,6 +85,7 @@ impl Target {
             None => None,
         };
         Ok(Self {
+            auto_breakpoints: false,
             software: None,
             settings,
             memory_ap,
@@ -752,12 +754,49 @@ impl Remote<'_, '_> {
                         .is_some_and(|o| o.contains(address))
                 {
                     self.restore_flash()?;
+                    if self.target.auto_breakpoints {
+                        use probex_cortex::cortex_points::{free_fpb, prefer_fpb};
+                        let install = command.starts_with('Z');
+                        let key = (kind as u8, address, size);
+                        if self.software.auto_hw.contains(&address) {
+                            if !install {
+                                self.breakpoint(kind, address, size, false)?;
+                                self.software.auto_hw.remove(&address);
+                            }
+                            return Ok(Some("OK".into()));
+                        }
+                        if install && self.breakpoints.contains_key(&key) {
+                            return Err(
+                                "Address already has an explicit hardware breakpoint".into()
+                            );
+                        }
+                        if install && !self.software.points.contains(&address) {
+                            let free = free_fpb(|a| self.arm.word(a))?;
+                            let first = if free == 1 {
+                                (self.arm.word(address & !3)? >> ((address & 2) * 8)) as u16
+                            } else {
+                                0
+                            };
+                            if prefer_fpb(first, free)
+                                && self.breakpoint(kind, address, size, true)?
+                            {
+                                self.software.auto_hw.insert(address);
+                                return Ok(Some("OK".into()));
+                            }
+                        }
+                    }
                     if command.starts_with('Z') {
                         self.software.points.insert(address);
                     } else {
                         self.software.points.remove(&address);
                     }
                     "OK".into()
+                } else if command.as_bytes()[1] == b'1'
+                    && self.target.auto_breakpoints
+                    && (self.software.auto_hw.contains(&address)
+                        || self.software.points.contains(&address))
+                {
+                    return Err("Address is owned by an automatic Z0 point".into());
                 } else if self.breakpoint(kind, address, size, command.starts_with('Z'))? {
                     "OK".into()
                 } else {
@@ -769,6 +808,7 @@ impl Remote<'_, '_> {
                     self.arm
                         .hook(self.script, "ResetTarget", self.globals, self.report)?;
                     // The old native tokens and legacy comparator contents belong to the pre-reset core.
+                    self.software.auto_hw.clear();
                     self.breakpoints.clear();
                     self.hit = None;
                     self.fpb_owned = false;
@@ -873,6 +913,7 @@ impl Remote<'_, '_> {
 
     fn clear_breakpoints(&mut self) -> Result<(), String> {
         self.restore_flash()?;
+        self.software.auto_hw.clear();
         self.software.points.clear();
         self.hit = None;
         let mut first_error = None;

@@ -285,3 +285,29 @@ fn sector_policy_follows_catalog_regions() {
     assert!(binding("ADuCM410", 0x4001).is_err());
     assert!(binding("ADuCM410", 0x10000000).is_err());
 }
+
+/// Choose a placement only after binding the address to a Flash bank.
+/// The caller retains ownership of policy checks and point handles.
+pub fn use_fpb<E>(address: u32, mut read: impl FnMut(u32) -> Result<u32, E>) -> Result<bool, E> {
+    use probex_cortex::cortex_points::{free_fpb, prefer_fpb};
+    let free = free_fpb(&mut read)?;
+    let first = if free == 1 {
+        (read(address & !3)? >> ((address & 2) * 8)) as u16
+    } else {
+        0
+    };
+    Ok(prefer_fpb(first, free))
+}
+
+#[test]
+fn automatic_placement_checks_the_correct_halfword_and_propagates_read_failures() {
+    let word = |a| match a {
+        0xe0002000 => Ok(0x10),
+        0xe0002008 => Ok(0),
+        0x08000000 => Ok(0xe8502001),
+        _ => Err("unexpected read"),
+    };
+    assert_eq!(use_fpb(0x08000000, word), Ok(false));
+    assert_eq!(use_fpb(0x08000002, word), Ok(true));
+    assert_eq!(use_fpb(0x08000004, word), Err("unexpected read"));
+}

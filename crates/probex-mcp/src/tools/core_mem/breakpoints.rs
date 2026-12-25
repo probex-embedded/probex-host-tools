@@ -62,6 +62,55 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
     let arm = matches!(target, DebugTarget::CortexM { .. });
     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
     #[cfg(feature = "cortex-m-bundled")]
+    let bp_kind = if arm && bp_kind == "auto" && matches!(action, "set_bp" | "clear_bp") {
+        let address = crate::tools::semantic::breakpoint_address(ctx, args, sid)?;
+        if action == "clear_bp" {
+            if ctx
+                .client
+                .debug_points(session_id, target, false)
+                .map_err(debug_error)?
+                .iter()
+                .any(|p| p.handle.address == address)
+            {
+                "hardware"
+            } else {
+                "software"
+            }
+        } else if let Some(device) = parse::opt_str(args, "device") {
+            probex_cortex_points::binding(device, address).map_err(ToolError::invalid_params)?;
+            if !arm_dp
+                || !matches!(arch, TargetArch::ArmSwd)
+                || parse::opt_u8(args, "ap")?.unwrap_or(default_ap) != 0
+                || ctx.client.is_daemon()
+            {
+                return Err(ToolError::invalid_params(
+                    "Auto placement with a Flash device requires direct SWD AP0",
+                ));
+            }
+            let hw = probex_cortex_points::use_fpb(address, |a| {
+                let bytes = ctx
+                    .client
+                    .arm_mem_read(session_id, clock_hz, 0, a, 1)
+                    .map_err(ToolError::from_client)?;
+                Ok::<_, ToolError>(u32::from_le_bytes(
+                    bytes
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| ToolError::invalid_params("Incomplete FPB read"))?,
+                ))
+            })?;
+            if hw {
+                "hardware"
+            } else {
+                "software"
+            }
+        } else {
+            "hardware"
+        }
+    } else {
+        bp_kind
+    };
+    #[cfg(feature = "cortex-m-bundled")]
     if arm && matches!(action, "set_bp" | "clear_bp") && bp_kind == "software" {
         if !arm_dp
             || !matches!(arch, TargetArch::ArmSwd)

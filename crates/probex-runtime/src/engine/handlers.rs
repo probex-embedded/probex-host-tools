@@ -207,15 +207,48 @@ impl SessionEngine {
     }
 
     fn resume_harts(&mut self, halted: Vec<u32>) -> Result<u64, SessionError> {
-        self.start_harts(&halted)?;
+        if let Some(at) = self.start_harts(&halted, true)? {
+            return Ok(at);
+        }
         Ok(self.note_resumed())
     }
 
-    fn start_harts(&mut self, halted: &[u32]) -> Result<(), SessionError> {
+    fn start_harts(
+        &mut self,
+        halted: &[u32],
+        report_stop: bool,
+    ) -> Result<Option<u64>, SessionError> {
         let selected = self.hart;
         let mut started = Vec::new();
         for &hart in halted {
-            if let Err(error) = self.core_session.resume(hart) {
+            // Only a user continue can complete with an immediate stop.
+            // Flash state restoration and peer resumes must actually run.
+            let result = if report_stop && hart == selected {
+                self.core_session.resume_or_breakpoint(hart)
+            } else {
+                self.core_session.resume(hart).map(|()| None)
+            };
+            if let Ok(Some(_)) = result {
+                // The selected hart is last. Confirm every running peer
+                // before publishing an all-stop event, including peers which
+                // were already running when the request arrived.
+                self.last_halted.insert(hart, true);
+                if !self.independent_harts {
+                    let peers = self
+                        .harts
+                        .iter()
+                        .copied()
+                        .filter(|&peer| peer != hart)
+                        .collect();
+                    self.stop_and_restore_selection(peers).map_err(|details| {
+                        SessionError::from(ProberError::Protocol(format!(
+                            "breakpoint hit on hart {hart}, all-stop unconfirmed: {details}"
+                        )))
+                    })?;
+                }
+                return Ok(Some(self.note_stopped(StopReason::TriggerHit)));
+            }
+            if let Err(error) = result {
                 // The failed exchange may also have started this hart. Stop it
                 // as well as every earlier one before reporting the failure.
                 if self
@@ -239,14 +272,28 @@ impl SessionEngine {
         if let Err(error) = self.core_session.use_hart(selected) {
             return Err(self.resume_failure(started, error));
         }
-        Ok(())
+        Ok(None)
     }
 
     fn resume_failure(&mut self, started: Vec<u32>, error: ProberError) -> SessionError {
+        match self.stop_and_restore_selection(started) {
+            Ok(()) => SessionError::from(error),
+            Err(details) => SessionError::from(ProberError::Protocol(format!(
+                "{error}; resume rollback failed: {details}"
+            ))),
+        }
+    }
+
+    fn stop_and_restore_selection(&mut self, started: Vec<u32>) -> Result<(), String> {
         let mut failures = Vec::new();
         for owner in started.into_iter().rev() {
             match self.core_session.halt(owner) {
-                Ok(state) if state.halted && !state.running => {
+                Ok(state)
+                    if state.halted
+                        && !state.running
+                        && !state.unavailable
+                        && !state.nonexistent =>
+                {
                     self.last_halted.insert(owner, true);
                 }
                 Ok(_) => failures.push(format!("hart {owner} halt unconfirmed")),
@@ -258,12 +305,9 @@ impl SessionEngine {
             failures.push(format!("restore command hart {selected}: {error}"));
         }
         if failures.is_empty() {
-            SessionError::from(error)
+            Ok(())
         } else {
-            SessionError::from(ProberError::Protocol(format!(
-                "{error}; resume rollback failed: {}",
-                failures.join("; ")
-            )))
+            Err(failures.join("; "))
         }
     }
 
@@ -835,7 +879,7 @@ impl SessionEngine {
             return geometry;
         }
         // Resume still enforces the core's loader-recovery gate if cleanup failed.
-        if let Err(restore) = self.start_harts(&halted) {
+        if let Err(restore) = self.start_harts(&halted, false) {
             return match geometry {
                 Ok(_) => Err(restore),
                 Err(probe) => Err(ProberError::Protocol(format!(

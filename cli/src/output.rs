@@ -356,6 +356,8 @@ fn print_operation_groups(operations: &[NativeDebugOperation]) {
                 (Step, "Step"),
                 (StepWithRegisters, "Step with register snapshot"),
                 (Apv2Core, "APv2 core debug"),
+                (Apv2RegisterBatch, "APv2 register batches"),
+                (Apv2HardwarePoints, "APv2 breakpoints and watchpoints"),
                 (WaitForStop, "Wait for stop"),
             ],
         ),

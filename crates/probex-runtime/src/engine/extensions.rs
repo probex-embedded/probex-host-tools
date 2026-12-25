@@ -66,10 +66,10 @@ impl SessionEngine {
         use probex_core::{ArmNativeOp, ArmPointKind, FirmwareStatus};
         use probex_proto::BreakpointKind;
         self.check_arm_reset(ap, receipt.core.as_ref());
-        // A failed install with nonzero detail still owns a comparator.
+        // Only a returned point kind establishes ownership. MATCHED bits also occur on conflicts.
         match op {
             ArmNativeOp::Install { kind, address, .. }
-                if receipt.detail != 0 && receipt.token != 0 =>
+                if receipt.point_slot().is_some() && receipt.token != 0 =>
             {
                 let kind = match kind {
                     ArmPointKind::Execute => BreakpointKind::Hardware,
@@ -91,7 +91,7 @@ impl SessionEngine {
             ArmNativeOp::Remove { point_id }
                 if receipt.status == FirmwareStatus::Ok
                     || receipt.status == FirmwareStatus::Unavailable
-                        && receipt.detail == 0
+                        && receipt.point_slot().is_none()
                         && receipt.cleanup == FirmwareStatus::Ok =>
             {
                 self.arm_points.remove(&(ap, point_id));
@@ -473,6 +473,45 @@ impl SessionEngine {
                         self.observe_arm(ap, receipt)
                     }
                 }
+                let _ = respond_to.send(result.map_err(SessionError::from));
+                None
+            }
+            EngineCommand::ArmApv2Debug {
+                clock_hz,
+                base,
+                action,
+                respond_to,
+            } => {
+                use crate::{Apv2DebugReply as Reply, Apv2DebugRequest as Request};
+                use probex_core::ProberError;
+                let result = if !matches!(
+                    self.mode,
+                    super::SessionMode::ArmSwd | super::SessionMode::ArmJtag
+                ) {
+                    Err(ProberError::InvalidState {
+                        reason: "APv2 requires an ARM session".into(),
+                    })
+                } else {
+                    match action {
+                        Request::Registers(ops) => self
+                            .core_session
+                            .arm_apv2_registers_batch(clock_hz, base, &ops)
+                            .and_then(|batch| {
+                                batch.ok_or_else(|| ProberError::InvalidState {
+                                    reason: "APv2 register batch unavailable".into(),
+                                })
+                            })
+                            .map(Reply::Registers),
+                        Request::Point(op) => self
+                            .core_session
+                            .arm_apv2_point(clock_hz, base, op)
+                            .map(Reply::Receipt),
+                        Request::Result(token) => self
+                            .core_session
+                            .arm_apv2_result(base, token)
+                            .map(Reply::Receipt),
+                    }
+                };
                 let _ = respond_to.send(result.map_err(SessionError::from));
                 None
             }

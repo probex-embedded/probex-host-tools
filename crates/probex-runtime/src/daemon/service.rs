@@ -2229,6 +2229,7 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "arm_mem_read"
         | "arm_mem_write"
         | "arm_run"
+        | "arm_apv2_debug"
         | "arm_apv2"
         | "arm_native_command"
         | "arm_native_capture"

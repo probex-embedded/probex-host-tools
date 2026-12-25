@@ -12,10 +12,14 @@ fn core_control_schema() -> Value {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["status", "capabilities", "stop_snapshot", "wait_stop", "trigger_candidates", "step_past_owned", "halt", "resume", "step", "reset", "control_all", "fence_i", "configure_semihosting", "native_caps", "operation_result", "apv2_status", "apv2_halt", "apv2_resume", "apv2_step", "apv2_registers", "apv2_step_registers", "apv2_wait", "resume_wait", "apv2_resume_wait", "step_registers"],
+                "enum": ["status", "capabilities", "stop_snapshot", "wait_stop", "trigger_candidates", "step_past_owned", "halt", "resume", "step", "reset", "control_all", "fence_i", "configure_semihosting", "native_caps", "operation_result", "apv2_batch", "apv2_inventory", "apv2_install", "apv2_remove", "apv2_result", "apv2_status", "apv2_halt", "apv2_resume", "apv2_step", "apv2_registers", "apv2_step_registers", "apv2_wait", "resume_wait", "apv2_resume_wait", "step_registers"],
                 "default": "status"
             },
             "session_id": { "type": "integer" },
+            "register_ops": {"type":"array","minItems":1,"maxItems":32,"description":"Ordered apv2_batch operations. Names include special_s, special_ns, vpr and q0.0 through q7.3.","items":{"type":"object","required":["op","name"],"additionalProperties":false,"properties":{"name":{"type":"string"},"op":{"enum":["read","write"]},"value":{"type":["integer","string"]}}}},
+            "point_kind":{"enum":["execute","read","write","access"]},
+            "address":{"type":["integer","string"],"description":"Aligned target address for apv2_install"},
+            "span":{"type":"integer","minimum":1,"maximum":32768,"description":"Aligned power of two in bytes. Defaults to 2. Execute requires 2."},
             "apv2_base": {"type":["integer","string"],"description":"Required only for apv2_* actions. Full aligned ADIv6 MEM-AP address, without ap or guards. Registers are R0-R15 and xPSR. apv2_wait requires timeout_ms within native_caps limit."},
             "ap": { "type": "integer", "description": "Cortex-M MEM-AP index" },
             "if_stop_id": { "type": ["integer", "string"], "description": "Guard resume/step or match stop for trigger_candidates/step_past_owned" },

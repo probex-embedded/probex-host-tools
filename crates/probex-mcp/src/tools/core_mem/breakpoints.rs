@@ -289,7 +289,7 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             && parse::opt_u8(args, "ap")?.unwrap_or(default_ap) == 0
         {
             let mut list = list;
-            if let Some(address) = ctx
+            for address in ctx
                 .client
                 .cortex_flash_point(session_id, probex_runtime::FlashPointOp::List)
                 .map_err(ToolError::from_client)?

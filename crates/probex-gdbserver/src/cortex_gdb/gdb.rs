@@ -286,7 +286,16 @@ impl Remote<'_, '_> {
                         }
                         // vFlashWrite may contain bytes outside UTF-8.
                         let command = std::str::from_utf8(&packet).unwrap_or_default();
+                        // Only a successful step may leave a verified patch set
+                        // on a stopped target. Restore before downloads or reset.
+                        let parked = !running && self.software.rearmed;
+                        if parked
+                            && (packet.starts_with(b"vFlash") || command.starts_with("qRcmd,"))
+                        {
+                            self.restore_flash()?;
+                        }
                         if self.software.active()
+                            && !parked
                             && command != "k"
                             && !command.starts_with("vKill")
                             && command != "D"
@@ -384,6 +393,7 @@ impl Remote<'_, '_> {
             if !self.arm.halted()? {
                 self.arm.halt()?;
             }
+            self.software.rearmed = false;
             self.update_flash(true)?;
         }
         Ok(())
@@ -464,8 +474,21 @@ impl Remote<'_, '_> {
                 return Ok(self.stop_reply(cause));
             }
         }
+        // A previous single-step may already have rearmed Pico 2 sectors.
+        self.restore_flash()?;
         let cause = self.step_target()?;
-        Ok(self.stop_reply(cause))
+        let reply = self.stop_reply(cause);
+        if cause & 31 == 1
+            && self
+                .target
+                .software
+                .as_ref()
+                .is_some_and(points::Options::is_pico2)
+        {
+            self.update_flash(false)?;
+            self.software.rearmed = self.software.active();
+        }
+        Ok(reply)
     }
 
     fn continue_target(&mut self) -> Result<Option<String>, String> {
@@ -483,6 +506,7 @@ impl Remote<'_, '_> {
             self.hit = None;
             self.update_flash(false)?;
         }
+        self.software.rearmed = false;
         match self.arm.resume_and_poll() {
             Ok(Some(dfsr)) => {
                 self.staged = flash::Transaction::default();
@@ -702,6 +726,7 @@ impl Remote<'_, '_> {
                         .as_ref()
                         .is_some_and(|o| o.contains(address))
                 {
+                    self.restore_flash()?;
                     if command.starts_with('Z') {
                         self.software.points.insert(address);
                     } else {

@@ -315,7 +315,7 @@ pub enum EngineCommand {
     #[cfg(feature = "cortex-points")]
     CortexPoint {
         op: crate::FlashPointOp,
-        respond_to: std::sync::mpsc::SyncSender<Result<Option<u32>, SessionError>>,
+        respond_to: std::sync::mpsc::SyncSender<Result<Vec<u32>, SessionError>>,
     },
     ConfigureFlash {
         manifest: String,

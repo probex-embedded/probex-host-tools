@@ -1,48 +1,55 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A session owns the restore operation until the original bytes are verified.
+//! One owner per session. The adapter keeps independent sector backups.
 use super::{SessionEngine, SessionMode};
-use probex_core::CortexWire;
+use crate::errors::SessionError;
+use probex_core::{ArmNativeOp as Op, ArmNativeReceipt, CortexWire, FirmwareStatus};
 
 pub trait FlashPoint: Send {
-    fn address(&self) -> u32;
-    fn install(&mut self, wire: &mut dyn CortexWire) -> Result<(), String>;
+    fn ready(&self) -> bool;
+    fn addresses(&self) -> Vec<u32>;
+    fn edit(&mut self, wire: &mut dyn CortexWire, address: u32, set: bool) -> Result<(), String>;
+    fn patch(&mut self, wire: &mut dyn CortexWire, pc: u32, restore: bool) -> Result<(), String>;
     fn restore(&mut self, wire: &mut dyn CortexWire) -> Result<(), String>;
 }
 pub enum FlashPointOp {
     List,
-    Set(Box<dyn FlashPoint>),
+    Set(u32, Box<dyn FlashPoint>),
     Clear(u32),
+    ClearAll,
+}
+fn failed(reason: String) -> SessionError {
+    SessionError::FlashFailed { reason }
 }
 impl SessionEngine {
-    pub(super) fn cortex_point(&mut self, op: FlashPointOp) -> Result<Option<u32>, String> {
+    pub(super) fn cortex_point(&mut self, op: FlashPointOp) -> Result<Vec<u32>, String> {
         if self.mode != SessionMode::ArmSwd {
             return Err("Flash points require SWD".into());
         }
-        let current = self.flash_point.as_ref().map(|p| p.address());
-        match op {
-            FlashPointOp::List => Ok(current),
-            FlashPointOp::Clear(address) => {
-                if current != Some(address) {
-                    return Err("No matching Flash breakpoint".into());
-                }
+        let (address, set) = match op {
+            FlashPointOp::List => {
+                return Ok(self
+                    .flash_point
+                    .as_ref()
+                    .map(|p| p.addresses())
+                    .unwrap_or_default())
+            }
+            FlashPointOp::Set(a, p) => {
+                self.flash_point.get_or_insert(p);
+                (a, true)
+            }
+            FlashPointOp::ClearAll => {
                 self.restore_flash_point()?;
-                Ok(None)
+                return Ok(Vec::new());
             }
-            FlashPointOp::Set(point) => {
-                if current.is_some() {
-                    return Err("Clear the existing Flash breakpoint first".into());
-                }
-                let address = point.address();
-                let active = self.flash_point.insert(point);
-                if let Err(e) = active.install(&mut self.core_session) {
-                    return match self.restore_flash_point() {
-                        Ok(()) => Err(e),
-                        Err(cleanup) => Err(format!("{e}. Restore failed: {cleanup}")),
-                    };
-                }
-                Ok(Some(address))
-            }
+            FlashPointOp::Clear(a) => (a, false),
+        };
+        let p = self.flash_point.as_mut().ok_or("No Flash breakpoint")?;
+        let result = p.edit(&mut self.core_session, address, set);
+        let list = p.addresses();
+        if list.is_empty() {
+            self.flash_point = None;
         }
+        result.map(|_| list)
     }
     pub(super) fn restore_flash_point(&mut self) -> Result<(), String> {
         if let Some(point) = &mut self.flash_point {
@@ -50,5 +57,81 @@ impl SessionEngine {
             self.flash_point = None;
         }
         Ok(())
+    }
+
+    // The ROM loader creates its own stops. Validate the caller's guard before
+    // unpatching, then use the new stop after the verified reinsert.
+    pub(super) fn flash_control(
+        &mut self,
+        hz: u32,
+        ap: u8,
+        op: Op,
+    ) -> Result<ArmNativeReceipt, SessionError> {
+        let wire = &mut self.core_session;
+        let Some(points) = self.flash_point.as_mut().filter(|_| ap == 0) else {
+            return Ok(wire.arm_native_command(hz, ap, op)?);
+        };
+        let (id, resume, wait_ms) = match op {
+            Op::Step { stop_id, wait_ms } => (stop_id, false, wait_ms),
+            Op::Resume { stop_id, wait_ms } => (stop_id, true, wait_ms),
+            _ => return Ok(wire.arm_native_command(hz, ap, op)?),
+        };
+        if !points.ready() {
+            return Err(failed("Restore Flash backups before execution".into()));
+        }
+        let snap = wire.arm_native_command(hz, ap, Op::Snapshot)?;
+        if snap.status != FirmwareStatus::Ok
+            || snap.cleanup != FirmwareStatus::Ok
+            || (id != 0 && snap.stop_id != Some(id))
+        {
+            return Err(failed("Invalid or stale Flash breakpoint stop".into()));
+        }
+        let Some(pc) = snap.pc.map(|pc| pc & !1).filter(|pc| {
+            points.addresses().contains(pc)
+                && snap
+                    .core
+                    .is_some_and(|s| s.halted && (!resume || s.dfsr & 2 != 0))
+        }) else {
+            return Ok(wire.arm_native_command(hz, ap, op)?);
+        };
+        points.patch(wire, pc, true).map_err(failed)?;
+        let step = wire.arm_native_command(
+            hz,
+            ap,
+            Op::Step {
+                stop_id: 0,
+                wait_ms,
+            },
+        );
+        points.patch(wire, pc, false).map_err(failed)?;
+        let mut step = step?;
+        let after = wire.arm_native_command(hz, ap, Op::Snapshot)?;
+        if after.status != FirmwareStatus::Ok
+            || after.cleanup != FirmwareStatus::Ok
+            || after.pc != step.pc
+            || !after.core.is_some_and(|s| s.halted)
+        {
+            return Err(failed("Cannot verify stop after Flash reinsert".into()));
+        }
+        step.stop_id = after.stop_id;
+        if !resume {
+            return Ok(step);
+        }
+        if step.status != FirmwareStatus::Ok
+            || step.cleanup != FirmwareStatus::Ok
+            || !step.core.is_some_and(|s| s.halted && s.dfsr & 31 == 1)
+        {
+            return Err(failed("Interrupted Flash breakpoint step".into()));
+        }
+        Ok(wire.arm_native_command(
+            hz,
+            ap,
+            Op::Resume {
+                stop_id: after
+                    .stop_id
+                    .ok_or_else(|| failed("Missing reinsert stop".into()))?,
+                wait_ms,
+            },
+        )?)
     }
 }

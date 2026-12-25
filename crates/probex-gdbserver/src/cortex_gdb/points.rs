@@ -18,6 +18,7 @@ pub(super) struct Options {
 pub(super) struct Session {
     pub points: BTreeSet<u32>,
     pub uncertain: bool,
+    pub rearmed: bool,
     run: Option<Journal>,
 }
 
@@ -235,6 +236,9 @@ impl Options {
             return Err("Incompatible Flash breakpoint profile, bank or AP".into());
         }
         Ok(Self { profile, path })
+    }
+    pub fn is_pico2(&self) -> bool {
+        self.profile.device.as_deref() == Some("Pico2-RP2350")
     }
     pub fn is_stm32f103(&self) -> bool {
         self.profile.is_stm32f103()

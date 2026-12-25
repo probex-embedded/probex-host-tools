@@ -480,7 +480,7 @@ impl Remote<'_, '_> {
                 return Ok(self.stop_reply(1));
             }
         }
-        // A previous single-step may already have rearmed Pico 2 sectors.
+        // A previous single-step may already have rearmed loader sectors.
         self.restore_flash()?;
         let cause = self.step_target()?;
         let reply = self.stop_reply(cause);
@@ -489,7 +489,7 @@ impl Remote<'_, '_> {
                 .target
                 .software
                 .as_ref()
-                .is_some_and(points::Options::is_pico2)
+                .is_some_and(points::Options::uses_loader)
         {
             self.update_flash(false)?;
             self.software.rearmed = self.software.active();
@@ -548,7 +548,7 @@ impl Remote<'_, '_> {
                     .target
                     .software
                     .as_ref()
-                    .is_some_and(points::Options::is_pico2)
+                    .is_some_and(points::Options::uses_loader)
             {
                 self.software.rearmed = true;
             } else {

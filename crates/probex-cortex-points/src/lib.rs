@@ -49,7 +49,11 @@ impl Point {
     }
 }
 
+mod adaptive;
 struct FlashPoints {
+    heat: probex_cortex::cortex_points::BreakpointHeat,
+    tokens: std::collections::BTreeMap<u32, u32>,
+    stepping: Option<u32>,
     g: Generic,
     clock: u32,
     sectors: std::collections::BTreeMap<u32, Point>,
@@ -78,15 +82,21 @@ pub fn binding(device: &str, address: u32) -> Result<Generic, String> {
     Ok(g)
 }
 pub fn install(clock: u32, address: u32, g: Generic) -> FlashPointOp {
-    FlashPointOp::Set(
-        address,
-        Box::new(FlashPoints {
-            g,
-            clock,
-            sectors: Default::default(),
-            uncertain: false,
-        }),
-    )
+    FlashPointOp::Set(address, owner(clock, g))
+}
+pub fn automatic(clock: u32, address: u32, g: Generic) -> FlashPointOp {
+    FlashPointOp::Automatic(address, owner(clock, g))
+}
+fn owner(clock: u32, g: Generic) -> Box<dyn FlashPoint> {
+    Box::new(FlashPoints {
+        heat: Default::default(),
+        tokens: Default::default(),
+        stepping: None,
+        g,
+        clock,
+        sectors: Default::default(),
+        uncertain: false,
+    })
 }
 impl Point {
     fn remove(&self) -> Result<(), String> {
@@ -149,15 +159,57 @@ impl FlashPoint for FlashPoints {
     fn ready(&self) -> bool {
         !self.uncertain
     }
+    fn hardware(&self) -> Vec<u32> {
+        self.tokens.keys().copied().collect()
+    }
+    fn automatic(&mut self, wire: &mut dyn CortexWire, pc: u32) -> Result<(), String> {
+        if self.uncertain || self.addresses().contains(&pc) {
+            return Err("Point already owned or recovery pending".into());
+        }
+        let hw = {
+            let mut arm = Arm::from_wire(Box::new(&mut *wire), self.clock, ArmLink::Swd, 0, None);
+            if !arm.halted()? {
+                return Err("Halt before automatic placement".into());
+            }
+            use_fpb(pc, |a| arm.word(a))?
+        };
+        if hw {
+            self.claim(wire, pc)?;
+            self.uncertain = false;
+        } else {
+            self.edit(wire, pc, true)?;
+        }
+        self.heat.track(pc);
+        Ok(())
+    }
+    fn before_hardware_step(&mut self, wire: &mut dyn CortexWire, pc: u32) -> Result<(), String> {
+        self.heat.hit(pc, false);
+        self.release(wire, pc)?;
+        self.stepping = Some(pc);
+        Ok(())
+    }
+    fn rearm(&mut self, wire: &mut dyn CortexWire, pc: u32, completed: bool) -> Result<(), String> {
+        self.reassign(wire, pc, completed)
+    }
     fn addresses(&self) -> Vec<u32> {
         self.sectors
             .values()
             .flat_map(|p| p.journal.addresses.iter().copied())
+            .chain(self.tokens.keys().copied())
             .collect()
     }
     fn edit(&mut self, wire: &mut dyn CortexWire, address: u32, set: bool) -> Result<(), String> {
         if self.uncertain {
             return Err("Restore Flash backups before editing".into());
+        }
+        if self.tokens.contains_key(&address) {
+            if set {
+                return Err("Address already assigned to FPB".into());
+            }
+            self.release(wire, address)?;
+            self.heat.forget(address);
+            self.uncertain = false;
+            return Ok(());
         }
         let base = sector_base(self.g.part, address);
         let old = self.sectors.get(&base);
@@ -196,6 +248,9 @@ impl FlashPoint for FlashPoints {
                 return Err(e);
             }
         }
+        if !set {
+            self.heat.forget(address);
+        }
         let prev = if let Some(next) = next {
             self.sectors.insert(base, next)
         } else {
@@ -221,6 +276,9 @@ impl FlashPoint for FlashPoints {
         self.uncertain = true;
         let next = arm.displace_flash(&point.journal, pc)?;
         self.uncertain = false;
+        if next.is_some() {
+            self.heat.hit(pc, false);
+        }
         Ok(next)
     }
     fn patch(&mut self, wire: &mut dyn CortexWire, pc: u32, restore: bool) -> Result<(), String> {
@@ -238,6 +296,12 @@ impl FlashPoint for FlashPoints {
         Ok(())
     }
     fn restore(&mut self, wire: &mut dyn CortexWire) -> Result<(), String> {
+        while let Some((&pc, _)) = self.tokens.first_key_value() {
+            self.release(wire, pc)?;
+        }
+        if self.sectors.is_empty() {
+            return Ok(());
+        }
         let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
         if !arm.halted()? {
             arm.halt()?;

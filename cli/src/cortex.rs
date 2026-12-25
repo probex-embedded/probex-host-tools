@@ -525,16 +525,7 @@ fn execute(
             }
             let address = dispatch::address(addr)?;
             let device = cli.device.as_deref().unwrap();
-            if *auto {
-                probex_cortex_points::binding(device, address).map_err(Failure::usage)?;
-                if session.features.flash.contains(&address) {
-                    return Ok(());
-                }
-                if probex_cortex_points::use_fpb(address, |a| session.word(a))? {
-                    return session.install_breakpoint(address);
-                }
-            }
-            session.install_flash_point(device, address)?;
+            session.install_flash_point(device, address, *auto)?;
         }
         Command::Break { addr, .. } => session.install_breakpoint(dispatch::address(addr)?)?,
         Command::Unbreak { addr } => session.remove_point(false, dispatch::address(addr)?)?,

@@ -229,7 +229,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "symbol": { "type": "string" },
                     "source": { "type": "string" },
                     "device":{"type":"string","description":"Catalog name for Cortex-M Flash software breakpoints"},
-                    "kind": { "type": "string", "enum": ["hardware", "software", "auto"], "default": "hardware", "description": "Cortex-M auto with a device permits policy-approved Flash patches, reserving the last FPB slot for expensive instructions. Without a device it uses hardware. RISC-V auto tries hardware first and patches declared XPI NOR only on exhaustion." },
+                    "kind": { "type": "string", "enum": ["hardware", "software", "auto"], "default": "hardware", "description": "Cortex-M auto with a device permits policy-approved Flash patches, with same-sector migration for hot points. Clear managed auto points by address with kind auto and device. Without a device it uses hardware. RISC-V auto tries hardware first and patches declared XPI NOR only on exhaustion." },
                     "ap": { "type": "integer" },
                     "point_id": { "type": ["integer", "string"] },
                     "wp_mode": { "type": "string", "enum": ["read", "write", "read_write"], "default": "write" },

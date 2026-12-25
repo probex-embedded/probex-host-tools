@@ -467,6 +467,57 @@ impl Remote<'_, '_> {
         self.arm.step_with_dfsr()
     }
 
+    fn move_fpb(&mut self, old: u32, new: u32, step: bool) -> Result<u32, String> {
+        self.software.uncertain = true;
+        self.breakpoint(ArmPointKind::Execute, old, 2, false)?;
+        let cause = if step { self.arm.step_with_dfsr()? } else { 0 };
+        if !self.breakpoint(ArmPointKind::Execute, new, 2, true)? {
+            return Err("Failed to rearm automatic FPB".into());
+        }
+        self.software.uncertain = false;
+        Ok(cause)
+    }
+
+    fn hardware_step(&mut self) -> Result<Option<u32>, String> {
+        if self.software.uncertain {
+            return Err("Uncertain breakpoint state".into());
+        }
+        if let Some(pc) = self.hit {
+            if self.arm.regs(&[Reg::Read(15)])?[0] & !1 != pc {
+                self.hit = None;
+            } else if self.software.auto_hw.contains(&pc) {
+                self.hit = None;
+                self.software.heat.hit(pc, false);
+                return self.move_fpb(pc, pc, true).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    fn rebalance(&mut self, pc: u32) -> Result<(), String> {
+        let Some(o) = self.target.software.as_ref().filter(|o| o.uses_loader()) else {
+            return Ok(());
+        };
+        if !self.software.points.contains(&pc) {
+            return Ok(());
+        }
+        self.software.heat.hit(pc, true);
+        let peers = self
+            .software
+            .auto_hw
+            .iter()
+            .copied()
+            .filter(|&a| o.base(a) == o.base(pc));
+        if let Some(cold) = self.software.heat.victim(pc, peers) {
+            self.move_fpb(cold, pc, false)?;
+            self.software.auto_hw.remove(&cold);
+            self.software.auto_hw.insert(pc);
+            self.software.points.remove(&pc);
+            self.software.points.insert(cold);
+        }
+        Ok(())
+    }
+
     fn step_reply(&mut self) -> Result<String, String> {
         if self.hit.is_none() && self.target.software.is_none() && self.breakpoints.is_empty() {
             if let Some((cause, regs)) = self.arm.try_step_with_registers()? {
@@ -476,8 +527,13 @@ impl Remote<'_, '_> {
                 return Ok(self.stop_reply(cause));
             }
         }
+        if let Some(cause) = self.hardware_step()? {
+            return Ok(self.stop_reply(cause));
+        }
+        let hit = self.hit;
         if let (Some(pc), Some(options)) = (self.hit, self.target.software.as_ref()) {
             if self.software.displace(options, self.arm, pc)? {
+                self.software.heat.hit(pc, false);
                 self.hit = None;
                 return Ok(self.stop_reply(1));
             }
@@ -493,6 +549,9 @@ impl Remote<'_, '_> {
                 .as_ref()
                 .is_some_and(points::Options::uses_loader)
         {
+            if let Some(pc) = hit {
+                self.rebalance(pc)?;
+            }
             self.update_flash(false)?;
             self.software.rearmed = self.software.active();
         }
@@ -501,6 +560,11 @@ impl Remote<'_, '_> {
 
     fn continue_target(&mut self) -> Result<Option<String>, String> {
         if self.target.software.is_some() {
+            if let Some(cause) = self.hardware_step()? {
+                if cause & 31 != 1 {
+                    return Ok(Some(self.stop_reply(cause)));
+                }
+            }
             if let Some(pc) = self.hit {
                 if self.software.points.contains(&pc)
                     && self.arm.regs(&[Reg::Read(15)])?[0] & !1 == pc
@@ -513,9 +577,14 @@ impl Remote<'_, '_> {
                     if !self.software.displace(options, self.arm, pc)? {
                         self.restore_flash()?;
                         let cause = self.step_target()?;
+                        if cause & 31 == 1 {
+                            self.rebalance(pc)?;
+                        }
                         if cause & !1 != 0 {
                             return Ok(Some(self.stop_reply(cause)));
                         }
+                    } else {
+                        self.software.heat.hit(pc, false);
                     }
                 }
             }
@@ -542,7 +611,9 @@ impl Remote<'_, '_> {
         if self.software.active() {
             if dfsr & 2 != 0 {
                 let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
-                self.hit = self.software.points.contains(&pc).then_some(pc);
+                self.hit = (self.software.points.contains(&pc)
+                    || self.software.auto_hw.contains(&pc))
+                .then_some(pc);
             }
             if dfsr == 2
                 && self.hit.is_some()
@@ -758,6 +829,11 @@ impl Remote<'_, '_> {
                         use probex_cortex::cortex_points::{free_fpb, prefer_fpb};
                         let install = command.starts_with('Z');
                         let key = (kind as u8, address, size);
+                        if install {
+                            self.software.heat.track(address)
+                        } else {
+                            self.software.heat.forget(address)
+                        }
                         if self.software.auto_hw.contains(&address) {
                             if !install {
                                 self.breakpoint(kind, address, size, false)?;
@@ -809,6 +885,7 @@ impl Remote<'_, '_> {
                         .hook(self.script, "ResetTarget", self.globals, self.report)?;
                     // The old native tokens and legacy comparator contents belong to the pre-reset core.
                     self.software.auto_hw.clear();
+                    self.software.heat = Default::default();
                     self.breakpoints.clear();
                     self.hit = None;
                     self.fpb_owned = false;
@@ -914,6 +991,7 @@ impl Remote<'_, '_> {
     fn clear_breakpoints(&mut self) -> Result<(), String> {
         self.restore_flash()?;
         self.software.auto_hw.clear();
+        self.software.heat = Default::default();
         self.software.points.clear();
         self.hit = None;
         let mut first_error = None;

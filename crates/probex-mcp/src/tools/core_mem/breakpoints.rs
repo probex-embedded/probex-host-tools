@@ -62,56 +62,9 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
     let arm = matches!(target, DebugTarget::CortexM { .. });
     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
     #[cfg(feature = "cortex-m-bundled")]
-    let bp_kind = if arm && bp_kind == "auto" && matches!(action, "set_bp" | "clear_bp") {
-        let address = crate::tools::semantic::breakpoint_address(ctx, args, sid)?;
-        if action == "clear_bp" {
-            if ctx
-                .client
-                .debug_points(session_id, target, false)
-                .map_err(debug_error)?
-                .iter()
-                .any(|p| p.handle.address == address)
-            {
-                "hardware"
-            } else {
-                "software"
-            }
-        } else if let Some(device) = parse::opt_str(args, "device") {
-            probex_cortex_points::binding(device, address).map_err(ToolError::invalid_params)?;
-            if !arm_dp
-                || !matches!(arch, TargetArch::ArmSwd)
-                || parse::opt_u8(args, "ap")?.unwrap_or(default_ap) != 0
-                || ctx.client.is_daemon()
-            {
-                return Err(ToolError::invalid_params(
-                    "Auto placement with a Flash device requires direct SWD AP0",
-                ));
-            }
-            let hw = probex_cortex_points::use_fpb(address, |a| {
-                let bytes = ctx
-                    .client
-                    .arm_mem_read(session_id, clock_hz, 0, a, 1)
-                    .map_err(ToolError::from_client)?;
-                Ok::<_, ToolError>(u32::from_le_bytes(
-                    bytes
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| ToolError::invalid_params("Incomplete FPB read"))?,
-                ))
-            })?;
-            if hw {
-                "hardware"
-            } else {
-                "software"
-            }
-        } else {
-            "hardware"
-        }
-    } else {
-        bp_kind
-    };
+    let adaptive = arm && bp_kind == "auto" && parse::opt_str(args, "device").is_some();
     #[cfg(feature = "cortex-m-bundled")]
-    if arm && matches!(action, "set_bp" | "clear_bp") && bp_kind == "software" {
+    if arm && matches!(action, "set_bp" | "clear_bp") && (bp_kind == "software" || adaptive) {
         if !arm_dp
             || !matches!(arch, TargetArch::ArmSwd)
             || parse::opt_u8(args, "ap")?.unwrap_or(default_ap) != 0
@@ -140,20 +93,39 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
         ctx.client
             .cortex_flash_point(
                 session_id,
-                if set {
+                if set && adaptive {
+                    probex_cortex_points::automatic(clock_hz, address, g)
+                } else if set {
                     probex_cortex_points::install(clock_hz, address, g)
                 } else {
                     probex_runtime::FlashPointOp::ClearBank(address, g.part)
                 },
             )
             .map_err(ToolError::from_client)?;
+        let kind = if !set && adaptive {
+            "auto"
+        } else if set
+            && adaptive
+            && ctx
+                .client
+                .cortex_flash_point(session_id, probex_runtime::FlashPointOp::Hardware)
+                .map_err(ToolError::from_client)?
+                .contains(&address)
+        {
+            "hardware"
+        } else {
+            "software"
+        };
         return Ok(
-            json!({"kind":"software","address":format!("0x{address:08x}"),"set":set,"cleared":!set}),
+            json!({"kind":kind,"address":format!("0x{address:08x}"),"set":set,"cleared":!set}),
         );
     }
     let point = match action {
         "wp_caps" => Some(DebugPoint::Inventory),
-        "set_bp" if bp_kind == "hardware" || (!arm && bp_kind == "auto") => {
+        "set_bp"
+            if bp_kind == "hardware"
+                || (bp_kind == "auto" && (!arm || parse::opt_str(args, "device").is_none())) =>
+        {
             Some(DebugPoint::HardwareBreakpoint {
                 address: crate::tools::semantic::breakpoint_address(ctx, args, sid)?,
             })
@@ -344,13 +316,17 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             && parse::opt_u8(args, "ap")?.unwrap_or(default_ap) == 0
         {
             let mut list = list;
+            let hw = ctx
+                .client
+                .cortex_flash_point(session_id, probex_runtime::FlashPointOp::Hardware)
+                .map_err(ToolError::from_client)?;
             for address in ctx
                 .client
                 .cortex_flash_point(session_id, probex_runtime::FlashPointOp::List)
                 .map_err(ToolError::from_client)?
             {
                 list.push(
-                    json!({"address":format!("0x{address:08x}"),"kind":"software","enabled":true}),
+                    json!({"address":format!("0x{address:08x}"),"kind":if hw.contains(&address){"hardware"}else{"software"},"enabled":true}),
                 );
             }
             list

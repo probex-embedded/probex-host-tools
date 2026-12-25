@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/probex-runtime",
+    "crates/probex-cortex-points",
     "crates/probex-devices",
     "cli",
     "crates/probex-device-picker",

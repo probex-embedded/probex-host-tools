@@ -877,6 +877,16 @@ impl LiveRuntime {
 }
 
 impl RuntimeClient {
+    #[cfg(feature = "cortex-points")]
+    pub fn cortex_flash_point(
+        &self,
+        session: SessionId,
+        op: crate::FlashPointOp,
+    ) -> Result<Option<u32>, ClientError> {
+        self.call_session(session, "cortex_flash_point", |respond_to| {
+            EngineCommand::CortexPoint { op, respond_to }
+        })
+    }
     #[cfg(feature = "cortex-flash")]
     pub fn execute_cortex_plan(
         &self,

@@ -2509,6 +2509,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "probex-cortex-points"
+version = "0.2.1"
+dependencies = [
+ "probex-core",
+ "probex-cortex",
+ "probex-runtime",
+]
+
+[[package]]
 name = "probex-desktop"
 version = "0.1.0"
 dependencies = [
@@ -2602,6 +2611,7 @@ dependencies = [
  "hpm-rtt",
  "probex-core",
  "probex-cortex",
+ "probex-cortex-points",
  "probex-proto",
  "probex-runtime",
  "probex-symbols",

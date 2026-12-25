@@ -47,6 +47,8 @@ use probex_core::{
 use probex_proto::{Attribution, EventKind, SessionId, StopEvent, StopReason, TargetState};
 
 mod attribution;
+#[cfg(feature = "cortex-points")]
+pub mod cortex_point;
 mod extensions;
 mod flash_timing;
 mod flash_tx;
@@ -310,6 +312,11 @@ pub enum EngineCommand {
         respond_to: std::sync::mpsc::SyncSender<Result<(), SessionError>>,
     },
 
+    #[cfg(feature = "cortex-points")]
+    CortexPoint {
+        op: crate::FlashPointOp,
+        respond_to: std::sync::mpsc::SyncSender<Result<Option<u32>, SessionError>>,
+    },
     ConfigureFlash {
         manifest: String,
         respond_to: std::sync::mpsc::SyncSender<Result<(), SessionError>>,
@@ -979,6 +986,8 @@ struct RttState {
 
 /// Session engine - runs on dedicated OS thread
 pub struct SessionEngine {
+    #[cfg(feature = "cortex-points")]
+    flash_point: Option<Box<dyn cortex_point::FlashPoint>>,
     session_id: SessionId,
     #[allow(dead_code)]
     client_id: String,
@@ -1127,6 +1136,8 @@ impl SessionEngine {
 
         let harts = if harts.is_empty() { vec![hart] } else { harts };
         let mut engine = SessionEngine {
+            #[cfg(feature = "cortex-points")]
+            flash_point: None,
             session_id,
             client_id: client_id.clone(),
             mode,
@@ -1534,6 +1545,13 @@ impl SessionEngine {
                     let result = self.handle_configure_flash(&manifest);
                     let _ = respond_to.send(result);
                 }
+                #[cfg(feature = "cortex-points")]
+                EngineCommand::CortexPoint { op, respond_to } => {
+                    let result = self
+                        .cortex_point(op)
+                        .map_err(|reason| SessionError::FlashFailed { reason });
+                    let _ = respond_to.send(result);
+                }
                 #[cfg(feature = "cortex-flash")]
                 EngineCommand::ExecuteCortexFlash {
                     plan,
@@ -1541,6 +1559,13 @@ impl SessionEngine {
                     cancel,
                     respond_to,
                 } => {
+                    #[cfg(feature = "cortex-points")]
+                    if self.flash_point.is_some() {
+                        let _ = respond_to.send(Err(SessionError::FlashFailed {
+                            reason: "Remove the Flash breakpoint before programming".into(),
+                        }));
+                        continue;
+                    }
                     let result = flash_tx::execute_cortex_plan(
                         &mut self.core_session,
                         &plan,

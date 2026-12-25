@@ -198,6 +198,8 @@ fn engine(session: Session) -> (SessionEngine, EventStream) {
     let events_rx = events.subscribe();
     let (_commands, command_rx) = std::sync::mpsc::sync_channel(1);
     let engine = SessionEngine {
+        #[cfg(feature = "cortex-points")]
+        flash_point: None,
         session_id: SessionId(1),
         client_id: "scripted".to_string(),
         mode: super::SessionMode::Riscv,

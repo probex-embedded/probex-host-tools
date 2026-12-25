@@ -478,6 +478,9 @@ impl SessionEngine {
 
     /// Handle detach command
     pub(super) fn handle_detach(&mut self) -> Result<(), SessionError> {
+        #[cfg(feature = "cortex-points")]
+        self.restore_flash_point()
+            .map_err(|reason| SessionError::FlashFailed { reason })?;
         if self.mode != super::SessionMode::Riscv {
             return self.release_on_detach();
         }

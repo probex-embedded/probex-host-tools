@@ -41,6 +41,8 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
     let action = parse::opt_str(args, "action").unwrap_or("list_bp");
     let meta = ctx.session_mut(sid)?;
     let (arch, clock_hz, default_ap) = (meta.arch, meta.clock_hz, meta.arm_ap);
+    #[cfg(feature = "cortex-m-bundled")]
+    let pico_dp = meta.arm_dpidr == Some(0x4c01_3477);
     let target = match arch {
         TargetArch::Riscv => DebugTarget::Riscv {
             hart: meta.default_hart,
@@ -59,6 +61,41 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
     };
     let arm = matches!(target, DebugTarget::CortexM { .. });
     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
+    #[cfg(feature = "cortex-m-bundled")]
+    if arm && matches!(action, "set_bp" | "clear_bp") && bp_kind == "software" {
+        if !pico_dp
+            || !matches!(arch, TargetArch::ArmSwd)
+            || parse::opt_u8(args, "ap")?.unwrap_or(default_ap) != 0
+            || parse::opt_str(args, "device") != Some("Pico2-RP2350")
+            || ctx.client.is_daemon()
+        {
+            return Err(ToolError::invalid_params(
+                "Use Pico2-RP2350 with --daemon off and SWD AP0",
+            ));
+        }
+        let address = crate::tools::semantic::breakpoint_address(ctx, args, sid)?;
+        let sector = probex_proto::AddressRange::new(u64::from(address & !4095), 4096).unwrap();
+        let bank = probex_proto::AddressRange::new(0x10000000, 0x400000).unwrap();
+        if !ctx.policy.flash_range_allowed(sector, &[bank]) {
+            return Err(ToolError::invalid_params(
+                "Flash policy must allow the complete Pico 2 sector",
+            ));
+        }
+        let set = action == "set_bp";
+        ctx.client
+            .cortex_flash_point(
+                session_id,
+                if set {
+                    probex_cortex_points::install(clock_hz, address)
+                } else {
+                    probex_runtime::FlashPointOp::Clear(address)
+                },
+            )
+            .map_err(ToolError::from_client)?;
+        return Ok(
+            json!({"kind":"software","address":format!("0x{address:08x}"),"set":set,"cleared":!set}),
+        );
+    }
     let point = match action {
         "wp_caps" => Some(DebugPoint::Inventory),
         "set_bp" if bp_kind == "hardware" || (!arm && bp_kind == "auto") => {
@@ -244,6 +281,27 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
                 item
             })
             .collect();
+        #[cfg(feature = "cortex-m-bundled")]
+        let list = if !watch
+            && pico_dp
+            && matches!(arch, TargetArch::ArmSwd)
+            && !ctx.client.is_daemon()
+            && parse::opt_u8(args, "ap")?.unwrap_or(default_ap) == 0
+        {
+            let mut list = list;
+            if let Some(address) = ctx
+                .client
+                .cortex_flash_point(session_id, probex_runtime::FlashPointOp::List)
+                .map_err(ToolError::from_client)?
+            {
+                list.push(
+                    json!({"address":format!("0x{address:08x}"),"kind":"software","enabled":true}),
+                );
+            }
+            list
+        } else {
+            list
+        };
         return Ok(if watch {
             json!({"watchpoints":list})
         } else {

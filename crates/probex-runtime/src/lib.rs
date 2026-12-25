@@ -51,3 +51,6 @@ pub use runtime_ext::{
     RawSessionOpened,
 };
 pub use target::{TargetLink, TargetSession};
+
+#[cfg(feature = "cortex-points")]
+pub use engine::cortex_point::{FlashPoint, FlashPointOp};

@@ -179,7 +179,10 @@ impl Target {
             };
             let session = remote.run(stream);
             let cleanup = remote.clear_breakpoints();
-            cleanup.and(session)
+            match (session, cleanup) {
+                (Err(e), Err(c)) => Err(format!("{e}\nCleanup: {c}")),
+                (result, cleanup) => cleanup.and(result),
+            }
         })();
         arm.disconnect(script, &mut globals, &mut report, result)?;
         Ok(Ended::PeerClosed)

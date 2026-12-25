@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 default = []
 cortex-m = ["dep:probex-cortex", "probex-cortex/catalog", "probex-runtime/cortex-flash"]
-cortex-m-bundled = ["cortex-m", "probex-cortex/bundled-catalog"]
+cortex-m-bundled = ["dep:probex-cortex-points", "cortex-m", "probex-cortex/bundled-catalog"]
 legacy-tk-viewer = []
 http = ["dep:tiny_http"]
 
@@ -19,6 +19,7 @@ name = "probex-mcp"
 path = "src/main.rs"
 
 [dependencies]
+probex-cortex-points = { path = "../probex-cortex-points", optional = true }
 probex-proto = { path = "../../third_party/probex-backend/crates/probex-proto" }
 probex-core = { path = "../../third_party/probex-backend/crates/probex-core" }
 probex-runtime = { path = "../probex-runtime" }

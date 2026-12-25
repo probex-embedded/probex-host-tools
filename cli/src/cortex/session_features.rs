@@ -10,7 +10,7 @@ use super::{refused, ArmSession};
 use crate::{commands::Rtt, dispatch, output, watch::Watch, Failure};
 
 pub(super) struct SessionFeatures {
-    pub(super) flash: std::collections::BTreeSet<u32>,
+    flash: std::collections::BTreeSet<u32>,
     points: BTreeMap<(bool, u32), Point>,
     control_addr: Option<u32>,
 }
@@ -108,14 +108,23 @@ impl ArmSession {
         &mut self,
         device: &str,
         address: u32,
+        automatic: bool,
     ) -> Result<(), Failure> {
         if self.features.points.contains_key(&(false, address)) {
             return Err(Failure::usage("Address already has a hardware point"));
         }
+        if self.features.flash.contains(&address) {
+            return Ok(());
+        }
+        let place = if automatic {
+            probex_cortex_points::automatic
+        } else {
+            probex_cortex_points::install
+        };
         self.client
             .cortex_flash_point(
                 self.id,
-                probex_cortex_points::install(
+                place(
                     self.hz,
                     address,
                     probex_cortex_points::binding(device, address).map_err(Failure::usage)?,
@@ -123,7 +132,14 @@ impl ArmSession {
             )
             .map_err(refused)?;
         self.features.flash.insert(address);
-        crate::outln!("Flash software breakpoint at {address:#010x}");
+        crate::outln!(
+            "{} breakpoint at {address:#010x}",
+            if automatic {
+                "automatic"
+            } else {
+                "Flash software"
+            }
+        );
         Ok(())
     }
 
@@ -147,7 +163,7 @@ impl ArmSession {
                 .cortex_flash_point(self.id, probex_runtime::FlashPointOp::Clear(address))
                 .map_err(refused)?;
             self.features.flash.remove(&address);
-            crate::outln!("restored Flash at {address:#010x}");
+            crate::outln!("cleared breakpoint at {address:#010x}");
             return Ok(());
         }
         let kind = if watch { "watchpoint" } else { "breakpoint" };
@@ -194,8 +210,20 @@ impl ArmSession {
             .iter()
             .filter(|((is_watch, _), _)| *is_watch == watch)
             .peekable();
+        let hw = if !watch && !self.features.flash.is_empty() {
+            self.client
+                .cortex_flash_point(self.id, probex_runtime::FlashPointOp::Hardware)
+                .ok()
+        } else {
+            None
+        };
         for address in self.features.flash.iter().filter(|_| !watch) {
-            crate::outln!("{address:#010x} Flash software breakpoint");
+            let placement = match &hw {
+                Some(h) if h.contains(address) => "automatic hardware",
+                Some(_) => "Flash software",
+                None => "unknown",
+            };
+            crate::outln!("{address:#010x} {placement} breakpoint");
         }
         if points.peek().is_none() && (watch || self.features.flash.is_empty()) {
             crate::outln!(

@@ -7,6 +7,23 @@ use probex_core::{ArmNativeOp as Op, ArmNativeReceipt, CortexWire, FirmwareStatu
 pub trait FlashPoint: Send {
     fn part(&self) -> u32;
     fn ready(&self) -> bool;
+    fn hardware(&self) -> Vec<u32> {
+        Vec::new()
+    }
+    fn automatic(&mut self, _wire: &mut dyn CortexWire, _pc: u32) -> Result<(), String> {
+        Err("Automatic placement unavailable".into())
+    }
+    fn before_hardware_step(&mut self, _wire: &mut dyn CortexWire, _pc: u32) -> Result<(), String> {
+        Err("Missing comparator".into())
+    }
+    fn rearm(
+        &mut self,
+        wire: &mut dyn CortexWire,
+        pc: u32,
+        _completed: bool,
+    ) -> Result<(), String> {
+        self.patch(wire, pc, false)
+    }
     fn addresses(&self) -> Vec<u32>;
     fn edit(&mut self, wire: &mut dyn CortexWire, address: u32, set: bool) -> Result<(), String>;
     /// Only Ok(None) permits replay through the Flash restore path.
@@ -16,6 +33,8 @@ pub trait FlashPoint: Send {
 }
 pub enum FlashPointOp {
     List,
+    Hardware,
+    Automatic(u32, Box<dyn FlashPoint>),
     Set(u32, Box<dyn FlashPoint>),
     Clear(u32),
     ClearBank(u32, u32),
@@ -29,7 +48,15 @@ impl SessionEngine {
         if self.mode != SessionMode::ArmSwd {
             return Err("Flash points require SWD".into());
         }
+        let auto = matches!(op, FlashPointOp::Automatic(..));
         let (address, set) = match op {
+            FlashPointOp::Hardware => {
+                return Ok(self
+                    .flash_point
+                    .as_ref()
+                    .map(|p| p.hardware())
+                    .unwrap_or_default())
+            }
             FlashPointOp::List => {
                 return Ok(self
                     .flash_point
@@ -37,7 +64,7 @@ impl SessionEngine {
                     .map(|p| p.addresses())
                     .unwrap_or_default())
             }
-            FlashPointOp::Set(a, p) => {
+            FlashPointOp::Set(a, p) | FlashPointOp::Automatic(a, p) => {
                 if self
                     .flash_point
                     .as_ref()
@@ -61,9 +88,13 @@ impl SessionEngine {
             FlashPointOp::Clear(a) => (a, false),
         };
         let p = self.flash_point.as_mut().ok_or("No Flash breakpoint")?;
-        let result = p.edit(&mut self.core_session, address, set);
+        let result = if auto {
+            p.automatic(&mut self.core_session, address)
+        } else {
+            p.edit(&mut self.core_session, address, set)
+        };
         let list = p.addresses();
-        if list.is_empty() {
+        if list.is_empty() && p.ready() {
             self.flash_point = None;
         }
         result.map(|_| list)
@@ -111,7 +142,10 @@ impl SessionEngine {
         }) else {
             return Ok(wire.arm_native_command(hz, ap, op)?);
         };
-        if let Some(next) = points.displace(wire, pc).map_err(failed)? {
+        let hardware = points.hardware().contains(&pc);
+        if hardware {
+            points.before_hardware_step(wire, pc).map_err(failed)?;
+        } else if let Some(next) = points.displace(wire, pc).map_err(failed)? {
             let mut after = wire.arm_native_command(hz, ap, Op::Snapshot)?;
             if after.status != FirmwareStatus::Ok
                 || after.cleanup != FirmwareStatus::Ok
@@ -140,7 +174,9 @@ impl SessionEngine {
             after.command_accepted = true;
             return Ok(after);
         }
-        points.patch(wire, pc, true).map_err(failed)?;
+        if !hardware {
+            points.patch(wire, pc, true).map_err(failed)?;
+        }
         let step = wire.arm_native_command(
             hz,
             ap,
@@ -149,7 +185,12 @@ impl SessionEngine {
                 wait_ms,
             },
         );
-        points.patch(wire, pc, false).map_err(failed)?;
+        let completed = step.as_ref().is_ok_and(|r| {
+            r.status == FirmwareStatus::Ok
+                && r.cleanup == FirmwareStatus::Ok
+                && r.core.is_some_and(|s| s.halted && s.dfsr & 31 == 1)
+        });
+        points.rearm(wire, pc, completed).map_err(failed)?;
         let mut step = step?;
         let after = wire.arm_native_command(hz, ap, Op::Snapshot)?;
         if after.status != FirmwareStatus::Ok

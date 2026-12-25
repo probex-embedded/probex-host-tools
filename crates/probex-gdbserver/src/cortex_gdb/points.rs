@@ -18,6 +18,7 @@ pub(super) struct Options {
 pub(super) struct Session {
     pub points: BTreeSet<u32>,
     pub auto_hw: BTreeSet<u32>,
+    pub heat: probex_cortex::cortex_points::BreakpointHeat,
     pub uncertain: bool,
     pub rearmed: bool,
     run: Option<Journal>,
@@ -188,6 +189,9 @@ fn read(arm: &mut Arm<'_>, address: u32, len: usize) -> Result<Vec<u8>, String> 
 }
 
 impl Options {
+    pub fn base(&self, pc: u32) -> u32 {
+        probex_cortex::cortex_flash::sector_base(self.profile.part, pc)
+    }
     pub fn new(
         device: &probex_cortex::catalog::Device,
         ap: u8,

@@ -60,6 +60,8 @@ ELF and Intel HEX carry addresses. Use `--base` for BIN. The CLI’s `--flash-ba
 
 ## Cortex-M Flash software breakpoints
 
+In a direct CLI or MCP session, edit all software points while halted. The list reflects the requested addresses immediately. The next step or resume applies the combined patch for each changed sector. A loader failure can therefore surface on step or resume. Clearing every point before first execution cancels the pending patch without writing Flash. Removing the last point from an armed sector restores it immediately. Keep execution under the same session until restoration completes. Running between edits or stepping over an instruction that requires hardware fallback can cause additional writes.
+
 Hardware breakpoints are the default. To enable software breakpoints, start the server in a private writable directory with a new backup path per board.
 
 ```sh

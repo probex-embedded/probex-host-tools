@@ -26,6 +26,14 @@ pub trait FlashPoint: Send {
     }
     fn addresses(&self) -> Vec<u32>;
     fn edit(&mut self, wire: &mut dyn CortexWire, address: u32, set: bool) -> Result<(), String>;
+    /// Apply staged edits while halted. True means loader execution invalidated the stop token.
+    fn flush(
+        &mut self,
+        _wire: &mut dyn CortexWire,
+        _displacing: Option<u32>,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
     /// Only Ok(None) permits replay through the Flash restore path.
     fn displace(&mut self, wire: &mut dyn CortexWire, pc: u32) -> Result<Option<u32>, String>;
     fn patch(&mut self, wire: &mut dyn CortexWire, pc: u32, restore: bool) -> Result<(), String>;
@@ -134,12 +142,35 @@ impl SessionEngine {
         {
             return Err(failed("Invalid or stale Flash breakpoint stop".into()));
         }
-        let Some(pc) = snap.pc.map(|pc| pc & !1).filter(|pc| {
+        let hit = snap.pc.map(|pc| pc & !1).filter(|pc| {
             points.addresses().contains(pc)
                 && snap
                     .core
                     .is_some_and(|s| s.halted && (!resume || s.dfsr & 2 != 0))
-        }) else {
+        });
+        // Check the caller's token before any loader activity. Keep the original
+        // stop cause for breakpoint classification but never reuse a stale token.
+        let op = if points.flush(wire, hit).map_err(failed)? {
+            let after = wire.arm_native_command(hz, ap, Op::Snapshot)?;
+            if after.status != FirmwareStatus::Ok
+                || after.cleanup != FirmwareStatus::Ok
+                || after.pc != snap.pc
+                || !after.core.is_some_and(|s| s.halted)
+            {
+                return Err(failed("Cannot verify stop after Flash edits".into()));
+            }
+            let stop_id = after
+                .stop_id
+                .ok_or_else(|| failed("Missing Flash edit stop".into()))?;
+            if resume {
+                Op::Resume { stop_id, wait_ms }
+            } else {
+                Op::Step { stop_id, wait_ms }
+            }
+        } else {
+            op
+        };
+        let Some(pc) = hit else {
             return Ok(wire.arm_native_command(hz, ap, op)?);
         };
         let hardware = points.hardware().contains(&pc);

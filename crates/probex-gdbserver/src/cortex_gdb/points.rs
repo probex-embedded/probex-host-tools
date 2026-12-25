@@ -68,6 +68,21 @@ fn io(error: std::io::Error) -> String {
     error.to_string()
 }
 impl Session {
+    pub fn displace(&self, options: &Options, arm: &mut Arm<'_>, pc: u32) -> Result<bool, String> {
+        let Some(journal) = self
+            .run
+            .as_ref()
+            .filter(|_| self.rearmed && !self.uncertain && options.is_pico2())
+        else {
+            return Ok(false);
+        };
+        verify_backup_file(
+            &options.path,
+            &backup_bytes(journal),
+            "Flash backup changed",
+        )?;
+        Ok(arm.displace_pico2(journal, pc)?.is_some())
+    }
     pub fn active(&self) -> bool {
         self.run.is_some()
     }

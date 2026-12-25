@@ -183,6 +183,22 @@ impl FlashPoint for PicoPoints {
         }
         Ok(())
     }
+    fn displace(&mut self, wire: &mut dyn CortexWire, pc: u32) -> Result<Option<u32>, String> {
+        let point = self
+            .sectors
+            .get(&(pc & !4095))
+            .ok_or("Missing Flash backup")?;
+        verify_backup_file(
+            &point.path,
+            &backup_bytes(&point.journal),
+            "Flash backup changed",
+        )?;
+        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
+        self.uncertain = true;
+        let next = arm.displace_pico2(&point.journal, pc)?;
+        self.uncertain = false;
+        Ok(next)
+    }
     fn patch(&mut self, wire: &mut dyn CortexWire, pc: u32, restore: bool) -> Result<(), String> {
         if restore && self.uncertain {
             return Err("Flash recovery required".into());

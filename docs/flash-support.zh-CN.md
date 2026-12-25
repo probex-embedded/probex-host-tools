@@ -45,7 +45,7 @@
 4 MiB Pico 2 使用 SWD 和 AP0。烧录和改写断点时自动暂停核 1，结束后恢复原运行状态。确保 DMA 空闲，保留 0x20070000 起的 8 KiB RAM。CLI 和 GDBServer 指定 `--device Pico2-RP2350`。MCP 使用 `cortex-m-bundled` 构建，在 Arm SWD 会话中调用 `probex_flash`，设置 `action=program` 和 `device=Pico2-RP2350`。无需指定 DFP。设置 Flash 软件断点前将核 0 暂停在 Secure 特权线程模式。
 CLI 在 shell 或 run 脚本中使用 `break 0x10200004 --flash` 和 `unbreak 0x10200004`，地址须为有效指令起点。
 MCP 调用 `probex_breakpoints`，指定 `kind=software`、`device=Pico2-RP2350`、地址及 `set_bp` 或 `clear_bp`，需允许写入整个扇区。
-CLI 和 MCP 在直连模式（`--daemon off`）下支持同扇区和跨扇区多个 Flash 断点。命中后单步或继续运行时，CLI、MCP 和 GDBServer 会校验安全调试状态、现场 BKPT 和原指令。对于支持的纯寄存器 Thumb 指令，直接模拟并回读寄存器，保留 Flash 断点。满足安全条件的 LDR、STR、PUSH、POP 由内核在预留 RAM 中执行一次。涉及外设、改变 PC 等无法安全搬移的指令仍需恢复扇区、硬件单步一次并重插断点。此类回退和增删断点会消耗 Flash 擦写寿命。正常断开时会恢复原扇区，恢复失败时在临时目录保留 JSON 备份。
+CLI 和 MCP 在直连模式（`--daemon off`）下支持同扇区和跨扇区多个 Flash 断点。命中后单步或继续运行时，CLI、MCP 和 GDBServer 会校验安全调试状态、现场 BKPT 和原指令。主机按内核能力和调试状态模拟支持的 Thumb 指令，包括条件执行、部分 DSP 运算和受保护的 SRAM 访问。STRB、STRH 按原宽度写入并回读校验。仅在无法模拟且可安全搬移时使用预留 RAM 执行。其余情况恢复原指令、硬件单步并重插断点。此类回退和增删断点会消耗 Flash 擦写寿命。正常断开时会恢复原扇区，恢复失败时在临时目录保留 JSON 备份。
 GDBServer 使用 `--flash-breakpoints` 和新的 JSON 路径。Flash 断点每次改写 4 KiB 扇区，避免核 1 执行同一处指令。
 
 ## 烧录前检查

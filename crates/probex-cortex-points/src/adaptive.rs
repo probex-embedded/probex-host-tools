@@ -55,33 +55,60 @@ impl FlashPoints {
         if completed {
             self.heat.hit(pc, true);
         }
-        let victim = self.heat.victim(
-            pc,
-            self.tokens
-                .keys()
-                .copied()
-                .filter(|&p| sector_base(self.g.part, p) == base),
-        );
-        let Some(cold) = victim.filter(|_| completed) else {
+        let Some(cold) = completed
+            .then(|| {
+                self.heat
+                    .select(self.g.part, pc, self.tokens.keys().copied(), |b| {
+                        self.sectors.contains_key(&b)
+                    })
+            })
+            .flatten()
+        else {
             return self.patch(wire, pc, false);
         };
-        // The sector is already restored for the CPU step. Replace one address
-        // before the scheduled reinsert; never touch an unrelated sector.
+        let dest = sector_base(self.g.part, cold);
         let old = self.sectors.get(&base).ok_or("Missing restored sector")?;
-        let mut addresses = old.journal.addresses.clone();
-        edit_addresses(&mut addresses, pc, false)?;
-        edit_addresses(&mut addresses, cold, true)?;
-        let next = {
-            let mut arm = Arm::from_wire(Box::new(&mut *wire), self.clock, ArmLink::Swd, 0, None);
-            Point::prepare(&self.g, &mut arm, cold, addresses, Some(old))?
+        let mut remaining = old.journal.addresses.clone();
+        edit_addresses(&mut remaining, pc, false)?;
+        let other = self.sectors.get(&dest);
+        let mut addresses = if dest == base {
+            remaining.clone()
+        } else {
+            other
+                .map(|p| p.journal.addresses.clone())
+                .unwrap_or_default()
         };
+        edit_addresses(&mut addresses, cold, true)?;
+        // Stage backups before changing either comparator. The source is
+        // already restored; a patched destination still needs a restore.
+        let mut arm = Arm::from_wire(Box::new(&mut *wire), self.clock, ArmLink::Swd, 0, None);
+        let next = Point::prepare(&self.g, &mut arm, cold, addresses, other)?;
+        let source = if dest != base && !remaining.is_empty() {
+            Some(Point::prepare(&self.g, &mut arm, pc, remaining, Some(old))?)
+        } else {
+            None
+        };
+        if dest != base {
+            if let Some(p) = other {
+                p.execute(&mut arm, true)?;
+            }
+        }
+        drop(arm);
         self.release(wire, cold)?;
         self.claim(wire, pc)?;
-        let old = self
-            .sectors
-            .insert(base, next)
-            .ok_or("Lost restored sector")?;
-        old.remove()?;
-        self.patch(wire, pc, false)
+        if dest != base {
+            if let Some(old) = self.sectors.remove(&base) {
+                old.remove()?;
+            }
+            if let Some(p) = source {
+                self.sectors.insert(base, p);
+                self.patch(wire, pc, false)?;
+                self.uncertain = true;
+            }
+        }
+        if let Some(prev) = self.sectors.insert(dest, next) {
+            prev.remove()?;
+        }
+        self.patch(wire, cold, false)
     }
 }

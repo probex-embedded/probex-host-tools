@@ -502,13 +502,11 @@ impl Remote<'_, '_> {
             return Ok(());
         }
         self.software.heat.hit(pc, true);
-        let peers = self
-            .software
-            .auto_hw
-            .iter()
-            .copied()
-            .filter(|&a| o.base(a) == o.base(pc));
-        if let Some(cold) = self.software.heat.victim(pc, peers) {
+        let peers = self.software.auto_hw.iter().copied();
+        let points = &self.software.points;
+        if let Some(cold) = self.software.heat.select(o.part(), pc, peers, |base| {
+            points.iter().any(|&a| o.base(a) == base)
+        }) {
             self.move_fpb(cold, pc, false)?;
             self.software.auto_hw.remove(&cold);
             self.software.auto_hw.insert(pc);

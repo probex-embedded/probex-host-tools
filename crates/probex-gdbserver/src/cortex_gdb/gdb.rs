@@ -286,7 +286,7 @@ impl Remote<'_, '_> {
                         }
                         // vFlashWrite may contain bytes outside UTF-8.
                         let command = std::str::from_utf8(&packet).unwrap_or_default();
-                        // Only a successful step may leave a verified patch set
+                        // A successful step or owned hit may leave a verified patch set
                         // on a stopped target. Restore before downloads or reset.
                         let parked = !running && self.software.rearmed;
                         if parked
@@ -474,6 +474,12 @@ impl Remote<'_, '_> {
                 return Ok(self.stop_reply(cause));
             }
         }
+        if let (Some(pc), Some(options)) = (self.hit, self.target.software.as_ref()) {
+            if self.software.displace(options, self.arm, pc)? {
+                self.hit = None;
+                return Ok(self.stop_reply(1));
+            }
+        }
         // A previous single-step may already have rearmed Pico 2 sectors.
         self.restore_flash()?;
         let cause = self.step_target()?;
@@ -497,9 +503,17 @@ impl Remote<'_, '_> {
                 if self.software.points.contains(&pc)
                     && self.arm.regs(&[Reg::Read(15)])?[0] & !1 == pc
                 {
-                    let cause = self.step_target()?;
-                    if cause & !1 != 0 {
-                        return Ok(Some(self.stop_reply(cause)));
+                    let options = self
+                        .target
+                        .software
+                        .as_ref()
+                        .ok_or("Missing Flash options")?;
+                    if !self.software.displace(options, self.arm, pc)? {
+                        self.restore_flash()?;
+                        let cause = self.step_target()?;
+                        if cause & !1 != 0 {
+                            return Ok(Some(self.stop_reply(cause)));
+                        }
                     }
                 }
             }
@@ -528,7 +542,18 @@ impl Remote<'_, '_> {
                 let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
                 self.hit = self.software.points.contains(&pc).then_some(pc);
             }
-            self.restore_flash()?;
+            if dfsr == 2
+                && self.hit.is_some()
+                && self
+                    .target
+                    .software
+                    .as_ref()
+                    .is_some_and(points::Options::is_pico2)
+            {
+                self.software.rearmed = true;
+            } else {
+                self.restore_flash()?;
+            }
         }
         Ok(reply)
     }

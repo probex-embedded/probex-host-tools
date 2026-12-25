@@ -52,7 +52,11 @@ impl SessionEngine {
                 .ok_or_else(|| SessionError::FlashFailed {
                     reason: "Flash point control failed".into(),
                 })?;
-            if remaining <= 1 || status.dfsr & 31 != 1 {
+            // A displaced instruction returns a verified snapshot. No
+            // hardware step was issued to set DFSR.HALTED in that case.
+            let simulated =
+                r.action == 1 && r.command_accepted && status.halted && status.dfsr & 31 == 0;
+            if remaining <= 1 || (!simulated && status.dfsr & 31 != 1) {
                 return Ok(status);
             }
             remaining -= 1;

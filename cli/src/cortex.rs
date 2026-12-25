@@ -40,6 +40,29 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
     if cli.hart != 0 || cli.mode != Mode::Direct {
         return Err(Failure::usage("Cortex-M uses --ap in direct mode"));
     }
+    if let Some(Command::SwdCheck { count }) = cli.command {
+        if !matches!(link, ArmLink::Swd) {
+            return Err(Failure::usage("swd-check requires --transport swd"));
+        }
+        let check = probex_core::SwdCheck::new(count).map_err(Failure::usage)?;
+        let hz = cli.clock_hz.filter(|&hz| hz != 0).unwrap_or(1_000_000);
+        let client = RuntimeClient::open_with_policy(cli.daemon_policy()?)?;
+        let mut wire = client.open_cortex_wire(&cli.probe)?;
+        let result = (|| {
+            let probe = wire.arm_swd_probe(hz).map_err(refused)?;
+            if probe.ack != 1 {
+                return Err(refused("SWD probe did not acknowledge"));
+            }
+            let start = std::time::Instant::now();
+            let report = wire.swd_check(hz, check).map_err(refused)?;
+            Ok((report, start.elapsed().as_micros()))
+        })();
+        let release = wire.release_transport();
+        let (report, elapsed) = result?;
+        release.map_err(refused)?;
+        crate::outln!("{report} elapsed_us={elapsed}");
+        return Ok(());
+    }
     if let Some(Command::Flash {
         image,
         base,

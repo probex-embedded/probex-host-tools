@@ -198,9 +198,9 @@ enum Point {
     },
 }
 
-struct Remote<'a> {
+struct Remote<'a, 'wire> {
     target: &'a Target,
-    arm: &'a mut Arm<'static>,
+    arm: &'a mut Arm<'wire>,
     dpidr: u32,
     script: Option<&'a Script>,
     globals: &'a mut Option<BTreeMap<String, i64>>,
@@ -214,7 +214,7 @@ struct Remote<'a> {
     hit: Option<u32>,
 }
 
-impl Remote<'_> {
+impl Remote<'_, '_> {
     fn run(&mut self, stream: &mut impl DebugStream) -> Result<(), String> {
         let mut incoming = Vec::new();
         let mut chunk = [0; PACKET];
@@ -558,6 +558,18 @@ impl Remote<'_> {
     }
 
     fn command(&mut self, command: &str) -> Result<Option<String>, String> {
+        if let Some(encoded) = command.strip_prefix("qRcmd,") {
+            let bytes = unhex(encoded)?;
+            if let Some(check) =
+                probex_core::SwdCheck::monitor(std::str::from_utf8(&bytes).map_err(show)?)
+            {
+                let start = Instant::now();
+                let report = self.arm.swd_check(check?)?;
+                return Ok(Some(hex_bytes(
+                    format!("{report} elapsed_us={}\n", start.elapsed().as_micros()).bytes(),
+                )));
+            }
+        }
         if command.starts_with("qSupported") {
             let mut features = format!(
                 "PacketSize={PACKET:x};QStartNoAckMode+;qXfer:features:read+;vContSupported+",

@@ -175,3 +175,11 @@ cargo build --release --locked --bins
 ## 许可证
 
 ProbeX 原创代码采用 [BSD-3-Clause](LICENSE)。第三方代码、补丁及编程算法保留各自的许可条款。详见 [第三方说明](THIRD_PARTY.md)。
+
+### SWD 链路检查
+
+启用 Cortex-M 功能并连接支持批处理的探针后，执行
+`probex-cli --daemon off --probe tcp://HOST:7799 --transport swd --clock-hz 20000000 swd-check 513`，
+或在暂停的 Cortex-M SWD GDB 会话中执行 `monitor swd-check 513`。
+命令校验 1 至 4096 次 DPIDR 读取（默认 256 次），显示包数与耗时（微秒）。
+原生 TCP 连接可以预读独立请求。结果仅衡量链路读取，不代表内存写入或烧录速度。

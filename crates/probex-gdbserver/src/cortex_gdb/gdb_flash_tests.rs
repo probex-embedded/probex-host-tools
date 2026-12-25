@@ -1972,3 +1972,74 @@ fn native_step_replays_snapshot_without_stepping_again() {
         assert!(matches!(log.lock().unwrap().as_slice(), [(10, token)] if *token != 0));
     }
 }
+
+#[test]
+#[ignore = "requires PROBEX_TCP_HIL connected to an idle SWD target"]
+fn swd_monitor_hil() {
+    use probex_core::{ArmDapBatchOp, ArmDapBatchTransport, SwdCheck};
+    let endpoint = std::env::var("PROBEX_TCP_HIL").unwrap();
+    assert!(endpoint.starts_with("tcp://"));
+    let hz = 20_000_000;
+    let client =
+        probex_runtime::RuntimeClient::open_with_policy(probex_proto::DaemonPolicy::Disabled)
+            .unwrap();
+    let mut session = client.open_cortex_wire(&endpoint).unwrap();
+    let id = session.arm_swd_probe(hz).unwrap().dpidr;
+    let caps = session.arm_dfp_capabilities().unwrap().unwrap();
+    assert!(caps.max_operations >= 64);
+    let mut config = settings("Cortex-M33", None, "");
+    config.clock_hz = hz;
+    let target = Target::new(config, None, None, vec![]).unwrap();
+    let cmd = format!("qRcmd,{}", hex_bytes("swd-check 513".bytes()));
+    let ops = vec![
+        ArmDapBatchOp::Transfer {
+            ap: false,
+            read: true,
+            offset: 0,
+            value: 0
+        };
+        513
+    ];
+    for round in 0..12 {
+        for pos in 0..3 {
+            let width = [16, 64, 0][(pos + round) % 3];
+            let start = Instant::now();
+            let report = if width != 0 {
+                let mut items = Vec::new();
+                for chunk in ops.chunks(width) {
+                    let reply = session
+                        .arm_execute_dap_batch(caps, ArmDapBatchTransport::Swd, hz, chunk)
+                        .unwrap();
+                    assert!(reply.failure.is_none());
+                    items.extend(reply.completed);
+                }
+                SwdCheck::new(513)
+                    .unwrap()
+                    .report(&items, ops.len().div_ceil(width))
+                    .unwrap()
+            } else {
+                let mut arm = Arm::from_wire(Box::new(session.as_mut()), hz, ArmLink::Swd, 0, None);
+                let mut remote = Remote {
+                    target: &target,
+                    arm: &mut arm,
+                    dpidr: id,
+                    script: None,
+                    globals: &mut None,
+                    report: &mut |_| {},
+                    flash_event: &mut |_| {},
+                    staged: Default::default(),
+                    breakpoints: Default::default(),
+                    fpb_owned: false,
+                    watch_error: false,
+                    software: Default::default(),
+                    hit: None,
+                };
+                String::from_utf8(unhex(&remote.command(&cmd).unwrap().unwrap()).unwrap()).unwrap()
+            };
+            let elapsed = start.elapsed().as_micros();
+            assert!(report.starts_with(&format!("DPIDR={id:#010x} samples=513 ")));
+            println!("GDB {round} {width} {elapsed} {}", report.trim());
+        }
+    }
+    session.release_transport().unwrap();
+}

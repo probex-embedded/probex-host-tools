@@ -316,7 +316,7 @@ impl Scan {
         }
     }
 
-    pub(super) fn progress(&self) -> usize {
+    pub(in crate::app) fn progress(&self) -> usize {
         self.done.load(Ordering::Relaxed)
     }
 

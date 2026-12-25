@@ -272,11 +272,18 @@ pub(crate) fn desktop_lan_discovery_renders_real_probe(runtime: RuntimeClient) {
         .1
         .center();
     click(&mut app, pos);
-    assert!(app.lan.scan.is_some());
-    await_frame(&mut app, &ctx, |app| {
-        !app.async_ops
-            .in_flight(crate::app::async_ops::Operation::LanDiscovery)
-    });
+    // A scan spans multiple waves of connection attempts. Bound inactivity,
+    // including UI delivery after the final host, independently of subnet size.
+    let scan = app.lan.scan.clone().expect("scan started");
+    await_frame_with_progress(
+        &mut app,
+        &ctx,
+        || scan.progress(),
+        |app| {
+            !app.async_ops
+                .in_flight(crate::app::async_ops::Operation::LanDiscovery)
+        },
+    );
     render(&mut app);
     let labels = render(&mut app);
     let row = labels

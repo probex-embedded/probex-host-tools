@@ -58,12 +58,27 @@ fn run_events(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
 }
 
 fn await_frame(app: &mut App, ctx: &egui::Context, until: impl Fn(&App) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    await_frame_with_progress(app, ctx, || 0, until);
+}
+
+fn await_frame_with_progress(
+    app: &mut App,
+    ctx: &egui::Context,
+    progress: impl Fn() -> usize,
+    until: impl Fn(&App) -> bool,
+) {
+    let mut last = progress();
+    let mut advanced = Instant::now();
     while !until(app) {
         run_events(app, ctx, Vec::new());
+        let current = progress();
+        if current > last {
+            last = current;
+            advanced = Instant::now();
+        }
         assert!(
-            Instant::now() < deadline,
-            "UI did not consume worker result"
+            advanced.elapsed() < Duration::from_secs(5),
+            "Worker or UI stalled after {last} completed items"
         );
         thread::park_timeout(Duration::from_millis(12));
     }

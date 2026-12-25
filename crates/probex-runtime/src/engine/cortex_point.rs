@@ -5,6 +5,7 @@ use crate::errors::SessionError;
 use probex_core::{ArmNativeOp as Op, ArmNativeReceipt, CortexWire, FirmwareStatus};
 
 pub trait FlashPoint: Send {
+    fn part(&self) -> u32;
     fn ready(&self) -> bool;
     fn addresses(&self) -> Vec<u32>;
     fn edit(&mut self, wire: &mut dyn CortexWire, address: u32, set: bool) -> Result<(), String>;
@@ -17,6 +18,7 @@ pub enum FlashPointOp {
     List,
     Set(u32, Box<dyn FlashPoint>),
     Clear(u32),
+    ClearBank(u32, u32),
     ClearAll,
 }
 fn failed(reason: String) -> SessionError {
@@ -36,12 +38,25 @@ impl SessionEngine {
                     .unwrap_or_default())
             }
             FlashPointOp::Set(a, p) => {
+                if self
+                    .flash_point
+                    .as_ref()
+                    .is_some_and(|old| old.part() != p.part())
+                {
+                    return Err("Cannot mix Flash banks".into());
+                }
                 self.flash_point.get_or_insert(p);
                 (a, true)
             }
             FlashPointOp::ClearAll => {
                 self.restore_flash_point()?;
                 return Ok(Vec::new());
+            }
+            FlashPointOp::ClearBank(a, id) => {
+                if self.flash_point.as_ref().is_none_or(|p| p.part() != id) {
+                    return Err("Wrong Flash bank".into());
+                }
+                (a, false)
             }
             FlashPointOp::Clear(a) => (a, false),
         };
@@ -61,7 +76,7 @@ impl SessionEngine {
         Ok(())
     }
 
-    // The ROM loader creates its own stops. Validate the caller's guard before
+    // The Flash loader creates its own stops. Validate the caller's guard before
     // unpatching, then use the new stop after the verified reinsert.
     pub(super) fn flash_control(
         &mut self,
@@ -104,7 +119,7 @@ impl SessionEngine {
                 || !after.core.is_some_and(|s| s.halted)
             {
                 return Err(failed(
-                    "Cannot verify stop after simulated Thumb instruction".into(),
+                    "Cannot verify stop after displaced Thumb instruction".into(),
                 ));
             }
             if resume {
@@ -120,7 +135,7 @@ impl SessionEngine {
                 )?);
             }
             // The snapshot supplies the current stop and register context.
-            // No firmware step was issued, so retain the observed DFSR.
+            // Keep the observed DFSR for both simulated and RAM steps.
             after.command_attempted = true;
             after.command_accepted = true;
             return Ok(after);

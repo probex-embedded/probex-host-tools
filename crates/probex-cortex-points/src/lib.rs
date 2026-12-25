@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Pico 2 software breakpoints grouped by erase sector in a live SWD session.
+//! Cortex-M software breakpoints grouped by erase sector in a live SWD session.
 use probex_core::CortexWire;
 use probex_cortex::{
     catalog::Catalog,
@@ -13,15 +13,17 @@ use std::path::PathBuf;
 
 #[derive(Clone)]
 struct Point {
+    secure: bool,
+    device: String,
     journal: Journal,
     path: PathBuf,
 }
-fn finish_step(arm: &mut Arm<'_>) -> Result<(), String> {
+fn finish_step(secure: bool, arm: &mut Arm<'_>) -> Result<(), String> {
     const DHCSR: u32 = 0xe000_edf0;
     if let Some(control) = probex_cortex::programmer::completed_step_control(arm.word(DHCSR)?) {
         arm.write_word(DHCSR, control)?;
-        if arm.word(DHCSR)? & 0x027f_000f != 0x0013_0000 | (control & 15) {
-            return Err("Secure step halt readback failed".into());
+        if arm.word(DHCSR)? & 0x027f_000f != 0x30000 | (u32::from(secure) << 20) | (control & 15) {
+            return Err("Core step halt readback failed".into());
         }
     }
     Ok(())
@@ -33,11 +35,11 @@ impl Point {
             &backup_bytes(&self.journal),
             "Flash backup changed",
         )?;
-        finish_step(arm)?;
+        finish_step(self.secure, arm)?;
         cortex_patch::execute(
             arm,
             cortex_patch::Request {
-                device: "Pico2-RP2350".into(),
+                device: self.device.clone(),
                 journal: self.journal.clone(),
                 restore,
                 preflight: false,
@@ -47,15 +49,39 @@ impl Point {
     }
 }
 
-struct PicoPoints {
+struct FlashPoints {
+    g: Generic,
     clock: u32,
     sectors: std::collections::BTreeMap<u32, Point>,
     uncertain: bool,
 }
-pub fn install(clock: u32, address: u32) -> FlashPointOp {
+use probex_cortex::cortex_flash::{sector_at, sector_base, Generic};
+pub fn binding(device: &str, address: u32) -> Result<Generic, String> {
+    let c = Catalog::bundled_shared();
+    let mut matches = c
+        .devices
+        .iter()
+        .filter(|d| d.name == device && d.ap == 0)
+        .flat_map(|d| {
+            d.banks
+                .iter()
+                .filter_map(|b| cortex_patch::download_binding(&c, d, b).ok())
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| address & 1 == 0 && (g.start()..g.base + g.size).contains(&address));
+    let g = matches
+        .next()
+        .ok_or("No SWD AP0 loader for this device and address")?;
+    if matches.next().is_some() {
+        return Err("Ambiguous loader".into());
+    }
+    Ok(g)
+}
+pub fn install(clock: u32, address: u32, g: Generic) -> FlashPointOp {
     FlashPointOp::Set(
         address,
-        Box::new(PicoPoints {
+        Box::new(FlashPoints {
+            g,
             clock,
             sectors: Default::default(),
             uncertain: false,
@@ -67,27 +93,17 @@ impl Point {
         remove_backup_file(&self.path, &backup_bytes(&self.journal))
     }
     fn prepare(
+        g: &Generic,
         arm: &mut Arm<'_>,
         address: u32,
         addresses: Vec<u32>,
         old: Option<&Point>,
     ) -> Result<Self, String> {
-        finish_step(arm)?;
-        let catalog = Catalog::bundled_shared();
-        let d = catalog
-            .devices
-            .iter()
-            .find(|d| d.name == "Pico2-RP2350")
-            .ok_or("Missing Pico 2 profile")?;
-        let g = cortex_patch::download_binding(&catalog, d, &d.banks[0])?;
-        if address & 1 != 0 || !(g.start()..g.base + g.size).contains(&address) {
-            return Err("Expected a halfword-aligned Pico 2 Flash address".into());
-        }
-
+        finish_step(g.secure, arm)?;
         let mut values = Vec::new();
         loop {
             let step = probe_step(g.part, g.pages(), Some(&g.device), &values)
-                .ok_or("Halt Pico 2 core 0 in secure thread mode first")?;
+                .ok_or("Halt Cortex-M core 0 in secure thread mode first")?;
             if step.identity.is_some() {
                 break;
             }
@@ -96,8 +112,8 @@ impl Point {
             }
         }
         let checks = values.try_into().map_err(|_| "Incomplete Flash probe")?;
-        let base = address & !4095;
-        let mut data = vec![0; 4096];
+        let base = sector_base(g.part, address);
+        let mut data = vec![0; sector_at(g.part, address) as usize];
         if let Some(old) = old {
             data.clone_from(&old.journal.original[&base]);
         } else {
@@ -110,7 +126,7 @@ impl Point {
         };
         journal.plan(checks, &journal.original, false)?;
         let path = std::env::temp_dir().join(format!(
-            "probex-pico2-{}-{}.json",
+            "probex-flash-{}-{}.json",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -118,10 +134,18 @@ impl Point {
                 .as_nanos()
         ));
         write_backup_file(&path, &backup_bytes(&journal))?;
-        Ok(Self { journal, path })
+        Ok(Self {
+            journal,
+            path,
+            secure: g.secure,
+            device: g.device.clone(),
+        })
     }
 }
-impl FlashPoint for PicoPoints {
+impl FlashPoint for FlashPoints {
+    fn part(&self) -> u32 {
+        self.g.part
+    }
     fn ready(&self) -> bool {
         !self.uncertain
     }
@@ -135,7 +159,7 @@ impl FlashPoint for PicoPoints {
         if self.uncertain {
             return Err("Restore Flash backups before editing".into());
         }
-        let base = address & !4095;
+        let base = sector_base(self.g.part, address);
         let old = self.sectors.get(&base);
         let mut addresses = old.map(|p| p.journal.addresses.clone()).unwrap_or_default();
         if !edit_addresses(&mut addresses, address, set)? {
@@ -152,7 +176,7 @@ impl FlashPoint for PicoPoints {
         let next = if addresses.is_empty() {
             None
         } else {
-            Some(Point::prepare(&mut arm, address, addresses, old)?)
+            Some(Point::prepare(&self.g, &mut arm, address, addresses, old)?)
         };
         self.uncertain = true;
         if let Some(old) = old {
@@ -186,7 +210,7 @@ impl FlashPoint for PicoPoints {
     fn displace(&mut self, wire: &mut dyn CortexWire, pc: u32) -> Result<Option<u32>, String> {
         let point = self
             .sectors
-            .get(&(pc & !4095))
+            .get(&(sector_base(self.g.part, pc)))
             .ok_or("Missing Flash backup")?;
         verify_backup_file(
             &point.path,
@@ -195,7 +219,7 @@ impl FlashPoint for PicoPoints {
         )?;
         let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
         self.uncertain = true;
-        let next = arm.displace_pico2(&point.journal, pc)?;
+        let next = arm.displace_flash(&point.journal, pc)?;
         self.uncertain = false;
         Ok(next)
     }
@@ -205,7 +229,7 @@ impl FlashPoint for PicoPoints {
         }
         let point = self
             .sectors
-            .get(&(pc & !4095))
+            .get(&(sector_base(self.g.part, pc)))
             .ok_or("Missing Flash backup")?;
         let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
         self.uncertain = true;
@@ -249,4 +273,15 @@ fn adjacent_points_are_sorted_and_independently_removable() {
     assert!(edit_addresses(&mut list, 0x10200002, false).unwrap());
     assert!(edit_addresses(&mut list, 0x10200002, false).is_err());
     assert_eq!(list, [0x10200004]);
+}
+pub fn sector(g: &Generic, a: u32) -> (u32, u32) {
+    (sector_base(g.part, a), sector_at(g.part, a))
+}
+
+#[test]
+fn sector_policy_follows_catalog_regions() {
+    let g = binding("ADuCM410", 0x4002).unwrap();
+    assert_eq!(sector(&g, 0x4002), (0x4000, 8192));
+    assert!(binding("ADuCM410", 0x4001).is_err());
+    assert!(binding("ADuCM410", 0x10000000).is_err());
 }

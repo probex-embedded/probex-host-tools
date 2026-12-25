@@ -104,12 +104,23 @@ impl ArmSession {
         Ok(())
     }
 
-    pub(super) fn install_flash_point(&mut self, address: u32) -> Result<(), Failure> {
+    pub(super) fn install_flash_point(
+        &mut self,
+        device: &str,
+        address: u32,
+    ) -> Result<(), Failure> {
         if self.features.points.contains_key(&(false, address)) {
             return Err(Failure::usage("Address already has a hardware point"));
         }
         self.client
-            .cortex_flash_point(self.id, probex_cortex_points::install(self.hz, address))
+            .cortex_flash_point(
+                self.id,
+                probex_cortex_points::install(
+                    self.hz,
+                    address,
+                    probex_cortex_points::binding(device, address).map_err(Failure::usage)?,
+                ),
+            )
             .map_err(refused)?;
         self.features.flash.insert(address);
         crate::outln!("Flash software breakpoint at {address:#010x}");

@@ -513,17 +513,18 @@ fn execute(
         Command::Break {
             addr, flash: true, ..
         } => {
-            if cli.device.as_deref() != Some("Pico2-RP2350")
+            if cli.device.is_none()
                 || cli.dfp.is_some()
                 || ap != 0
                 || !matches!(link, ArmLink::Swd)
                 || client.is_daemon()
             {
                 return Err(Failure::usage(
-                    "Flash points require --daemon off --device Pico2-RP2350 over SWD AP0",
+                    "Flash points require --daemon off --device <device> over SWD AP0",
                 ));
             }
-            session.install_flash_point(dispatch::address(addr)?)?;
+            session
+                .install_flash_point(cli.device.as_deref().unwrap(), dispatch::address(addr)?)?;
         }
         Command::Break { addr, .. } => session.install_breakpoint(dispatch::address(addr)?)?,
         Command::Unbreak { addr } => session.remove_point(false, dispatch::address(addr)?)?,

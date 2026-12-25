@@ -386,7 +386,7 @@ enum Command {
     /// Set a breakpoint. Use shell or run to keep it across commands.
     Break {
         addr: String,
-        /// Patch a Pico 2 Flash sector with BKPT until unbreak or disconnect.
+        /// Patch a Cortex-M Flash sector with BKPT until unbreak or disconnect.
         #[arg(long, conflicts_with = "hw")]
         flash: bool,
         /// A debug-module trigger rather than an `ebreak` patch.
@@ -849,7 +849,7 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
             halt: *halt,
         },
         Command::Break { flash: true, .. } => {
-            return Err(Failure::usage("--flash requires Pico2-RP2350 over SWD"))
+            return Err(Failure::usage("--flash requires a catalog device over SWD"))
         }
         Command::Break { addr, hw, .. } => Invocation::Break {
             addr: dispatch::address(addr)?,

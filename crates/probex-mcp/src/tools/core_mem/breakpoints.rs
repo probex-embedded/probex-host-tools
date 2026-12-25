@@ -42,7 +42,7 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
     let meta = ctx.session_mut(sid)?;
     let (arch, clock_hz, default_ap) = (meta.arch, meta.clock_hz, meta.arm_ap);
     #[cfg(feature = "cortex-m-bundled")]
-    let pico_dp = meta.arm_dpidr == Some(0x4c01_3477);
+    let arm_dp = meta.arm_dpidr.is_some();
     let target = match arch {
         TargetArch::Riscv => DebugTarget::Riscv {
             hart: meta.default_hart,
@@ -63,22 +63,28 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
     #[cfg(feature = "cortex-m-bundled")]
     if arm && matches!(action, "set_bp" | "clear_bp") && bp_kind == "software" {
-        if !pico_dp
+        if !arm_dp
             || !matches!(arch, TargetArch::ArmSwd)
             || parse::opt_u8(args, "ap")?.unwrap_or(default_ap) != 0
-            || parse::opt_str(args, "device") != Some("Pico2-RP2350")
+            || parse::opt_str(args, "device").is_none()
             || ctx.client.is_daemon()
         {
             return Err(ToolError::invalid_params(
-                "Use Pico2-RP2350 with --daemon off and SWD AP0",
+                "Specify a catalog device with --daemon off and SWD AP0",
             ));
         }
         let address = crate::tools::semantic::breakpoint_address(ctx, args, sid)?;
-        let sector = probex_proto::AddressRange::new(u64::from(address & !4095), 4096).unwrap();
-        let bank = probex_proto::AddressRange::new(0x10000000, 0x400000).unwrap();
+        let g = probex_cortex_points::binding(
+            parse::opt_str(args, "device").unwrap_or_default(),
+            address,
+        )
+        .map_err(ToolError::invalid_params)?;
+        let (base, size) = probex_cortex_points::sector(&g, address);
+        let sector = probex_proto::AddressRange::new(base.into(), size.into()).unwrap();
+        let bank = probex_proto::AddressRange::new(g.base.into(), g.size.into()).unwrap();
         if !ctx.policy.flash_range_allowed(sector, &[bank]) {
             return Err(ToolError::invalid_params(
-                "Flash policy must allow the complete Pico 2 sector",
+                "Flash policy must allow the complete Flash sector",
             ));
         }
         let set = action == "set_bp";
@@ -86,9 +92,9 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             .cortex_flash_point(
                 session_id,
                 if set {
-                    probex_cortex_points::install(clock_hz, address)
+                    probex_cortex_points::install(clock_hz, address, g)
                 } else {
-                    probex_runtime::FlashPointOp::Clear(address)
+                    probex_runtime::FlashPointOp::ClearBank(address, g.part)
                 },
             )
             .map_err(ToolError::from_client)?;
@@ -283,7 +289,7 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             .collect();
         #[cfg(feature = "cortex-m-bundled")]
         let list = if !watch
-            && pico_dp
+            && arm_dp
             && matches!(arch, TargetArch::ArmSwd)
             && !ctx.client.is_daemon()
             && parse::opt_u8(args, "ap")?.unwrap_or(default_ap) == 0

@@ -72,7 +72,7 @@ impl Session {
         let Some(journal) = self
             .run
             .as_ref()
-            .filter(|_| self.rearmed && !self.uncertain && options.is_pico2())
+            .filter(|_| self.rearmed && !self.uncertain && options.uses_loader())
         else {
             return Ok(false);
         };
@@ -81,7 +81,7 @@ impl Session {
             &backup_bytes(journal),
             "Flash backup changed",
         )?;
-        Ok(arm.displace_pico2(journal, pc)?.is_some())
+        Ok(arm.displace_flash(journal, pc)?.is_some())
     }
     pub fn active(&self) -> bool {
         self.run.is_some()
@@ -252,8 +252,8 @@ impl Options {
         }
         Ok(Self { profile, path })
     }
-    pub fn is_pico2(&self) -> bool {
-        self.profile.device.as_deref() == Some("Pico2-RP2350")
+    pub fn uses_loader(&self) -> bool {
+        self.profile.part >> 30 == 1
     }
     pub fn is_stm32f103(&self) -> bool {
         self.profile.is_stm32f103()

@@ -101,7 +101,17 @@ fn run(
     Ok(result)
 }
 
-fn finish(mut result: Value, execution: ArmDapBatchExecution) -> Result<Value, ToolError> {
+fn finish(result: Value, execution: ArmDapBatchExecution) -> Result<Value, ToolError> {
+    finish_batch(result, execution, false)
+}
+
+fn finish_batch(
+    mut result: Value,
+    execution: ArmDapBatchExecution,
+    may_read_ahead: bool,
+) -> Result<Value, ToolError> {
+    // More ID reads can already be in flight when the first failed reply arrives.
+    let ordered = !may_read_ahead || execution.execution_packets <= 1;
     result["execution"] = json!("firmware");
     result["opcode"] = json!("0x0b");
     result["execution_packets"] = json!(execution.execution_packets);
@@ -109,7 +119,10 @@ fn finish(mut result: Value, execution: ArmDapBatchExecution) -> Result<Value, T
     match execution.failure {
         Some(ArmDapBatchExecutionFailure::Operation(failure)) => {
             result["failure"] = json!({"index":failure.index,"status":format!("{:?}",failure.status),
-                "ack":failure.ack,"effect":"unknown","not_attempted_from":failure.index+1});
+                "ack":failure.ack,"effect":"unknown"});
+            if ordered {
+                result["failure"]["not_attempted_from"] = json!(failure.index + 1);
+            }
             Err(ToolError::runtime(
                 "partial_failure",
                 format!("ARM batch stopped at item {}", failure.index),
@@ -121,7 +134,7 @@ fn finish(mut result: Value, execution: ArmDapBatchExecution) -> Result<Value, T
             let rejected = matches!(error, ProberError::FirmwareError { .. });
             result["failure"] =
                 json!({"index": index, "effect": if rejected { "none" } else { "unknown" }});
-            if rejected {
+            if rejected && ordered {
                 result["failure"]["not_attempted_from"] = json!(index);
             }
             let code = if rejected {
@@ -226,7 +239,12 @@ pub(super) fn register_batch(
                 .enumerate()
                 .map(|(index, (op, item))| op.item(index, item.ack, item.value))
                 .collect();
-            return finish(result(items), execution);
+            let may_read_ahead = matches!(arch, TargetArch::ArmSwd)
+                && !completed
+                && ops
+                    .iter()
+                    .all(|op| op.read && !op.ap_not_dp && op.offset == 0);
+            return finish_batch(result(items), execution, may_read_ahead);
         }
     }
     let mut items = Vec::with_capacity(ops.len());
@@ -458,4 +476,28 @@ pub(super) fn capabilities(
         }),
         None => Value::Null,
     })
+}
+
+#[test]
+fn failed_dap_read_window_does_not_claim_later_reads_were_unsent() {
+    for (packets, read_ahead, expected) in
+        [(1, true, Some(1)), (4, false, Some(1)), (4, true, None)]
+    {
+        let execution = ArmDapBatchExecution {
+            execution_packets: packets,
+            completed: vec![],
+            failure: Some(ArmDapBatchExecutionFailure::Operation(
+                probex_core::ArmDapBatchFailure {
+                    index: 0,
+                    status: FirmwareStatus::InternalFault,
+                    ack: 0,
+                },
+            )),
+        };
+        let receipt = finish_batch(json!({}), execution, read_ahead)
+            .unwrap_err()
+            .to_mcp_value();
+        assert_eq!(receipt["failure"]["index"], 0);
+        assert_eq!(receipt["failure"]["not_attempted_from"].as_u64(), expected);
+    }
 }

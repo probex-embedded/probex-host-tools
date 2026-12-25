@@ -16,6 +16,7 @@ pub(super) struct Options {
 }
 #[derive(Default)]
 pub(super) struct Session {
+    cache: std::sync::Mutex<probex_cortex::programmer::FlashStepCache>,
     pub points: BTreeSet<u32>,
     pub auto_hw: BTreeSet<u32>,
     pub heat: probex_cortex::cortex_points::BreakpointHeat,
@@ -83,7 +84,13 @@ impl Session {
             &backup_bytes(journal),
             "Flash backup changed",
         )?;
-        Ok(arm.displace_flash(journal, pc)?.is_some())
+        Ok(arm
+            .displace_flash_cached(
+                journal,
+                pc,
+                &mut *self.cache.lock().map_err(|_| "Flash cache poisoned")?,
+            )?
+            .is_some())
     }
     pub fn active(&self) -> bool {
         self.run.is_some()

@@ -914,8 +914,7 @@ fn resolve_xpi_manifest(
     }
     .map_err(|e| ToolError::invalid_params(format!("flash bank lookup failed: {e}")))?;
     let manifest = bank
-        .config
-        .manifest(&canonical)
+        .board_manifest(&canonical)
         .map_err(|e| ToolError::invalid_params(format!("flash manifest lookup failed: {e}")))?;
     Ok(Some(manifest))
 }
@@ -957,6 +956,35 @@ fn maybe_configure_flash(
     }
     configure_manifest(ctx, session_id, manifest.clone(), false)?;
     Ok(Some(manifest))
+}
+
+/// Returns whether the board positively identifies an XPI range. A custom
+/// loader remains usable for explicit requests but never opts into Auto.
+pub(super) fn configure_breakpoints(
+    ctx: &mut McpContext,
+    session: SessionId,
+    addresses: &[u32],
+) -> Result<bool, ToolError> {
+    let existing = ctx.flash_manifests.get(&session.0);
+    if existing.is_some_and(|state| state.custom) || addresses.is_empty() {
+        return Ok(false);
+    }
+    let Some(board) = ctx.session_mut(session.0)?.board.as_deref() else {
+        return Ok(false);
+    };
+    let Some(manifest) = probex_targets::xpi::breakpoint_manifest(board, addresses)
+        .map_err(ToolError::invalid_params)?
+    else {
+        return Ok(false);
+    };
+    if !ctx
+        .flash_manifests
+        .get(&session.0)
+        .is_some_and(|state| state.manifest == manifest)
+    {
+        configure_manifest(ctx, session, manifest, false)?;
+    }
+    Ok(true)
 }
 
 fn configure_manifest(
@@ -1036,6 +1064,70 @@ mod tests {
             recent_events: Default::default(),
         });
         (ctx, configured)
+    }
+
+    #[test]
+    fn auto_only_programs_board_xpi_after_confirmed_exhaustion() {
+        use probex_proto::{BreakpointKind, DaemonError};
+        for (address, full, custom, expect_flash) in [
+            (0x80001000u32, true, false, true),
+            (0x80001000, false, false, false),
+            (0x532, true, false, false),
+            (0x80001000, true, true, false),
+        ] {
+            let (mut ctx, _) = test_ctx(Some("HPM5151"));
+            if custom {
+                configure_manifest(&mut ctx, SessionId(1), "custom".into(), true).unwrap();
+            }
+            let trace = Arc::new(Mutex::new(Vec::new()));
+            let calls = trace.clone();
+            ctx.client = RuntimeClient::with_responder(move |req, _| {
+                let mut calls = calls.lock().unwrap();
+                match req {
+                    IpcRequest::SetBreakpoint {
+                        kind: BreakpointKind::Hardware,
+                        ..
+                    } => {
+                        calls.push("hw");
+                        IpcResponse::Error {
+                            error: if full {
+                                DaemonError::BreakpointSlotExhausted
+                            } else {
+                                DaemonError::BreakpointAlreadySet { addr: address }
+                            },
+                        }
+                    }
+                    IpcRequest::ConfigureFlash { manifest, .. } => {
+                        assert_eq!(
+                            Some(manifest.clone()),
+                            resolve_xpi_manifest("hpm5100evk", None, None, true).unwrap()
+                        );
+                        calls.push("configure");
+                        IpcResponse::Ok
+                    }
+                    IpcRequest::SetBreakpoint {
+                        kind: BreakpointKind::Software,
+                        ..
+                    } => {
+                        calls.push("sw");
+                        IpcResponse::BreakpointId { id: address }
+                    }
+                    _ => panic!("unexpected request"),
+                }
+            });
+            let result = crate::tools::core_mem::handle(
+                &mut ctx,
+                "probex_breakpoints",
+                &json!({"session_id":1,"action":"set_bp","kind":"auto","address":address}),
+            );
+            if expect_flash {
+                assert_eq!(result.unwrap().unwrap()["kind"], "software");
+                assert_eq!(*trace.lock().unwrap(), ["hw", "configure", "sw"]);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(*trace.lock().unwrap(), ["hw"]);
+            }
+        }
     }
 
     #[test]

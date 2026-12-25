@@ -9,7 +9,31 @@ use serde_json::{json, Value};
 use super::{arm_native, debug_error, expect_unit};
 use crate::parse;
 use crate::state::{McpContext, TargetArch};
+use crate::tools::flash_monitor::configure_breakpoints;
 use crate::tools::{session_id_arg, ToolError};
+use probex_proto::{ClientError, DaemonError};
+
+fn software_breakpoint(
+    ctx: &mut McpContext,
+    session_id: SessionId,
+    addr: u32,
+) -> Result<Value, ToolError> {
+    match ctx
+        .client
+        .request(&IpcRequest::SetBreakpoint {
+            session: session_id,
+            kind: BreakpointKind::Software,
+            addr,
+        })
+        .map_err(ToolError::from_client)?
+    {
+        IpcResponse::BreakpointId { id } => Ok(
+            json!({ "set": true, "kind":BreakpointKind::Software, "address": format!("0x{addr:08x}"), "id": id, "point_id": id }),
+        ),
+        IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
+        other => Err(ToolError::runtime("unexpected", format!("{other:?}"), None)),
+    }
+}
 
 pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
     let sid = session_id_arg(ctx, args)?;
@@ -127,6 +151,16 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             _ => 0,
         };
         let result = match ctx.client.debug_point(session_id, target, point.clone()) {
+            Err(
+                err @ DebugError::Client(ClientError::Daemon(DaemonError::BreakpointSlotExhausted)),
+            ) if !arm && bp_kind == "auto" => {
+                if let DebugPoint::HardwareBreakpoint { address } = point {
+                    if configure_breakpoints(ctx, session_id, &[address])? {
+                        return software_breakpoint(ctx, session_id, address);
+                    }
+                }
+                return Err(debug_error(err));
+            }
             Err(DebugError::ArmPoint(receipt)) => {
                 let mut v = arm_native::receipt_json(ap, receipt);
                 if receipt.action == 7 && receipt.detail != 0 {
@@ -164,6 +198,7 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             }
             DebugPointResult::Installed { handle, arm } => {
                 value["set"] = json!(true);
+                value["kind"] = json!(handle.kind);
                 value["id"] = json!(handle.id);
                 value["point_id"] = json!(handle.id);
                 value["address"] = json!(format!("0x{:08x}", handle.address));
@@ -224,25 +259,12 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
         "set_bp" => {
             if bp_kind != "software" {
                 return Err(ToolError::invalid_params(format!(
-                    "unknown breakpoint kind '{bp_kind}' (expected 'hardware' or 'software')"
+                    "unknown breakpoint kind '{bp_kind}' (expected 'hardware', 'software' or 'auto')"
                 )));
             }
-            let addr = parse::req_u32(args, "address")?;
-            match ctx
-                .client
-                .request(&IpcRequest::SetBreakpoint {
-                    session: session_id,
-                    kind: BreakpointKind::Software,
-                    addr,
-                })
-                .map_err(ToolError::from_client)?
-            {
-                IpcResponse::BreakpointId { id } => Ok(
-                    json!({ "set": true, "address": format!("0x{addr:08x}"), "id": id, "point_id": id }),
-                ),
-                IpcResponse::Error { error } => Err(ToolError::from_daemon(error)),
-                other => Err(ToolError::runtime("unexpected", format!("{other:?}"), None)),
-            }
+            let addr = crate::tools::semantic::breakpoint_address(ctx, args, sid)?;
+            configure_breakpoints(ctx, session_id, &[addr])?;
+            software_breakpoint(ctx, session_id, addr)
         }
         "enable_bp" | "disable_bp" => {
             let addr = parse::req_u32(args, "address")?;
@@ -270,6 +292,7 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             };
             let add = parse_list("add_addrs")?;
             let remove = parse_list("remove_addrs")?;
+            configure_breakpoints(ctx, session_id, &add)?;
             expect_unit(
                 ctx.client
                     .request(&IpcRequest::EditFlashBreakpoints {

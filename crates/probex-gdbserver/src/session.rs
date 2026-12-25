@@ -857,16 +857,8 @@ impl Session {
             _ => return Err("Invalid RISC-V Flash breakpoint size".into()),
         };
         let banks = self.xpi_banks()?;
-        let mut matching = banks.iter().filter(|b| {
-            addr.checked_sub(b.config.flash_base)
-                .is_some_and(|off| u64::from(off) + u64::from(width) <= u64::from(b.length))
-        });
-        let bank = matching
-            .next()
+        let bank = probex_targets::xpi::breakpoint_bank(&banks, addr, width)?
             .ok_or("Breakpoint outside declared XPI banks")?;
-        if matching.next().is_some() {
-            return Err("Ambiguous XPI breakpoint bank".into());
-        }
         let base = bank.config.flash_base;
         if let Some(selected) = self.xpi_bank {
             if selected != base {
@@ -875,7 +867,7 @@ impl Session {
         } else {
             let manifest = match self.script_flash_profiles.get(&bank.config.flash_base) {
                 Some(profile) => bank.bounded_manifest(profile)?,
-                None => bank.bounded_manifest(&bank.config.manifest(&self.board)?)?,
+                None => bank.board_manifest(&self.board)?,
             };
             match self.ask(&IpcRequest::ConfigureFlash {
                 session: self.id,

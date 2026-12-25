@@ -76,7 +76,7 @@ Desktop 生成的 stdio 配置使用当前选中的探针。内嵌 HTTP 服务�
 | `probex_register_batch` | 单批次按顺序组合读写 GPR / CSR / ARM Core / ARM DAP 寄存器 |
 | `probex_memory_read` | 多路径内存读取（Auto / SBA / Progbuf / Abstract / Code / Flash / Exact / 离散多地址 / ARM MEM-AP）与文件导出 |
 | `probex_memory_write` | 多路径内存写入，支持 Hex、Base64、UTF-8 文本或直接写入本地文件 |
-| `probex_breakpoints` | 管理 RISC-V 与原生 Cortex-M 的硬件断点、软件/Flash 断点及数据观察点（删除时传安装返回的 `point_id`） |
+| `probex_breakpoints` | 管理 RISC-V 与原生 Cortex-M 的硬件断点、软件/Flash 断点及数据观察点（删除时传安装返回的 `point_id`） RISC-V 默认使用硬件断点。显式指定 `kind=auto` 时，仅在硬件槽位耗尽且地址属于会话板卡声明的 XPI 窗口时才会改写 NOR。返回的 `kind` 表示实际安装的类型。 |
 | `probex_flash` | HPMicro XPI 与 Cortex-M Flash 几何查询、读取、校验、擦除和可分块取消的烧录；支持烧录后捕获 RTT |
 | `probex_rtt` | RISC-V 与 Arm SEGGER RTT 扫描、通道查询、读取、发送与有界 `wait_for_pattern` |
 | `probex_symbols_load` | 按会话/核心绑定 ELF 与 SVD，缓存 `_SEGGER_RTT`，并与 `probexd` 同步符号上下文 |

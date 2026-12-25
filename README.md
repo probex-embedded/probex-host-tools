@@ -175,3 +175,12 @@ Detailed technical notes live in [Developer & Hardware Reference Notes](docs/DEV
 ## License
 
 Original ProbeX code uses [BSD-3-Clause](LICENSE). Third-party code, patches, and programming algorithms retain their respective terms. See [third-party notices](THIRD_PARTY.md).
+
+### SWD link check
+
+With the Cortex-M feature and a batch-capable probe, run
+`probex-cli --daemon off --probe tcp://HOST:7799 --transport swd --clock-hz 20000000 swd-check 513`
+or use `monitor swd-check 513` in a stopped Cortex-M SWD GDB session.
+The check verifies 1–4096 DPIDR samples (default 256) and reports the packet count
+and elapsed microseconds. Native TCP can pipeline independent reads. This check
+does not benchmark memory writes or flash programming.

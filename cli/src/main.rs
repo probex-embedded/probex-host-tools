@@ -156,6 +156,8 @@ impl Cli {
             Some(Command::Devices) => "devices",
             Some(Command::Connect) => "connect",
             Some(Command::Status) => "status",
+            #[cfg(feature = "cortex-m")]
+            Some(Command::SwdCheck { .. }) => "swd-check",
             Some(Command::CoreInfo) => "core-info",
             Some(Command::Read { .. }) => "read",
             Some(Command::PrimitiveRead { .. }) => "primitive-read",
@@ -286,6 +288,12 @@ enum Command {
     Status,
     /// Show the selected hart's debug capabilities and probe firmware operations.
     CoreInfo,
+    /// Verify repeated DPIDR reads without halting or powering up the core (--transport swd).
+    #[cfg(feature = "cortex-m")]
+    SwdCheck {
+        #[arg(default_value_t = 256, value_parser = clap::value_parser!(u16).range(1..=4096))]
+        count: u16,
+    },
     /// Read target memory at a hexadecimal address.
     Read {
         /// Hex address, with or without `0x`.
@@ -755,6 +763,10 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
         Command::Gpio { action } => Invocation::Gpio(action.clone()),
         Command::Status => Invocation::Status,
         Command::CoreInfo => Invocation::CoreInfo,
+        #[cfg(feature = "cortex-m")]
+        Command::SwdCheck { .. } => {
+            return Err(Failure::usage("swd-check requires --transport swd"))
+        }
         Command::Read { addr, len } => Invocation::Read {
             addr: dispatch::address(addr)?,
             len: *len,

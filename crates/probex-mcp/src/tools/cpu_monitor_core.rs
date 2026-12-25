@@ -51,15 +51,24 @@ struct Span {
 impl Aggregator {
     pub(super) fn feed(&mut self, event: CpuTraceEvent, spec: &CpuSpec) {
         let ts = event.timestamp_cycles;
-        if self.base_cycles.is_none() {
-            self.base_cycles = Some(ts);
-            self.window_start = Some(ts);
-        }
+
         if ts < self.last_cycles {
             return;
         }
+        self.base_cycles.get_or_insert(ts);
+        self.window_start.get_or_insert(ts);
         self.last_cycles = ts;
         match event.kind {
+            CpuTraceEventKind::Overflow => {
+                // Discard the incomplete window. Preserve the time origin and
+                // sequence, but no active task or ISR can span a capture gap.
+                *self = Self {
+                    base_cycles: self.base_cycles,
+                    sequence: self.sequence,
+                    last_cycles: ts,
+                    ..Self::default()
+                };
+            }
             CpuTraceEventKind::TaskSwitch => {
                 self.close_task(ts, spec);
                 self.current_task = Some(if event.task_id == CPU_TRACE_TASK_NONE {

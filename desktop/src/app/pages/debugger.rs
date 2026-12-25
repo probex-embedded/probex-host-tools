@@ -302,6 +302,18 @@ impl App {
                 .filter(|v| !v.is_empty())
                 .unwrap_or(info.version.as_str());
             let (vtref_val, vtref_detail, vtref_color, vtref_bar) = match info.voltage {
+                _ if info
+                    .electrical
+                    .as_ref()
+                    .is_some_and(|caps| !caps.supports_measurement) =>
+                {
+                    (
+                        "—".to_owned(),
+                        l.t("Unsupported", "不支持"),
+                        ui.visuals().weak_text_color(),
+                        None,
+                    )
+                }
                 Some(status) if status.vref_valid => (
                     format!("{:.2} V", f32::from(status.vref_mv) / 1000.),
                     if status.voltage_matched {

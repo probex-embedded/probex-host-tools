@@ -752,6 +752,13 @@ pub fn set_breakpoint(
     let kind = if hardware {
         probex_proto::BreakpointKind::Hardware
     } else {
+        if let Some(board) = target.device.as_deref() {
+            if let Some(manifest) =
+                probex_targets::xpi::breakpoint_manifest(board, &[addr]).map_err(Failure::usage)?
+            {
+                configure_flash(session, manifest)?;
+            }
+        }
         probex_proto::BreakpointKind::Software
     };
     // **The daemon answers with the id it allocated**, not a bare `Ok`: a
@@ -922,14 +929,7 @@ pub fn flash(
     Ok(())
 }
 
-fn flash_chunk(
-    session: &mut Session,
-    base: u64,
-    bytes: &[u8],
-    verify: bool,
-    manifest: String,
-    kind: &str,
-) -> Result<(), Failure> {
+fn configure_flash(session: &mut Session, manifest: String) -> Result<(), Failure> {
     match session.ask(&IpcRequest::ConfigureFlash {
         session: session.id(),
         manifest,
@@ -938,6 +938,18 @@ fn flash_chunk(
         other => return Err(output::unexpected("configure_flash", &other)),
     }
 
+    Ok(())
+}
+
+fn flash_chunk(
+    session: &mut Session,
+    base: u64,
+    bytes: &[u8],
+    verify: bool,
+    manifest: String,
+    kind: &str,
+) -> Result<(), Failure> {
+    configure_flash(session, manifest)?;
     let report = match session.ask_with_bulk(
         &IpcRequest::Flash {
             session: session.id(),
@@ -1378,6 +1390,38 @@ mod scripted {
             },
         )
         .expect("rtt read");
+    }
+
+    #[test]
+    fn fresh_software_breakpoint_configures_only_xpi() {
+        use std::sync::{Arc, Mutex};
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let calls = trace.clone();
+        let client = RuntimeClient::with_responder(move |req, bulk| {
+            match req {
+                IpcRequest::ConfigureFlash { .. } => {
+                    calls.lock().unwrap().push("configure");
+                    return IpcResponse::Ok;
+                }
+                IpcRequest::SetBreakpoint { .. } => calls.lock().unwrap().push("set"),
+                _ => {}
+            }
+            reply(req, bulk)
+        });
+        let mut target = Target::new(
+            "1:17".into(),
+            0,
+            10_000_000,
+            TransportType::Jtag4Wire,
+            false,
+        )
+        .with_client(client);
+        target.device = Some("hpm5100evk".into());
+        let mut held = None;
+        for (addr, hw) in [(0x532, false), (0x80001000, true), (0x80001004, false)] {
+            super::set_breakpoint(&target, &mut held, addr, hw, false).unwrap();
+        }
+        assert_eq!(*trace.lock().unwrap(), ["set", "set", "configure", "set"]);
     }
 
     #[test]

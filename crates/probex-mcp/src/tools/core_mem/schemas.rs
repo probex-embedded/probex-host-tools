@@ -224,7 +224,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "address": { "type": ["integer", "string"] },
                     "symbol": { "type": "string" },
                     "source": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["hardware", "software"], "default": "hardware" },
+                    "kind": { "type": "string", "enum": ["hardware", "software", "auto"], "default": "hardware", "description": "RISC-V auto tries hardware first. Only exhausted slots allow patching NOR in a declared board XPI bank." },
                     "ap": { "type": "integer" },
                     "point_id": { "type": ["integer", "string"] },
                     "wp_mode": { "type": "string", "enum": ["read", "write", "read_write"], "default": "write" },

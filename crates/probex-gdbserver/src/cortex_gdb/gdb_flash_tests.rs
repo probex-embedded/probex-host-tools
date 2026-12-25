@@ -1977,14 +1977,13 @@ fn native_step_replays_snapshot_without_stepping_again() {
 #[ignore = "requires PROBEX_TCP_HIL connected to an idle SWD target"]
 fn swd_monitor_hil() {
     use probex_core::{ArmDapBatchOp, ArmDapBatchTransport, SwdCheck};
-    use probex_transport_native::UsbTransport;
     let endpoint = std::env::var("PROBEX_TCP_HIL").unwrap();
     assert!(endpoint.starts_with("tcp://"));
     let hz = 20_000_000;
-    let mut session = Session::new(Box::new(
-        UsbTransport::open(&endpoint, Duration::from_secs(4)).unwrap(),
-    ));
-    session.init().unwrap();
+    let client =
+        probex_runtime::RuntimeClient::open_with_policy(probex_proto::DaemonPolicy::Disabled)
+            .unwrap();
+    let mut session = client.open_cortex_wire(&endpoint).unwrap();
     let id = session.arm_swd_probe(hz).unwrap().dpidr;
     let caps = session.arm_dfp_capabilities().unwrap().unwrap();
     assert!(caps.max_operations >= 64);
@@ -2019,7 +2018,7 @@ fn swd_monitor_hil() {
                     .report(&items, ops.len().div_ceil(width))
                     .unwrap()
             } else {
-                let mut arm = Arm::from_wire(Box::new(&mut session), hz, ArmLink::Swd, 0, None);
+                let mut arm = Arm::from_wire(Box::new(session.as_mut()), hz, ArmLink::Swd, 0, None);
                 let mut remote = Remote {
                     target: &target,
                     arm: &mut arm,

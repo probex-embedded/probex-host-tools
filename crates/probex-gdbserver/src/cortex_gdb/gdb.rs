@@ -459,6 +459,19 @@ impl Remote<'_> {
         self.arm.step_with_dfsr()
     }
 
+    fn step_reply(&mut self) -> Result<String, String> {
+        if self.hit.is_none() && self.target.software.is_none() && self.breakpoints.is_empty() {
+            if let Some((cause, regs)) = self.arm.try_step_with_registers()? {
+                if cause == 1 {
+                    return Ok(expedite_registers(regs));
+                }
+                return Ok(self.stop_reply(cause));
+            }
+        }
+        let cause = self.step_target()?;
+        Ok(self.stop_reply(cause))
+    }
+
     fn continue_target(&mut self) -> Result<Option<String>, String> {
         if self.target.software.is_some() {
             if let Some(pc) = self.hit {
@@ -574,10 +587,7 @@ impl Remote<'_> {
             "vCont;c" | "vCont;c:1" => {
                 return self.continue_target();
             }
-            "vCont;s" | "vCont;s:1" => {
-                let dfsr = self.step_target()?;
-                self.stop_reply(dfsr)
-            }
+            "vCont;s" | "vCont;s:1" => self.step_reply()?,
             _ if command.starts_with('c') || command.starts_with('s') => {
                 let addr = &command[1..];
                 if !addr.is_empty() {
@@ -586,8 +596,7 @@ impl Remote<'_> {
                 if command.starts_with('c') {
                     return self.continue_target();
                 }
-                let dfsr = self.step_target()?;
-                self.stop_reply(dfsr)
+                self.step_reply()?
             }
             _ if command.starts_with('G') => {
                 let bytes = unhex(&command[1..])?;
@@ -919,6 +928,25 @@ fn hex_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
     }
     out
 }
+// Supply the stopped register file directly in the GDB T packet.
+// RSP uses register number 0x19 for xPSR, while DCRSR uses selector 16.
+fn expedite_registers(regs: [u32; 17]) -> String {
+    use std::fmt::Write as _;
+    let mut stop = String::from("T05");
+    for (number, value) in (0..16).chain([0x19]).zip(regs) {
+        write!(stop, "{number:02x}:{};", hex_bytes(value.to_le_bytes())).unwrap();
+    }
+    stop
+}
+
+#[test]
+fn step_reply_encodes_core_registers_and_xpsr() {
+    let regs = std::array::from_fn(|n| n as u32);
+    let reply = expedite_registers(regs);
+    assert!(reply.starts_with("T0500:00000000;01:01000000;"));
+    assert!(reply.ends_with("0f:0f000000;19:10000000;"));
+}
+
 fn core_registers() -> impl Iterator<Item = u8> {
     (0..16).chain(std::iter::once(16))
 }

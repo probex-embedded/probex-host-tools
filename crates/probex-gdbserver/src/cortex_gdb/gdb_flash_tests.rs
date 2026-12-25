@@ -246,7 +246,17 @@ impl TunnelTransport for Debugger {
             }
             (3, 0x0e) if self.1.is_some() => {
                 if req[1] == 0 {
-                    response.extend([1, 2, 8, 10, 0xfe, 3, 0, 0]);
+                    response.extend([1, 2, 8, 10, 0xfe, 7, 0, 0]);
+                } else if req[1] == 10 {
+                    let token = u32::from_le_bytes(req[9..13].try_into().unwrap());
+                    self.1.as_ref().unwrap().lock().unwrap().push((10, token));
+                    response.extend([10, 0, 0, 15]);
+                    for word in [token, mem.cpuid, 1, 0x30003, 1, 15, 0]
+                        .into_iter()
+                        .chain(0..17)
+                    {
+                        response.extend(word.to_le_bytes());
+                    }
                 } else {
                     response.resize(34, 0);
                     response[2] = req[1];
@@ -1918,4 +1928,47 @@ fn stm32h7rs_xspi_read_attached_flm_initializes_and_restores_work_ram() {
         .map(|a| target.bytes[&a])
         .collect();
     assert_eq!(restored, vec![0x5a; ram.size as usize]);
+}
+
+#[test]
+fn native_step_replays_snapshot_without_stepping_again() {
+    let target = Target::new(settings("Cortex-M4", None, ""), None, None, vec![]).unwrap();
+    for run in ["s", "vCont;s", "vCont;s:1"] {
+        let log = PointLog::default();
+        let mem = TargetMemory {
+            bytes: BTreeMap::new(),
+            regs: [0; 128],
+            loader: None,
+            cpuid: 0x410f_c240,
+            erases: vec![],
+            checks: vec![],
+        };
+        let mut session = Session::new(Box::new(Debugger(
+            Arc::new(Mutex::new(mem)),
+            Some(log.clone()),
+        )));
+        session.init().unwrap();
+        let arm = Arm::from_session(session, 10_000_000, ArmLink::Swd, 0, None);
+        let mut client = Client::default();
+        for command in [run, "?"] {
+            client
+                .commands
+                .get_mut()
+                .extend(rsp::encode(command.as_bytes()));
+        }
+        target.serve_arm(arm, &mut client, |_| {}, |_| {}).unwrap();
+        let expected = expedite_registers(std::array::from_fn(|i| i as u32));
+        let packet = rsp::encode(expected.as_bytes());
+        assert_eq!(
+            client
+                .replies
+                .windows(packet.len())
+                .filter(|p| *p == packet)
+                .count(),
+            2,
+            "{run} {:?}",
+            client.replies
+        );
+        assert!(matches!(log.lock().unwrap().as_slice(), [(10, token)] if *token != 0));
+    }
 }

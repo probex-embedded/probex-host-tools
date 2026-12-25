@@ -175,6 +175,31 @@ mod tests {
     use probex_core::FirmwareStatus;
 
     #[test]
+    fn arm_extensions_require_both_catalog_and_firmware_support() {
+        for (catalog_mask, actions, expected) in [
+            (0xffe, 0xffe, json!(["step_with_registers", "apv2_core"])),
+            (0x3fe, 0xffe, json!([])),
+            (0xffe, 0x3fe, json!([])),
+        ] {
+            let catalog = NativeDebugCapabilities {
+                cortex_m: Some(NativeDebugProfile {
+                    transports: vec![probex_proto::NativeDebugTransport::ArmSwd],
+                    operations: NativeDebugOperation::cortex_m(catalog_mask),
+                }),
+                rv32: None,
+            };
+            let caps = Some(ArmNativeCapabilities {
+                tracked_cores: 2,
+                tracked_points: 8,
+                max_wait_ms: 10,
+                actions,
+            });
+            let value = capabilities_json(arm_profile(Some(catalog), caps), caps);
+            assert_eq!(value["extension_operations"], expected);
+        }
+    }
+
+    #[test]
     fn arm_caps_preserve_session_link_and_legacy_limits() {
         use probex_proto::NativeDebugTransport::{ArmJtag, ArmSwd};
         let caps = Some(ArmNativeCapabilities {

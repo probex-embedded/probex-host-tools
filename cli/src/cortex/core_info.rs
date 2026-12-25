@@ -12,7 +12,7 @@ const MVFR1: u32 = 0xe000_ef44;
 const DWT_CTRL: u32 = 0xe000_1000;
 const DWT_FUNCTION0: u32 = 0xe000_1028;
 const FP_CTRL: u32 = 0xe000_2000;
-const FP_COMP0: u32 = 0xe000_2008;
+pub(super) const FP_COMP0: u32 = 0xe000_2008;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Architecture {
@@ -175,6 +175,7 @@ pub(super) fn read_info(
     profile_hint: Option<&str>,
     detailed: bool,
     mut read: impl FnMut(u32) -> Option<u32>,
+    comparators: impl FnOnce(u32) -> Option<Vec<u32>>,
 ) -> Value {
     let implementer = (cpuid >> 24) as u8;
     let part = ((cpuid >> 4) & 0xfff) as u16;
@@ -210,8 +211,12 @@ pub(super) fn read_info(
     let mut watchpoints_available = None;
     if let Some(architecture) = architecture {
         breakpoints_available = breakpoints.and_then(|count| {
+            let block = (count > 1).then(|| comparators(count)).flatten();
             free_slots(count, |i| {
-                read(FP_COMP0 + 4 * i)
+                block
+                    .as_ref()
+                    .and_then(|data| data.get(i as usize).copied())
+                    .or_else(|| read(FP_COMP0 + 4 * i))
                     .filter(|&value| value != u32::MAX)
                     .map(|value| value & 1 == 0)
             })
@@ -295,11 +300,17 @@ mod tests {
     use super::*;
 
     fn sample(cpuid: u32, hint: Option<&str>, words: &[(u32, u32)]) -> Value {
-        read_info(cpuid, hint, true, |address| {
-            words
-                .iter()
-                .find_map(|&(reg, value)| (reg == address).then_some(value))
-        })
+        read_info(
+            cpuid,
+            hint,
+            true,
+            |address| {
+                words
+                    .iter()
+                    .find_map(|&(reg, value)| (reg == address).then_some(value))
+            },
+            |_| None,
+        )
     }
 
     #[test]
@@ -406,16 +417,41 @@ mod tests {
 
     #[test]
     fn does_not_read_comparators_when_dwt_is_gated() {
-        let info = read_info(0x410f_c241, None, true, |address| match address {
-            DEMCR => Some(0),
-            DWT_CTRL => Some(0x4000_0000),
-            DWT_FUNCTION0 => panic!("must not read gated comparator"),
-            _ => None,
-        });
+        let info = read_info(
+            0x410f_c241,
+            None,
+            true,
+            |address| match address {
+                DEMCR => Some(0),
+                DWT_CTRL => Some(0x4000_0000),
+                DWT_FUNCTION0 => panic!("must not read gated comparator"),
+                _ => None,
+            },
+            |_| None,
+        );
         assert_eq!(info["dwt_enabled"], false);
         assert_eq!(info["hardware_watchpoint_slots"], 4);
         assert!(info["hardware_watchpoint_slots_available"].is_null());
         let hidden = sample(0x410f_c241, None, &[(DEMCR, 0), (DWT_CTRL, 0)]);
         assert!(hidden["hardware_watchpoint_slots"].is_null());
     }
+}
+
+#[test]
+fn reads_contiguous_fpb_registers_once() {
+    let info = read_info(
+        0x410f_c241,
+        None,
+        true,
+        |address| match address {
+            FP_CTRL => Some(4 << 4),
+            FP_COMP0 => panic!("unexpected scalar comparator read"),
+            _ => None,
+        },
+        |n| {
+            assert_eq!(n, 4);
+            Some(vec![1, 0, 1, 0])
+        },
+    );
+    assert_eq!(info["hardware_breakpoint_slots_available"], 2);
 }

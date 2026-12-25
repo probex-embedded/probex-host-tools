@@ -405,9 +405,26 @@ fn execute(
                 )));
             }
             let detailed = matches!(command, Command::CoreInfo);
-            let mut info = core_info::read_info(cpuid, core_hint, detailed, |address| {
-                session.word(address).ok()
-            });
+            let mut info = core_info::read_info(
+                cpuid,
+                core_hint,
+                detailed,
+                |address| session.word(address).ok(),
+                |count| {
+                    let bytes = client
+                        .arm_mem_read(id, hz, ap, core_info::FP_COMP0, count)
+                        .ok()?;
+                    if bytes.len() != count as usize * 4 {
+                        return None;
+                    }
+                    Some(
+                        bytes
+                            .chunks_exact(4)
+                            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                            .collect(),
+                    )
+                },
+            );
             info["device"] = serde_json::json!(cli.device);
             info["transport"] = serde_json::json!(if matches!(link, ArmLink::Swd) {
                 "swd"

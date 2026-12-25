@@ -19,7 +19,8 @@ use probex_cortex::{
 mod points;
 
 const XPSR: u8 = 25;
-const PACKET: usize = 0x1000;
+// Allow a 16 KiB memory reply to reach the MEM-AP streaming path.
+const PACKET: usize = 0x8000;
 
 const RUN_POLL: Duration = Duration::from_millis(2);
 const IDLE_TIMEOUT: Duration = Duration::from_millis(25);
@@ -217,7 +218,7 @@ struct Remote<'a, 'wire> {
 impl Remote<'_, '_> {
     fn run(&mut self, stream: &mut impl DebugStream) -> Result<(), String> {
         let mut incoming = Vec::new();
-        let mut chunk = [0; PACKET];
+        let mut chunk = [0; 4096];
         let mut no_ack = false;
         let mut running = false;
         let mut last_stop = String::from("S05");
@@ -663,7 +664,7 @@ impl Remote<'_, '_> {
                 let (range, bytes) = command[1..].split_once(':').ok_or("Invalid memory write")?;
                 let (address, len) = pair(range)?;
                 let mut bytes = unhex(bytes)?;
-                if bytes.len() != limited(len, 32)? {
+                if bytes.len() != limited(len, command.len() - bytes.len() * 2)? {
                     return Err("Invalid memory write length".into());
                 }
                 if len == 0 {
@@ -928,7 +929,7 @@ fn pair(value: &str) -> Result<(u32, u32), String> {
 }
 fn limited(len: u32, header: usize) -> Result<usize, String> {
     let len = len as usize;
-    if len > (PACKET - header) / 2 {
+    if header > PACKET || len > (PACKET - header) / 2 {
         Err("Cortex-M RSP request exceeds packet limit".into())
     } else {
         Ok(len)
@@ -1013,9 +1014,9 @@ mod tests {
 
     #[test]
     fn gdb_can_read_a_full_hex_reply_without_expanding_the_write_limit() {
-        assert_eq!(limited(0x800, 0).unwrap() * 2, PACKET);
-        assert!(limited(0x801, 0).is_err());
-        assert!(limited(0x800, 32).is_err());
+        assert_eq!(limited(0x4000, 0).unwrap() * 2, PACKET);
+        assert!(limited(0x4001, 0).is_err());
+        assert!(limited(0x4000, 32).is_err());
     }
 
     #[test]

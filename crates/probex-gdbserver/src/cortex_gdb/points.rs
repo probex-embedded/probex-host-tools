@@ -189,6 +189,9 @@ fn read(arm: &mut Arm<'_>, address: u32, len: usize) -> Result<Vec<u8>, String> 
 }
 
 impl Options {
+    pub fn part(&self) -> u32 {
+        self.profile.part
+    }
     pub fn base(&self, pc: u32) -> u32 {
         probex_cortex::cortex_flash::sector_base(self.profile.part, pc)
     }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! An opt-in software point owned by the live SWD session.
+//! Pico 2 software breakpoints grouped by erase sector in a live SWD session.
 use probex_core::CortexWire;
 use probex_cortex::{
     catalog::Catalog,
@@ -11,9 +11,20 @@ use probex_cortex::{
 use probex_runtime::{FlashPoint, FlashPointOp};
 use std::path::PathBuf;
 
+#[derive(Clone)]
 struct Point {
     journal: Journal,
     path: PathBuf,
+}
+fn finish_step(arm: &mut Arm<'_>) -> Result<(), String> {
+    const DHCSR: u32 = 0xe000_edf0;
+    if let Some(control) = probex_cortex::programmer::completed_step_control(arm.word(DHCSR)?) {
+        arm.write_word(DHCSR, control)?;
+        if arm.word(DHCSR)? & 0x027f_000f != 0x0013_0000 | (control & 15) {
+            return Err("Secure step halt readback failed".into());
+        }
+    }
+    Ok(())
 }
 impl Point {
     fn execute(&self, arm: &mut Arm<'_>, restore: bool) -> Result<(), String> {
@@ -22,6 +33,7 @@ impl Point {
             &backup_bytes(&self.journal),
             "Flash backup changed",
         )?;
+        finish_step(arm)?;
         cortex_patch::execute(
             arm,
             cortex_patch::Request {
@@ -35,26 +47,32 @@ impl Point {
     }
 }
 
-struct PicoPoint {
+struct PicoPoints {
     clock: u32,
-    address: u32,
-    backup: Option<Point>,
+    sectors: std::collections::BTreeMap<u32, Point>,
+    uncertain: bool,
 }
-
 pub fn install(clock: u32, address: u32) -> FlashPointOp {
-    FlashPointOp::Set(Box::new(PicoPoint {
-        clock,
+    FlashPointOp::Set(
         address,
-        backup: None,
-    }))
+        Box::new(PicoPoints {
+            clock,
+            sectors: Default::default(),
+            uncertain: false,
+        }),
+    )
 }
-impl FlashPoint for PicoPoint {
-    fn address(&self) -> u32 {
-        self.address
+impl Point {
+    fn remove(&self) -> Result<(), String> {
+        remove_backup_file(&self.path, &backup_bytes(&self.journal))
     }
-    fn install(&mut self, wire: &mut dyn CortexWire) -> Result<(), String> {
-        let address = self.address;
-        let clock = self.clock;
+    fn prepare(
+        arm: &mut Arm<'_>,
+        address: u32,
+        addresses: Vec<u32>,
+        old: Option<&Point>,
+    ) -> Result<Self, String> {
+        finish_step(arm)?;
         let catalog = Catalog::bundled_shared();
         let d = catalog
             .devices
@@ -65,7 +83,7 @@ impl FlashPoint for PicoPoint {
         if address & 1 != 0 || !(g.start()..g.base + g.size).contains(&address) {
             return Err("Expected a halfword-aligned Pico 2 Flash address".into());
         }
-        let mut arm = Arm::from_wire(Box::new(wire), clock, ArmLink::Swd, 0, None);
+
         let mut values = Vec::new();
         loop {
             let step = probe_step(g.part, g.pages(), Some(&g.device), &values)
@@ -80,10 +98,14 @@ impl FlashPoint for PicoPoint {
         let checks = values.try_into().map_err(|_| "Incomplete Flash probe")?;
         let base = address & !4095;
         let mut data = vec![0; 4096];
-        arm.debug_memory(base, &mut data, true)?;
+        if let Some(old) = old {
+            data.clone_from(&old.journal.original[&base]);
+        } else {
+            arm.debug_memory(base, &mut data, true)?;
+        }
         let journal = Journal {
             identity: identity_for(g.part, checks)?,
-            addresses: vec![address],
+            addresses,
             original: [(base, data)].into(),
         };
         journal.plan(checks, &journal.original, false)?;
@@ -96,21 +118,119 @@ impl FlashPoint for PicoPoint {
                 .as_nanos()
         ));
         write_backup_file(&path, &backup_bytes(&journal))?;
-        let point = self.backup.insert(Point { journal, path });
-        point.execute(&mut arm, false)
+        Ok(Self { journal, path })
     }
-
-    fn restore(&mut self, wire: &mut dyn CortexWire) -> Result<(), String> {
-        let Some(point) = &self.backup else {
+}
+impl FlashPoint for PicoPoints {
+    fn ready(&self) -> bool {
+        !self.uncertain
+    }
+    fn addresses(&self) -> Vec<u32> {
+        self.sectors
+            .values()
+            .flat_map(|p| p.journal.addresses.iter().copied())
+            .collect()
+    }
+    fn edit(&mut self, wire: &mut dyn CortexWire, address: u32, set: bool) -> Result<(), String> {
+        if self.uncertain {
+            return Err("Restore Flash backups before editing".into());
+        }
+        let base = address & !4095;
+        let old = self.sectors.get(&base);
+        let mut addresses = old.map(|p| p.journal.addresses.clone()).unwrap_or_default();
+        if !edit_addresses(&mut addresses, address, set)? {
             return Ok(());
+        }
+        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
+        if !arm.halted()? {
+            if set {
+                return Err("Halt before setting a Flash breakpoint".into());
+            }
+            arm.halt()?;
+        }
+        // Validate the complete new layout against the saved original before erasing.
+        let next = if addresses.is_empty() {
+            None
+        } else {
+            Some(Point::prepare(&mut arm, address, addresses, old)?)
         };
+        self.uncertain = true;
+        if let Some(old) = old {
+            old.execute(&mut arm, true)?;
+        }
+        if let Some(next) = &next {
+            if let Err(e) = next.execute(&mut arm, false) {
+                if let Err(cleanup) = next.execute(&mut arm, true) {
+                    self.sectors.insert(base, next.clone());
+                    return Err(format!("{e}. Restore failed: {cleanup}"));
+                }
+                if let Some(old) = old {
+                    old.execute(&mut arm, false)?;
+                }
+                self.uncertain = false;
+                next.remove()?;
+                return Err(e);
+            }
+        }
+        let prev = if let Some(next) = next {
+            self.sectors.insert(base, next)
+        } else {
+            self.sectors.remove(&base)
+        };
+        self.uncertain = false;
+        if let Some(prev) = prev {
+            prev.remove()?;
+        }
+        Ok(())
+    }
+    fn patch(&mut self, wire: &mut dyn CortexWire, pc: u32, restore: bool) -> Result<(), String> {
+        if restore && self.uncertain {
+            return Err("Flash recovery required".into());
+        }
+        let point = self
+            .sectors
+            .get(&(pc & !4095))
+            .ok_or("Missing Flash backup")?;
+        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
+        self.uncertain = true;
+        point.execute(&mut arm, restore)?;
+        self.uncertain = restore;
+        Ok(())
+    }
+    fn restore(&mut self, wire: &mut dyn CortexWire) -> Result<(), String> {
         let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
         if !arm.halted()? {
             arm.halt()?;
         }
-        point.execute(&mut arm, true)?;
-        remove_backup_file(&point.path, &backup_bytes(&point.journal))?;
-        self.backup = None;
+        self.uncertain = true;
+        while let Some((&base, p)) = self.sectors.first_key_value() {
+            p.execute(&mut arm, true)?;
+            p.remove()?;
+            self.sectors.remove(&base);
+        }
         Ok(())
     }
+}
+
+fn edit_addresses(addresses: &mut Vec<u32>, address: u32, set: bool) -> Result<bool, String> {
+    match (addresses.binary_search(&address), set) {
+        (Ok(_), true) => return Ok(false),
+        (Err(_), false) => return Err("No matching Flash breakpoint".into()),
+        (Ok(i), false) => {
+            addresses.remove(i);
+        }
+        (Err(i), true) => addresses.insert(i, address),
+    }
+    Ok(true)
+}
+
+#[test]
+fn adjacent_points_are_sorted_and_independently_removable() {
+    let mut list = vec![0x10200004];
+    assert!(edit_addresses(&mut list, 0x10200002, true).unwrap());
+    assert!(!edit_addresses(&mut list, 0x10200002, true).unwrap());
+    assert_eq!(list, [0x10200002, 0x10200004]);
+    assert!(edit_addresses(&mut list, 0x10200002, false).unwrap());
+    assert!(edit_addresses(&mut list, 0x10200002, false).is_err());
+    assert_eq!(list, [0x10200004]);
 }

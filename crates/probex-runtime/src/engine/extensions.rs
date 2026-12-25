@@ -13,6 +13,52 @@ use probex_core::{
 };
 
 impl SessionEngine {
+    fn control_arm(
+        &mut self,
+        hz: u32,
+        ap: u8,
+        op: probex_core::ArmNativeOp,
+    ) -> Result<probex_core::ArmNativeReceipt, SessionError> {
+        #[cfg(feature = "cortex-points")]
+        if self.flash_point.is_some() {
+            return self.flash_control(hz, ap, op);
+        }
+        Ok(self.core_session.arm_native_command(hz, ap, op)?)
+    }
+    #[cfg(feature = "cortex-points")]
+    fn point_control(
+        &mut self,
+        hz: u32,
+        steps: Option<u32>,
+    ) -> Result<ArmCoreStatus, SessionError> {
+        use probex_core::{ArmNativeOp as Op, FirmwareStatus};
+        let op = if steps.is_some() {
+            Op::Step {
+                stop_id: 0,
+                wait_ms: 0,
+            }
+        } else {
+            Op::Resume {
+                stop_id: 0,
+                wait_ms: 0,
+            }
+        };
+        let mut remaining = steps.unwrap_or(1);
+        loop {
+            let r = self.flash_control(hz, 0, op)?;
+            let status = r
+                .core
+                .filter(|_| r.status == FirmwareStatus::Ok && r.cleanup == FirmwareStatus::Ok)
+                .ok_or_else(|| SessionError::FlashFailed {
+                    reason: "Flash point control failed".into(),
+                })?;
+            if remaining <= 1 || status.dfsr & 31 != 1 {
+                return Ok(status);
+            }
+            remaining -= 1;
+        }
+    }
+
     fn capture_arm_fault(
         &mut self,
         clock_hz: u32,
@@ -546,10 +592,7 @@ impl SessionEngine {
                 op,
                 respond_to,
             } => {
-                let res = self
-                    .core_session
-                    .arm_native_command(clock_hz, ap, op)
-                    .map_err(SessionError::from);
+                let res = self.control_arm(clock_hz, ap, op);
                 if let Ok(receipt) = &res {
                     self.track_arm_point(ap, op, receipt);
                     self.observe_arm(ap, receipt);
@@ -567,35 +610,31 @@ impl SessionEngine {
             } => {
                 // Keep the stop and its reads on this engine turn. No queued
                 // resume or register write may intervene between them.
-                let result = self
-                    .core_session
-                    .arm_native_command(clock_hz, ap, op)
-                    .map(|receipt| {
-                        self.track_arm_point(ap, op, &receipt);
-                        self.observe_arm(ap, &receipt);
-                        let registers = crate::debug::capture_arm_stop(&receipt, after, |ops| {
-                            self.core_session
-                                .arm_core_registers_batch(clock_hz, ap, ops)
-                        });
-                        let context = registers.map(|result| {
-                            result.and_then(|registers| {
-                                let fault = if fault
-                                    && receipt.cpuid.is_some_and(|id| {
-                                        matches!(
-                                            (id >> 4) & 0xfff,
-                                            0xc23 | 0xc24 | 0xc27 | 0xd21 | 0xd22 | 0xd23
-                                        )
-                                    }) {
-                                    Some(self.capture_arm_fault(clock_hz, ap, receipt.stop_id)?)
-                                } else {
-                                    None
-                                };
-                                Ok(crate::ArmStopContext { registers, fault })
-                            })
-                        });
-                        (receipt, context)
-                    })
-                    .map_err(SessionError::from);
+                let result = self.control_arm(clock_hz, ap, op).map(|receipt| {
+                    self.track_arm_point(ap, op, &receipt);
+                    self.observe_arm(ap, &receipt);
+                    let registers = crate::debug::capture_arm_stop(&receipt, after, |ops| {
+                        self.core_session
+                            .arm_core_registers_batch(clock_hz, ap, ops)
+                    });
+                    let context = registers.map(|result| {
+                        result.and_then(|registers| {
+                            let fault = if fault
+                                && receipt.cpuid.is_some_and(|id| {
+                                    matches!(
+                                        (id >> 4) & 0xfff,
+                                        0xc23 | 0xc24 | 0xc27 | 0xd21 | 0xd22 | 0xd23
+                                    )
+                                }) {
+                                Some(self.capture_arm_fault(clock_hz, ap, receipt.stop_id)?)
+                            } else {
+                                None
+                            };
+                            Ok(crate::ArmStopContext { registers, fault })
+                        })
+                    });
+                    (receipt, context)
+                });
                 let _ = respond_to.send(result);
                 None
             }
@@ -642,6 +681,13 @@ impl SessionEngine {
                 ap,
                 respond_to,
             } => {
+                #[cfg(feature = "cortex-points")]
+                if self.flash_point.is_some() && ap == 0 {
+                    let res = self.point_control(clock_hz, None);
+                    self.check_arm_reset(ap, res.as_ref().ok());
+                    let _ = respond_to.send(res);
+                    return None;
+                }
                 let res = self
                     .core_session
                     .arm_core_resume(clock_hz, ap)
@@ -656,6 +702,13 @@ impl SessionEngine {
                 steps,
                 respond_to,
             } => {
+                #[cfg(feature = "cortex-points")]
+                if self.flash_point.is_some() && ap == 0 {
+                    let res = self.point_control(clock_hz, Some(steps));
+                    self.check_arm_reset(ap, res.as_ref().ok());
+                    let _ = respond_to.send(res);
+                    return None;
+                }
                 let res = self
                     .core_session
                     .arm_core_step(clock_hz, ap, steps)

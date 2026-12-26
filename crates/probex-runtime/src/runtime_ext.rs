@@ -163,14 +163,25 @@ fn daemon_probe_status(
         &[],
     )?;
     let value = response_json(response)?;
-    let mut probe = optional_field(&value, "probe")?;
-    let firmware = firmware_from_json(value.get("firmware"))?;
+    let mut probe: Option<ProbeInfo> = optional_field(&value, "probe")?;
+    let capabilities: ProbeCapabilities = required_json(&value, "capabilities")
+        .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?;
+    let identity = probe.as_ref().and_then(|p| {
+        probex_core::SharedProfile::from_usb(p.serial.as_deref(), p.product.as_deref())
+    });
+    let clocks = capabilities
+        .arm_swd
+        .as_ref()
+        .zip(capabilities.wch_rvswd.as_ref())
+        .and_then(|(swd, rv)| {
+            probex_core::SharedProfile::from_clocks(&swd.frequencies_hz, &rv.clocks_hz)
+        });
+    let firmware = firmware_from_json(value.get("firmware"), identity, clocks)?;
     let board_name = identify_tcp_probe(probe.as_mut(), firmware.as_ref().map(|f| f.profile_id));
     Ok(ProbeStatus {
         probe,
         board_name,
-        capabilities: required_json(&value, "capabilities")
-            .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?,
+        capabilities,
         max_wire_payload: required_json(&value, "max_wire_payload")
             .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?,
         firmware,
@@ -233,6 +244,8 @@ fn electrical_status_from_json(
 #[cfg(unix)]
 fn firmware_from_json(
     value: Option<&serde_json::Value>,
+    identity: Option<probex_core::SharedProfile>,
+    clocks: Option<probex_core::SharedProfile>,
 ) -> Result<Option<FirmwareBuildInfo>, ClientError> {
     #[derive(serde::Deserialize)]
     struct Firmware {
@@ -247,7 +260,16 @@ fn firmware_from_json(
         return Ok(None);
     };
     let firmware: Firmware = serde_json::from_value(value.clone()).map_err(serialization_error)?;
-    let profile_name = FirmwareBuildInfo::profile_name_for(firmware.profile_id);
+    // Old daemons unconditionally labelled ID 7 as Ethernet. Prefer USB
+    // descriptors, then an explicit disambiguation, then transport clocks.
+    use probex_core::SharedProfile;
+    let reported = match value["profile_name"].as_str() {
+        Some("pico2") => Some(SharedProfile::Pico2),
+        Some("akalink_pro") => Some(SharedProfile::AkaLinkPro),
+        _ => None,
+    };
+    let profile_name =
+        FirmwareBuildInfo::resolve_profile(firmware.profile_id, identity.or(reported).or(clocks));
     Ok(Some(FirmwareBuildInfo {
         format: firmware.format,
         profile_id: firmware.profile_id,
@@ -257,6 +279,29 @@ fn firmware_from_json(
         build_utc: firmware.build_utc,
         hardware_version: firmware.hardware_version,
     }))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn daemon_keeps_resolved_profiles_and_accepts_legacy_replies() {
+    use probex_core::SharedProfile::*;
+    let mut value = serde_json::json!({
+        "format": 1, "profile_id": 7, "version": "0.5.6", "git_sha": "", "build_utc": ""
+    });
+    let read = |v: &serde_json::Value, identity, clocks| {
+        firmware_from_json(Some(v), identity, clocks)
+            .unwrap()
+            .unwrap()
+            .profile_name
+    };
+    assert_eq!(read(&value, None, None), "hpm5e00evk");
+    value["profile_name"] = "hpm5e00evk".into();
+    assert_eq!(read(&value, None, Some(AkaLinkPro)), "akalink_pro");
+    value["profile_name"] = "pico2".into();
+    assert_eq!(read(&value, None, None), "pico2");
+    assert_eq!(read(&value, Some(Ethernet), Some(Pico2)), "hpm5e00evk");
+    value["profile_id"] = 8.into();
+    assert_eq!(read(&value, None, None), "pico1");
 }
 
 fn raw_opened_from_response(response: IpcResponse) -> Result<RawSessionOpened, ClientError> {

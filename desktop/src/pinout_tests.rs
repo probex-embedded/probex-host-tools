@@ -219,3 +219,81 @@ fn lite_boards_have_distinct_debug_and_spi_wiring() {
     assert!(pins(Board::AkaLink, Mode::Jtag).contains(&("PA27", "J103 · 9".into())));
     assert!(pins(Board::AkaLink, Mode::Uart).contains(&("PA08", "J103 · 5".into())));
 }
+
+#[test]
+fn pico1_recognizes_firmware_and_older_backend_profile_8() {
+    let mut build = FirmwareBuildInfo {
+        format: 1,
+        profile_id: 8,
+        profile_name: "unknown",
+        version: "0.5.6".into(),
+        git_sha: "964dce2".into(),
+        build_utc: String::new(),
+        hardware_version: None,
+    };
+    for profile in ["unknown", "pico1"] {
+        build.profile_name = profile;
+        assert!(Board::from_firmware(&build) == Some(Board::Pico1));
+    }
+    build.profile_id = 7;
+    build.profile_name = "unknown";
+    assert!(Board::from_firmware(&build).is_none());
+}
+
+#[test]
+fn pico1_uses_main_headers_and_keeps_run_separate_from_target_reset() {
+    use Mode::*;
+    let mapping = |mode| {
+        Board::Pico1
+            .pins(mode, Language::English, None)
+            .into_iter()
+            .map(|pin| (pin.signal, pin.pad, pin.location.label()))
+            .collect::<Vec<_>>()
+    };
+    let rst = || ("nRESET →", "GP6", "#9".into());
+    let gnd = || ("GND", "GND", "#3".into());
+    assert_eq!(
+        mapping(Jtag),
+        [
+            ("TDI →", "GP2", "#4".into()),
+            ("TMS →", "GP3", "#5".into()),
+            ("TCK →", "GP4", "#6".into()),
+            ("TDO ←", "GP5", "#7".into()),
+            rst(),
+            gnd()
+        ]
+    );
+    assert_eq!(
+        mapping(Cjtag),
+        [
+            ("TMSC ↔", "GP3", "#5".into()),
+            ("TCKC →", "GP4", "#6".into()),
+            rst(),
+            gnd()
+        ]
+    );
+    for mode in [Swd, Rvswd] {
+        assert_eq!(
+            mapping(mode),
+            [
+                ("SWDIO ↔", "GP3", "#5".into()),
+                ("SWCLK →", "GP4", "#6".into()),
+                rst(),
+                gnd()
+            ]
+        );
+    }
+    assert_eq!(mapping(Sdi), [("SWIO ↔", "GP3", "#5".into()), rst(), gnd()]);
+    assert_eq!(
+        mapping(Uart),
+        [
+            ("TXD →", "GP0", "#1".into()),
+            ("RXD ←", "GP1", "#2".into()),
+            gnd()
+        ]
+    );
+    assert!(mapping(Controls).contains(&("RUN", "RUN", "#30".into())));
+    for unsupported in [Power, Spi, Gpio] {
+        assert!(mapping(unsupported).is_empty());
+    }
+}

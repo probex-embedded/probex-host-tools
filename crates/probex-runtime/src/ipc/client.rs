@@ -450,11 +450,12 @@ fn spawn_reader(
             *last_seen.lock().unwrap() = Instant::now();
             match frame.header.kind {
                 MessageKind::Response => {
-                    let response = match serde_json::from_slice::<IpcResponse>(&frame.json) {
+                    let request_id = frame.header.req_id;
+                    let response = match frame.into_response() {
                         Ok(response) => response,
                         Err(_) => break,
                     };
-                    if let Some(tx) = pending.lock().unwrap().remove(&frame.header.req_id) {
+                    if let Some(tx) = pending.lock().unwrap().remove(&request_id) {
                         let _ = tx.send(response);
                     }
                 }

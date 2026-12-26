@@ -2217,7 +2217,7 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "status_led_state"
         | "probe_tunnels" => Operation::ProbeStatus,
         "stop_trigger_candidates" | "observe_stop_now" => Operation::CachedSnapshot,
-        "sample_regions" => Operation::ResumeStepOrStrictCapture,
+        "sample_regions" | "watch_burst" => Operation::ResumeStepOrStrictCapture,
         "arm_periodic_dump" | "arm_periodic_dump_with_options" | "arm_periodic_dump_with_rtt" => {
             Operation::ResumeStepOrStrictCapture
         }

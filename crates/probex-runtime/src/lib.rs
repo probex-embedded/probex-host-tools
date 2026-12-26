@@ -19,6 +19,7 @@ mod rtt;
 mod runtime;
 mod runtime_ext;
 mod target;
+pub mod watch;
 
 pub use debug::{
     is_watchpoint, ArmStopContext, CoreControl, CoreControlCapabilities, CoreControlResult,

@@ -5,13 +5,18 @@ use super::*;
 use crate::task_manager::TaskKind;
 
 pub(crate) enum WatchEvent {
-    Samples(u64, Vec<ViewSample>),
+    Samples(u64, Option<Vec<Variable>>, recording::Update),
     Done(u64, Result<(), String>),
 }
 
 impl App {
     pub(super) fn start_watch(&mut self) {
         let method = self.direct_watch.method;
+        let pico = self
+            .hardware
+            .as_ref()
+            .and_then(|h| h.build.as_ref())
+            .is_some_and(|build| matches!(build.profile_name, "pico1" | "pico2"));
         let riscv = self.watch_riscv();
         let (link, rate, core, bypass_ir_bits) = if riscv {
             let link = self
@@ -39,7 +44,7 @@ impl App {
             } else {
                 Link::ArmSwd
             });
-            if method == Method::Firmware && link == Link::ArmJtag {
+            if method == Method::Firmware && link == Link::ArmJtag && !pico {
                 self.direct_watch.firmware_error = true;
                 self.error = Some(
                     self.prefs
@@ -100,6 +105,13 @@ impl App {
                 return;
             }
         };
+        if !plan.supports_rate(self.direct_watch.effective_hz(), pico && !riscv) {
+            self.error=Some(self.prefs.language.t(
+                "Select a whole-microsecond period, e.g. 25,000 or 100,000 Hz. Above 200 kHz a Pico probe needs a single aligned word and a whole kHz rate.",
+                "请选用周期为整数微秒的频率，例如 25,000 或 100,000 Hz。超过 200 kHz 需使用 Pico 探针，仅读取一个对齐字，频率为整 kHz。"
+            ).into());
+            return;
+        }
         let Some((task, cancel)) =
             self.begin_probe_task(TaskKind::DirectWatch, "Direct Watch", true)
         else {
@@ -117,26 +129,32 @@ impl App {
             bypass_ir_bits,
             link,
             method,
-            period_us: 1_000_000 / self.direct_watch.effective_hz(),
+            hz: self.direct_watch.effective_hz(),
+            pico,
+            window_ms: self.direct_watch.window_ms,
             plan,
         };
         self.direct_watch.task = Some(task);
         self.direct_watch.firmware_error = false;
-        self.direct_watch.recorded = variables;
-        self.direct_watch.samples.clear();
+
         self.direct_watch.trigger.reset();
         self.direct_watch.trigger.channel = self
             .direct_watch
             .trigger
             .channel
-            .min(self.direct_watch.recorded.len().saturating_sub(1));
+            .min(variables.len().saturating_sub(1));
         self.direct_watch.paused_at = None;
         let tx = self.tx.clone();
         thread::spawn(move || {
             let result = crate::task_manager::run_worker(|| {
+                let mut first = Some(variables);
                 config.capture(cancel, |samples| {
-                    tx.send(Message::Watch(WatchEvent::Samples(task, samples)))
-                        .map_err(format_error)
+                    tx.send(Message::Watch(WatchEvent::Samples(
+                        task,
+                        first.take(),
+                        samples,
+                    )))
+                    .map_err(format_error)
                 })
             });
             let _ = tx.send(Message::Watch(WatchEvent::Done(task, result)));
@@ -145,20 +163,32 @@ impl App {
 
     pub(crate) fn handle_watch_event(&mut self, event: WatchEvent) {
         match event {
-            WatchEvent::Samples(task, samples) if self.direct_watch.task == Some(task) => {
-                for sample in samples {
-                    if self
-                        .direct_watch
-                        .trigger
-                        .push(&mut self.direct_watch.samples, sample)
+            WatchEvent::Samples(task, variables, samples)
+                if self.direct_watch.task == Some(task) =>
+            {
+                let watch = &mut self.direct_watch;
+                // Keep the previous export available if a new start fails.
+                if let Some(variables) = variables {
+                    watch.recorded = variables;
+                    watch.samples.clear();
+                }
+                watch.recording = Some(samples.snapshot.clone());
+                if watch.trigger.armed() {
+                    if let Err(error) = samples
+                        .snapshot
+                        .trigger_rows(|sample| watch.trigger.push(&mut watch.samples, sample))
                     {
-                        self.direct_watch.paused_at = self
-                            .direct_watch
-                            .samples
-                            .back()
-                            .map(|sample| sample.time_ms);
+                        self.error = Some(format_error(error));
                         self.cancel_probe_task(task);
-                        break;
+                        return;
+                    }
+                    if watch.trigger.frozen {
+                        watch.paused_at = watch.samples.back().map(|sample| sample.time_ms);
+                        self.cancel_probe_task(task);
+                    }
+                } else if !watch.trigger.frozen {
+                    for sample in samples.preview {
+                        watch.trigger.push(&mut watch.samples, sample);
                     }
                 }
             }
@@ -170,9 +200,11 @@ impl App {
                 if self.direct_watch.task == Some(task) {
                     self.direct_watch.task = None;
                     if let Err(error) = result {
-                        if !self.mission.tasks.history().last().is_some_and(|task| {
-                            task.state == crate::task_manager::TaskState::Cancelled
-                        }) {
+                        if error != "Operation cancelled"
+                            || !self.mission.tasks.history().last().is_some_and(|task| {
+                                task.state == crate::task_manager::TaskState::Cancelled
+                            })
+                        {
                             self.direct_watch.firmware_error =
                                 self.direct_watch.method == Method::Firmware;
                             self.error = Some(error);
@@ -213,12 +245,14 @@ pub(crate) fn test_riscv_capture(app: &mut App, runtime: probex_runtime::Runtime
         bypass_ir_bits: 0,
         link: Link::Riscv(TransportType::Cjtag2WireOscan1),
         method: Method::Firmware,
-        period_us: 1000,
+        hz: 1000,
+        pico: false,
+        window_ms: 1000.,
         plan: CapturePlan::new(&variables).unwrap(),
     };
     let stopped = cancel.clone();
     let result = config.capture(cancel, |samples| {
-        app.handle_watch_event(WatchEvent::Samples(id, samples));
+        app.handle_watch_event(WatchEvent::Samples(id, None, samples));
         stopped.request_cancel();
         Ok(())
     });

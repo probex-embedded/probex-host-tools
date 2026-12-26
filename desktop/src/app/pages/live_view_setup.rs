@@ -14,7 +14,7 @@ mod session;
 mod workspace;
 pub(crate) use workspace::WatchWorkspace;
 pub(crate) mod oscilloscope;
-use capture::capture_csv;
+mod recording;
 #[cfg(test)]
 pub(crate) use session::test_riscv_capture;
 pub(crate) use session::WatchEvent;
@@ -33,7 +33,7 @@ const COLORS: [[u8; 3]; SIGNAL_LIMIT] = [
 ];
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Variable {
+pub(crate) struct Variable {
     name: String,
     location: Location,
     #[serde(default)]
@@ -51,7 +51,7 @@ enum Method {
 impl Method {
     fn max_hz(self) -> u32 {
         match self {
-            Self::Firmware => 5000,
+            Self::Firmware => 300_000,
             Self::Poll => 100,
         }
     }
@@ -67,6 +67,7 @@ pub(crate) struct DirectWatch {
     search: String,
     variables: Vec<Variable>,
     recorded: Vec<Variable>,
+    recording: Option<recording::Recording>,
     address: String,
     scalar: Scalar,
     ap: Option<u8>,
@@ -111,6 +112,7 @@ impl Default for DirectWatch {
             search: String::new(),
             variables: Vec::new(),
             recorded: Vec::new(),
+            recording: None,
             address: String::new(),
             scalar: Scalar::U32,
             ap: None,
@@ -301,7 +303,10 @@ impl App {
                         egui::DragValue::new(&mut self.direct_watch.hz)
                             .range(4..=max_rate)
                             .suffix(" Hz"),
-                    );
+                    ).on_hover_text(l.t(
+                        "Probe timing depends on clock and word count. Pico 1 at 25 MHz and Pico 2 at 30 MHz support single-word sampling up to 300 kHz.",
+                        "探针定时能力取决于调试时钟和采样字数。Pico 1 在 25 MHz、Pico 2 在 30 MHz 时单字采样最高可选 300 kHz。"
+                    ));
                     if riscv {
                         let mut hart = self
                             .direct_watch

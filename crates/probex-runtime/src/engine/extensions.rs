@@ -747,6 +747,20 @@ impl SessionEngine {
                 let _ = respond_to.send(res);
                 None
             }
+            EngineCommand::WatchBurst {
+                request,
+                stream,
+                respond_to,
+            } => {
+                let result = request.capture(
+                    self.mode,
+                    &mut self.core_session,
+                    &mut self.watch_firmware,
+                    stream,
+                );
+                let _ = respond_to.send(result);
+                None
+            }
             EngineCommand::ArmPeriodicDump {
                 clock_hz,
                 ap,

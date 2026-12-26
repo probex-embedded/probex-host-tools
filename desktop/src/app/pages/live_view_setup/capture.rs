@@ -6,38 +6,61 @@ use probex_core::{ArmPeriodicDumpResult, ArmPeriodicRegion};
 use probex_core::{RegionDumpRequest, RegionFrame, SampleRegion};
 use probex_runtime::RuntimeClient;
 
+use super::recording::{Recording, Update};
+use probex_runtime::watch::{WatchBatch, WatchRequest};
+
+#[derive(Clone)]
 pub(super) struct CapturePlan {
     regions: Vec<ArmPeriodicRegion>,
-    decoders: Vec<(Location, usize)>,
+    pub(super) decoders: Vec<(Location, usize)>,
 }
 
 impl CapturePlan {
     pub(super) fn new(variables: &[Variable]) -> Result<Self, String> {
-        let mut regions = Vec::new();
-        let mut decoders = Vec::new();
-        let mut offset = 0;
-        for variable in variables {
-            let location = variable.location;
-            let (start, end) = location.words();
-            let address = u32::try_from(start).map_err(format_error)?;
-            if end <= start || end > u64::from(u32::MAX) + 1 {
-                return Err(format!(
-                    "{} lies outside the 32-bit address space",
-                    variable.name
-                ));
+        let mut spans = Vec::new();
+        for v in variables {
+            let (a, b) = v.location.words();
+            if b <= a || b > u64::from(u32::MAX) + 1 {
+                return Err(format!("{} lies outside the 32-bit address space", v.name));
             }
-            let size = (end - start) as u16;
-            regions.push(ArmPeriodicRegion {
-                address,
-                bytes: size,
-            });
-            decoders.push((location, offset + (location.address - start) as usize));
-            offset += usize::from(size);
+            spans.push((a, b));
         }
+        if spans.is_empty() {
+            return Err("Select a variable".into());
+        }
+        spans.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (a, b) in spans {
+            if let Some(last) = merged.last_mut().filter(|last| a <= last.1) {
+                last.1 = last.1.max(b);
+            } else {
+                merged.push((a, b));
+            }
+        }
+        let regions = merged
+            .iter()
+            .map(|&(a, b)| ArmPeriodicRegion {
+                address: a as u32,
+                bytes: (b - a) as u16,
+            })
+            .collect();
+        let decoders = variables
+            .iter()
+            .map(|v| {
+                let mut offset = 0;
+                for &(a, b) in &merged {
+                    if v.location.address < b {
+                        return (v.location, (offset + v.location.address - a) as usize);
+                    }
+                    offset += b - a;
+                }
+                unreachable!("location was included in the span list")
+            })
+            .collect();
         Ok(Self { regions, decoders })
     }
 
-    fn sample(&self, time_ms: f64, data: &[u8]) -> ViewSample {
+    pub(super) fn sample(&self, time_ms: f64, data: &[u8]) -> ViewSample {
         let values = self
             .decoders
             .iter()
@@ -50,63 +73,75 @@ impl CapturePlan {
         ViewSample { time_ms, values }
     }
 
-    fn decode<'a>(
+    pub(super) fn supports_rate(&self, hz: u32, pico: bool) -> bool {
+        hz <= 5000
+            || probex_runtime::watch::period_us(hz).is_some()
+            || (pico && self.stride() == 16 && (200_000..=300_000).contains(&hz) && hz % 1000 == 0)
+    }
+
+    pub(super) fn stride(&self) -> usize {
+        12 + self
+            .regions
+            .iter()
+            .map(|r| usize::from(r.bytes))
+            .sum::<usize>()
+    }
+
+    pub(super) fn timed<'a>(
         &self,
-        start_ms: f64,
+        mark: f64,
         hz: u32,
-        entries: impl IntoIterator<Item = (u64, &'a [u8])>,
-    ) -> Result<Vec<ViewSample>, String> {
-        if hz == 0 {
-            return Err("Invalid periodic capture timer".into());
-        }
-        let mut elapsed = 0u64;
+        bytes: &'a [u8],
+    ) -> impl Iterator<Item = (f64, &'a [u8])> {
         let mut previous = None;
-        let samples = entries
-            .into_iter()
-            .map(|(cycles, data)| {
-                if let Some(last) = previous.replace(cycles) {
-                    let increment = match (u32::try_from(last), u32::try_from(cycles)) {
-                        (Ok(last), Ok(next)) => u64::from(next.wrapping_sub(last)),
-                        _ => cycles.wrapping_sub(last),
-                    };
-                    elapsed = elapsed.saturating_add(increment);
+        let mut elapsed = 0u64;
+        bytes.chunks_exact(self.stride()).map(move |row| {
+            let cycles = u64::from_le_bytes(row[4..12].try_into().unwrap());
+            if let Some(last) = previous.replace(cycles) {
+                elapsed = elapsed.saturating_add(tick_delta(last, cycles));
+            }
+            (mark + elapsed as f64 * 1000. / f64::from(hz), row)
+        })
+    }
+
+    fn batch(&self, dump: ArmPeriodicDumpResult) -> Result<WatchBatch, String> {
+        let mut batch = WatchBatch {
+            timer_hz: dump.timer_hz,
+            ..Default::default()
+        };
+        for (i, row) in dump.samples.iter().enumerate() {
+            if row.data.len() + 12 != self.stride() {
+                return Err("Invalid ARM row width".into());
+            }
+            batch.push(i as u32, row.cycles, &row.data);
+        }
+        Ok(batch)
+    }
+
+    fn riscv_batch(&self, frames: &[RegionFrame]) -> Result<WatchBatch, String> {
+        let mut batch = WatchBatch {
+            timer_hz: frames.first().map_or(0, |frame| frame.probe_cpu_hz),
+            ..Default::default()
+        };
+        for frame in frames {
+            if frame.probe_cpu_hz != batch.timer_hz {
+                return Err("RISC-V timer frequency changed during capture".into());
+            }
+            for (i, row) in frame.sets.iter().enumerate() {
+                if row.bytes.len() + 12 != self.stride() {
+                    return Err("Invalid RISC-V row width".into());
                 }
-                self.sample(start_ms + elapsed as f64 * 1000. / f64::from(hz), data)
-            })
-            .collect::<Vec<_>>();
-        if samples.is_empty() {
-            return Err("Probe returned no samples".into());
+                batch.push(frame.next_sample + i as u32, row.cycles, &row.bytes);
+            }
         }
-        Ok(samples)
+        Ok(batch)
     }
+}
 
-    fn batch(&self, start_ms: f64, dump: ArmPeriodicDumpResult) -> Result<Vec<ViewSample>, String> {
-        self.decode(
-            start_ms,
-            dump.timer_hz,
-            dump.samples
-                .iter()
-                .map(|entry| (entry.cycles, entry.data.as_slice())),
-        )
-    }
-
-    fn riscv_batch(
-        &self,
-        start_ms: f64,
-        frames: &[RegionFrame],
-    ) -> Result<Vec<ViewSample>, String> {
-        let hz = frames.first().map_or(0, |frame| frame.probe_cpu_hz);
-        if frames.iter().any(|frame| frame.probe_cpu_hz != hz) {
-            return Err("RISC-V timer frequency changed during capture".into());
-        }
-        self.decode(
-            start_ms,
-            hz,
-            frames
-                .iter()
-                .flat_map(|frame| &frame.sets)
-                .map(|entry| (entry.cycles, entry.bytes.as_slice())),
-        )
+fn tick_delta(last: u64, next: u64) -> u64 {
+    match (u32::try_from(last), u32::try_from(next)) {
+        (Ok(a), Ok(b)) => u64::from(b.wrapping_sub(a)),
+        _ => next.wrapping_sub(last),
     }
 }
 
@@ -119,7 +154,9 @@ pub(super) struct CaptureConfig {
     pub(super) bypass_ir_bits: u8,
     pub(super) link: Link,
     pub(super) method: Method,
-    pub(super) period_us: u32,
+    pub(super) hz: u32,
+    pub(super) pico: bool,
+    pub(super) window_ms: f64,
     pub(super) plan: CapturePlan,
 }
 
@@ -127,7 +164,31 @@ impl CaptureConfig {
     pub(super) fn capture(
         self,
         cancel: CancelToken,
-        mut send: impl FnMut(Vec<ViewSample>) -> Result<(), String>,
+        mut send: impl FnMut(Update) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut recording = Recording::new(self.plan.clone()).map_err(format_error)?;
+        // Do not wait for painting, decoding or disk IO between commands.
+        // Back pressure is bounded and never discards a completed burst.
+        thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(2);
+            let worker = scope.spawn(|| self.acquire(cancel, tx));
+            for (mark, batch) in rx {
+                recording.append(mark, &batch).map_err(format_error)?;
+                send(recording.preview(
+                    mark,
+                    &batch,
+                    self.hz,
+                    recording.window_ms(self.window_ms),
+                ))?;
+            }
+            worker.join().map_err(|_| "Watch worker failed")?
+        })
+    }
+
+    fn acquire(
+        &self,
+        cancel: CancelToken,
+        tx: std::sync::mpsc::SyncSender<(f64, WatchBatch)>,
     ) -> Result<(), String> {
         cancel.check()?;
         let ap = if self.link.is_arm() {
@@ -143,11 +204,44 @@ impl CaptureConfig {
         let session = target.id();
         let clock = target.clock_hz();
         let riscv = matches!(self.link, Link::Riscv(_));
+        let request = WatchRequest {
+            session,
+            clock_hz: clock,
+            ap,
+            regions: self.plan.regions.clone(),
+            hz: self.hz,
+        };
+        let mut fast = self.method == Method::Firmware
+            && if riscv {
+                self.hz > 5000
+            } else {
+                self.pico && self.hz >= 2000
+            };
         let started = Instant::now();
-        let period = Duration::from_micros(u64::from(self.period_us));
+        let period = Duration::from_secs_f64(1. / f64::from(self.hz));
+        let period_us = probex_runtime::watch::period_us(self.hz).unwrap_or(1_000_000 / self.hz);
         let result = (|| {
+            if fast && riscv && !self.runtime.is_daemon() {
+                let mut previous = None;
+                let mut elapsed = 0u64;
+                return self
+                    .runtime
+                    .stream_watch(request, move |batch| {
+                        let first = u64::from_le_bytes(batch.rows[4..12].try_into().unwrap());
+                        if let Some(last) = previous.replace(first) {
+                            elapsed = elapsed.saturating_add(tick_delta(last, first));
+                        }
+                        let mark = elapsed as f64 * 1000. / f64::from(batch.timer_hz);
+                        tx.send((mark, batch)).map_err(|_| {
+                            probex_core::ProberError::Protocol("Recording stopped".into())
+                        })?;
+                        Ok(!cancel.is_cancelled())
+                    })
+                    .map_err(format_error);
+            }
+
             let mut next = Duration::ZERO;
-            let mut next_timestamp: f64 = 0.;
+            let mut next_timestamp = 0f64;
             while !cancel.is_cancelled() {
                 let elapsed = started.elapsed();
                 if elapsed < next {
@@ -155,31 +249,42 @@ impl CaptureConfig {
                     continue;
                 }
                 let mark = (elapsed.as_secs_f64() * 1000.).max(next_timestamp);
-                let samples = if self.method == Method::Firmware {
-                    let period = self.period_us;
-                    let count = (150_000 / period).clamp(1, 64) as u16;
+                let mut batch = if fast {
+                    if let Some(batch) = self.runtime.watch_burst(&request).map_err(format_error)? {
+                        batch
+                    } else {
+                        fast = false;
+                        continue;
+                    }
+                } else if self.method == Method::Firmware {
+                    if !self.plan.supports_rate(self.hz, false) {
+                        return Err("Unsupported sampling rate for this probe, clock or channel layout. Lower the rate.".into());
+                    }
+                    let count = (150_000 / period_us).clamp(1, 64) as u16;
                     if riscv {
                         let regions = self
                             .plan
                             .regions
                             .iter()
-                            .map(|region| SampleRegion {
-                                address: u64::from(region.address),
-                                length: u32::from(region.bytes),
+                            .map(|r| SampleRegion {
+                                address: r.address.into(),
+                                length: r.bytes.into(),
                                 access_size: 4,
                             })
                             .collect();
-                        let request = RegionDumpRequest {
-                            regions,
-                            period_us: period,
-                            sample_count: u32::from(count),
-                            samples_per_frame: 0,
-                        };
                         let frames = self
                             .runtime
-                            .sample_regions(session, request)
+                            .sample_regions(
+                                session,
+                                RegionDumpRequest {
+                                    regions,
+                                    period_us,
+                                    sample_count: count.into(),
+                                    samples_per_frame: 0,
+                                },
+                            )
                             .map_err(format_error)?;
-                        self.plan.riscv_batch(mark, &frames)?
+                        self.plan.riscv_batch(&frames)?
                     } else {
                         let dump = self
                             .runtime
@@ -189,57 +294,59 @@ impl CaptureConfig {
                                 ap,
                                 self.plan.regions.clone(),
                                 count,
-                                period,
+                                period_us,
                             )
                             .map_err(format_error)?;
-                        self.plan.batch(mark, dump)?
+                        self.plan.batch(dump)?
                     }
                 } else {
                     let mut data = Vec::new();
                     for region in &self.plan.regions {
                         cancel.check()?;
-                        let bytes = target
-                            .read_memory(region.address, u32::from(region.bytes))
-                            .map_err(format_error)?;
-                        data.extend(bytes);
+                        data.extend(
+                            target
+                                .read_memory(region.address, region.bytes.into())
+                                .map_err(format_error)?,
+                        );
                     }
-                    vec![self.plan.sample(mark, &data)]
+                    let mut batch = WatchBatch {
+                        timer_hz: 1_000_000,
+                        ..Default::default()
+                    };
+                    batch.push(0, elapsed.as_micros() as u64, &data);
+                    batch
                 };
-                // The first firmware sample is immediate, including in a one-sample batch.
-                next = elapsed + period * samples.len() as u32;
-                if let Some(last) = samples.last() {
-                    next_timestamp = last.time_ms + period.as_secs_f64() * 1000.;
+                if batch.timer_hz == 0
+                    || batch.rows.is_empty()
+                    || batch.rows.len() % self.plan.stride() != 0
+                {
+                    return Err("Invalid or empty watch burst".into());
                 }
-                if cancel.is_cancelled() {
-                    break;
+                let count = batch.rows.len() / self.plan.stride();
+                // Hardware already paces a finite stream. Avoid a second host
+                // delay when the probe's actual grid differs from nominal.
+                if !fast {
+                    next = elapsed + period * count as u32;
                 }
-                send(samples)?;
+                // Finite bursts span well under one 32-bit clock wrap.
+                let mut rows = batch.rows.chunks_exact(self.plan.stride());
+                let tick = |row: &[u8]| u64::from_le_bytes(row[4..12].try_into().unwrap());
+                let first = tick(rows.next().unwrap());
+                let last = rows.next_back().map_or(first, tick);
+                next_timestamp = mark
+                    + tick_delta(first, last) as f64 * 1000. / f64::from(batch.timer_hz)
+                    + period.as_secs_f64() * 1000.;
+                let error = batch.error.take();
+                tx.send((mark, batch)).map_err(format_error)?;
+                if let Some(error) = error {
+                    return Err(error);
+                }
             }
             Ok(())
         })();
         let release = target.finish().map_err(format_error);
         result.and(release)
     }
-}
-
-pub(super) fn capture_csv(variables: &[Variable], samples: &VecDeque<ViewSample>) -> String {
-    use std::fmt::Write as _;
-    let mut csv = "time_ms".to_owned();
-    for variable in variables {
-        let _ = write!(csv, ",\"{}\"", variable.name.replace('"', "\"\""));
-    }
-    csv.push('\n');
-    for sample in samples {
-        let _ = write!(csv, "{:.6}", sample.time_ms);
-        for value in &sample.values {
-            csv.push(',');
-            if let Some(value) = value {
-                let _ = write!(csv, "{value}");
-            }
-        }
-        csv.push('\n');
-    }
-    csv
 }
 
 #[cfg(test)]
@@ -280,7 +387,11 @@ mod tests {
                 },
             ],
         }];
-        let samples = plan.riscv_batch(5., &frames).unwrap();
+        let batch = plan.riscv_batch(&frames).unwrap();
+        let samples = Recording::new(plan)
+            .unwrap()
+            .preview(5., &batch, 100, 1000.)
+            .preview;
         assert_eq!(
             samples[1],
             ViewSample {
@@ -340,7 +451,9 @@ mod tests {
             core: 0,
             link: Link::Riscv(TransportType::Jtag4Wire),
             method: Method::Firmware,
-            period_us: 250_000,
+            hz: 4,
+            pico: false,
+            window_ms: 1000.,
             plan: CapturePlan::new(&[variable]).unwrap(),
         };
         let (_, cancel) = crate::task_manager::ProbeTaskManager::default()
@@ -350,7 +463,7 @@ mod tests {
         let mut marks = Vec::new();
         config
             .capture(cancel.clone(), |samples| {
-                marks.push(samples[0].time_ms);
+                marks.push(samples.preview[0].time_ms);
                 if marks.len() == 2 {
                     cancel.request_cancel();
                 }
@@ -374,28 +487,28 @@ mod tests {
             },
         }];
         let plan = CapturePlan::new(&variables).unwrap();
-        let samples = plan
-            .batch(
-                3.,
-                ArmPeriodicDumpResult {
-                    timer_hz: 1000,
-                    sample_bytes: 4,
-                    completed: 2,
-                    frame_count: 1,
-                    deadline_origin_cycles: None,
-                    samples: vec![
-                        ArmPeriodicSample {
-                            cycles: 4,
-                            data: vec![0, 7, 0, 0],
-                        },
-                        ArmPeriodicSample {
-                            cycles: 6,
-                            data: vec![0, 9, 0, 0],
-                        },
-                    ],
-                },
-            )
+        let batch = plan
+            .batch(ArmPeriodicDumpResult {
+                timer_hz: 1000,
+                sample_bytes: 4,
+                completed: 2,
+                frame_count: 1,
+                deadline_origin_cycles: None,
+                samples: vec![
+                    ArmPeriodicSample {
+                        cycles: 4,
+                        data: vec![0, 7, 0, 0],
+                    },
+                    ArmPeriodicSample {
+                        cycles: 6,
+                        data: vec![0, 9, 0, 0],
+                    },
+                ],
+            })
             .unwrap();
+        let mut recording = Recording::new(plan).unwrap();
+        recording.append(3., &batch).unwrap();
+        let samples = recording.preview(3., &batch, 100, 1000.).preview;
         assert_eq!(
             samples[1],
             ViewSample {
@@ -403,9 +516,15 @@ mod tests {
                 values: vec![Some(9.)]
             }
         );
-        assert_eq!(
-            capture_csv(&variables, &samples.into()),
-            "time_ms,\"a,\"\"b\"\n3.000000,7\n5.000000,9\n"
-        );
+        let mut csv = Vec::new();
+        recording.csv(&variables, &mut csv).unwrap();
+        assert_eq!(String::from_utf8(csv).unwrap(),
+            "time_ms,\"a,\"\"b\",burst,index,cycles,timer_hz,raw_le_hex\n3.000000,7,0,0,4,1000,0x00070000\n5.000000,9,0,1,6,1000,0x00090000\n");
     }
 }
+
+#[cfg(test)]
+mod regression;
+
+#[cfg(test)]
+mod replay;

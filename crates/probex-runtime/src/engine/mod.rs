@@ -786,6 +786,11 @@ pub enum EngineCommand {
         if_stop_id: Option<u32>,
         respond_to: extensions::Resp<probex_core::ArmCoreRegBatchResult>,
     },
+    WatchBurst {
+        request: crate::watch::WatchRequest,
+        stream: Option<crate::watch::WatchSink>,
+        respond_to: extensions::Resp<Option<Vec<u8>>>,
+    },
     ArmPeriodicDump {
         clock_hz: u32,
         ap: u8,
@@ -992,6 +997,7 @@ pub struct SessionEngine {
     #[allow(dead_code)]
     client_id: String,
     mode: SessionMode,
+    watch_firmware: Option<probex_core::FirmwareBuildInfo>,
     core_session: probex_core::Session,
     command_rx: mpsc::Receiver<EngineCommand>,
     rtt: std::collections::HashMap<u32, RttState>,
@@ -1142,6 +1148,7 @@ impl SessionEngine {
             client_id: client_id.clone(),
             mode,
             core_session,
+            watch_firmware: None,
             command_rx: rx,
             rtt: Default::default(),
             hart,

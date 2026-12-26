@@ -649,6 +649,24 @@ impl LiveRuntime {
                 },
                 |(data, status)| IpcResponse::DataWithStatus { data, status },
             ),
+            IpcRequest::DaemonRpc { operation, payload } if operation == "watch_burst" => {
+                match serde_json::from_value::<crate::watch::WatchRequest>(payload.clone()) {
+                    Ok(request) => self.dispatch(
+                        request.session,
+                        |respond_to| EngineCommand::WatchBurst {
+                            request,
+                            stream: None,
+                            respond_to,
+                        },
+                        |data| data.map_or(IpcResponse::Ok, |data| IpcResponse::Data { data }),
+                    ),
+                    Err(error) => IpcResponse::Error {
+                        error: DaemonError::InvalidArgument {
+                            message: error.to_string(),
+                        },
+                    },
+                }
+            }
             IpcRequest::DaemonRpc { operation, payload } => {
                 match self.dispatch_rpc(operation, payload.clone()) {
                     Ok(value) => IpcResponse::Json { value },

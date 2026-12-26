@@ -15,6 +15,8 @@ mod rtt;
 mod rtt_ui;
 mod uart;
 mod uart_ui;
+#[cfg(test)]
+mod watch_test_runtime;
 
 use std::path::Path;
 

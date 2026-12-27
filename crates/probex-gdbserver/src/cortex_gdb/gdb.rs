@@ -165,10 +165,13 @@ impl Target {
         arm.debug_connection = true;
         let mut globals = None;
         let script = settings.script.as_ref();
+        let mut detached = false;
         let result = (|| {
             let dpidr = arm.attach(script, &mut globals, &mut report)?;
             arm.configure_debug_view(settings.security_state, &settings.core)?;
             arm.check_core(&settings.core)?;
+            let initial = arm.core_status()?;
+            let was_running = !initial.halted && !initial.lockup && initial.dhcsr & 0x2e == 0;
             arm.halt()?;
             arm.hook(script, "AfterHalt", &mut globals, &mut report)?;
             let mut remote = Remote {
@@ -186,14 +189,26 @@ impl Target {
                 software: Default::default(),
                 hit: None,
             };
-            let session = remote.run(stream);
+            let session = remote.run(stream, was_running);
             let cleanup = remote.clear_breakpoints();
             match (session, cleanup) {
                 (Err(e), Err(c)) => Err(format!("{e}\nCleanup: {c}")),
-                (result, cleanup) => cleanup.and(result),
+                (result, cleanup) => {
+                    cleanup?;
+                    if let Some(resume) = result? {
+                        if resume && arm.halted()? {
+                            arm.resume()?;
+                        }
+                        detached = true;
+                    }
+                    Ok(())
+                }
             }
         })();
         arm.disconnect(script, &mut globals, &mut report, result)?;
+        if detached {
+            stream.write_all(&rsp::encode(b"OK")).map_err(show)?;
+        }
         Ok(Ended::PeerClosed)
     }
 }
@@ -228,7 +243,13 @@ struct Remote<'a, 'wire> {
 }
 
 impl Remote<'_, '_> {
-    fn run(&mut self, stream: &mut impl DebugStream) -> Result<(), String> {
+    // Only an explicit detach can restore execution. A download may
+    // replace the instruction at the old PC, so leave that target stopped.
+    fn run(
+        &mut self,
+        stream: &mut impl DebugStream,
+        mut resume: bool,
+    ) -> Result<Option<bool>, String> {
         let mut incoming = Vec::new();
         let mut chunk = [0; 4096];
         let mut no_ack = false;
@@ -239,7 +260,7 @@ impl Remote<'_, '_> {
         loop {
             let was_running = running;
             match stream.read(&mut chunk) {
-                Ok(0) => return Ok(()),
+                Ok(0) => return Ok(None),
                 Ok(size) => incoming.extend_from_slice(&chunk[..size]),
                 Err(e)
                     if matches!(
@@ -313,6 +334,7 @@ impl Remote<'_, '_> {
                         {
                             "E01".into()
                         } else if packet.starts_with(b"vFlash") {
+                            resume = false;
                             if packet == b"vFlashDone" && !running && !self.staged.is_empty() {
                                 last_stop = "S05".into();
                             }
@@ -338,11 +360,9 @@ impl Remote<'_, '_> {
                             if command != "k" {
                                 stream.write_all(&rsp::encode(b"OK")).map_err(show)?;
                             }
-                            return Ok(());
+                            return Ok(None);
                         } else if command == "D" || command.starts_with("D;") {
-                            self.restore_flash()?;
-                            stream.write_all(&rsp::encode(b"OK")).map_err(show)?;
-                            return Ok(());
+                            return Ok(Some(resume));
                         } else if command == "?" {
                             last_stop.to_owned()
                         } else {
@@ -363,6 +383,7 @@ impl Remote<'_, '_> {
                                     continue;
                                 }
                                 Err(error) => {
+                                    resume = false;
                                     (self.report)(Progress::Message(error));
                                     "E01".into()
                                 }

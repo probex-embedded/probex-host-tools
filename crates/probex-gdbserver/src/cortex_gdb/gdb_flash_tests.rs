@@ -209,6 +209,7 @@ impl TunnelTransport for Debugger {
                 let length = u32::from(u16::from_le_bytes(req[9..11].try_into().unwrap())) * 4;
                 match address {
                     CPUID => response.extend(mem.cpuid.to_le_bytes()),
+                    DHCSR if mem.bytes.contains_key(&DHCSR) => response.extend(mem.data(DHCSR, 4)),
                     DHCSR if mem.cpuid == 0x410fc241 => response.extend(0x30001u32.to_le_bytes()),
                     DHCSR => response.extend((1u32 << 17).to_le_bytes()),
                     0xe000_1028 if length == 4 => {
@@ -222,6 +223,10 @@ impl TunnelTransport for Debugger {
             (3, 4) => {
                 let address = u32::from_le_bytes(req[5..9].try_into().unwrap());
                 if address == DHCSR {
+                    if mem.bytes.contains_key(&DHCSR) {
+                        let control = u32::from(req[13]);
+                        mem.store(DHCSR, &(control | ((control & 2) << 16)).to_le_bytes());
+                    }
                     if req[13] & 3 == 1 && mem.loader.is_some() {
                         mem.run_flm();
                     }
@@ -2042,4 +2047,48 @@ fn swd_monitor_hil() {
         }
     }
     session.release_transport().unwrap();
+}
+
+#[test]
+fn only_clean_detach_restores_a_running_core() {
+    let target = Target::new(settings("Cortex-M4", None, ""), None, None, vec![]).unwrap();
+    for (initial, command, halted) in [
+        (1u32, "D", false),
+        (1, "D;1", false),
+        (0x20003, "D", true),
+        (1, "k", true),
+        (1, "", true),
+        (0x80001, "D", true),
+    ] {
+        let mut model = TargetMemory {
+            bytes: BTreeMap::new(),
+            regs: [0; 128],
+            loader: None,
+            cpuid: 0x410f_c240,
+            erases: vec![],
+            checks: vec![],
+        };
+        model.store(DHCSR, &initial.to_le_bytes());
+        let mem = Arc::new(Mutex::new(model));
+        let mut session = Session::new(Box::new(Debugger(mem.clone(), None)));
+        session.init().unwrap();
+        let arm = Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None);
+        let mut client = Client::default();
+        if !command.is_empty() {
+            client
+                .commands
+                .get_mut()
+                .extend(rsp::encode(command.as_bytes()));
+        }
+        target.serve_arm(arm, &mut client, |_| {}, |_| {}).unwrap();
+        assert_eq!(
+            mem.lock().unwrap().data(DHCSR, 4)[2] & 2 != 0,
+            halted,
+            "{initial:x} {command}"
+        );
+        assert_eq!(
+            client.replies.ends_with(&rsp::encode(b"OK")),
+            command.starts_with('D')
+        );
+    }
 }

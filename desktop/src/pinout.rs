@@ -363,8 +363,8 @@ impl Board {
                 "ProbeX 使用 J2，信号电平为 3.3 V。取下五个调试跳帽以隔离板载 FT2232HL，并连接 GND。",
             )),
             (Self::Plus, Mode::Uart) => Some(l.t(
-                "ProbeX PLUS uses UART1 on PY07/PY06. The reference build is fixed at 3.3 V.",
-                "ProbeX PLUS 使用 PY07/PY06 的 UART1；参考版固定 3.3 V。",
+                "UART1 (3.3 V fixed): PY07 (TXD, P5-5) → target RXD, PY06 (RXD, P5-3) ← target TXD. Connect GND (P5-6).",
+                "UART1 固定为 3.3 V。PY07（TXD，P5-5）接目标 RXD，PY06（RXD，P5-3）接目标 TXD。P5-6 接目标地。",
             )),
             (Self::Plus, _) => Some(l.t(
                 "HPM6E00EVK PLB debug/control uses P5; J4 remains SPI0/FPGA. Fixed 3.3 V; SWO is not implemented.",

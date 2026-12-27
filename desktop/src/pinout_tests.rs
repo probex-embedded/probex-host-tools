@@ -297,3 +297,18 @@ fn pico1_uses_main_headers_and_keeps_run_separate_from_target_reset() {
         assert!(mapping(unsupported).is_empty());
     }
 }
+
+#[test]
+fn plus_debug_and_uart_use_p5_and_spi_signals_use_j4() {
+    for mode in [Mode::Jtag, Mode::Cjtag, Mode::Swd, Mode::Uart, Mode::Spi] {
+        let pins = Board::Plus.pins(mode, Language::English, None);
+        assert!(pins.len() > 1);
+        for pin in pins {
+            if mode == Mode::Spi && pin.signal != "GND" {
+                assert!(matches!(pin.location, Location::J4(_)));
+            } else {
+                assert!(matches!(pin.location, Location::P5(_)));
+            }
+        }
+    }
+}

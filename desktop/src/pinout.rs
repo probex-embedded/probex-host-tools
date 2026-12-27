@@ -419,7 +419,10 @@ pub fn show(
             ui.set_width((screen.width() - 64.).clamp(0., 768.));
             let title = l.t("Pinout", "引脚分布");
             if board == Board::Esp32C6 {
-                ui.heading(RichText::new(format!("{} · {title}", probex_runtime::PROBEX_WIFI_PRODUCT)).strong());
+                ui.heading(
+                    RichText::new(format!("{} · {title}", probex_runtime::PROBEX_WIFI_PRODUCT))
+                        .strong(),
+                );
                 ui.label(board.name());
                 ui.add_space(6.);
             } else if board == Board::Pico1 {
@@ -461,8 +464,8 @@ pub fn show(
                                 Board::Pro => hslink::draw(ui, l, &pins),
                                 Board::Plus => {
                                     ui.label(l.t(
-                                        "HPM6E00EVK reference: J4 debug/SPI header and P5 UART1 header",
-                                        "HPM6E00EVK 参考版：J4 调试/SPI 排针与 P5 UART1 排针",
+                                        "HPM6E00EVK · P5 debug and UART1 · J4 SPI0 and FPGA",
+                                        "HPM6E00EVK · P5 调试与 UART1 · J4 SPI0 与 FPGA",
                                     ));
                                 }
                                 Board::Evk | Board::Onboard => {
@@ -506,9 +509,15 @@ pub fn show(
                                 for pin in &pins {
                                     let mut signal = RichText::new(pin.signal).strong();
                                     if board == Board::Pico1 {
-                                        signal = signal.color(pico1::signal_color(pin, ui.visuals().dark_mode));
+                                        signal = signal.color(pico1::signal_color(
+                                            pin,
+                                            ui.visuals().dark_mode,
+                                        ));
                                     } else if board == Board::Esp32C6 {
-                                        signal = signal.color(esp32c6::signal_color(pin, ui.visuals().dark_mode));
+                                        signal = signal.color(esp32c6::signal_color(
+                                            pin,
+                                            ui.visuals().dark_mode,
+                                        ));
                                     }
                                     ui.add(egui::Label::new(signal).selectable(true));
                                     ui.monospace(pin.pad);

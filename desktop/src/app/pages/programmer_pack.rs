@@ -227,10 +227,15 @@ fn pack_device(
     let bank = board
         .and_then(|board| board.preferred_bank(device))
         .unwrap_or(0);
-    let bank = device
-        .banks
-        .get(bank)
-        .ok_or("The selected definition has no Flashloader")?;
-    catalog.loader(bank)?;
+    if let Some(bank) = device.banks.get(bank) {
+        catalog.loader(bank)?;
+    } else if board.is_none()
+        && !device.dfp_flash.is_empty()
+        && device.script.as_ref().is_some_and(Result::is_ok)
+    {
+        // DFP-sequence-only device without a separate FLM algorithm.
+    } else {
+        return Err("The selected definition has no Flashloader".into());
+    }
     Ok(selected)
 }

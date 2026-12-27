@@ -5,8 +5,16 @@ use super::*;
 impl App {
     pub(crate) fn dfp_query_modal(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        self.dfp_queries
-            .retain(|(_, query, _)| query.deadline > now);
+        let active_transfer = self.transfer.as_ref().and_then(|job| job.task_id);
+        let active_gdb = self.gdb_task;
+        self.dfp_queries.retain(|(task_id, query, _)| {
+            query.deadline > now
+                && task_id.is_none_or(|id| {
+                    Some(id) == active_transfer
+                        || Some(id) == active_gdb
+                        || self.mission.tasks.probe_tasks().any(|t| t.id == id)
+                })
+        });
         let Some((_, query, entry)) = self.dfp_queries.front_mut() else {
             return;
         };

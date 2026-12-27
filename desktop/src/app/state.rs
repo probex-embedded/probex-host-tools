@@ -399,8 +399,13 @@ impl CortexForm {
                 .code_flash()
                 .map(|_| format!("{:#010x}", RiscvCodeFlash::BASE))
                 .unwrap_or_default();
-            self.ram_start.clear();
-            self.ram_size.clear();
+            if let Some(ram) = d.ram_regions.first().filter(|_| !d.dfp_flash.is_empty()) {
+                self.ram_start = format!("{:#010x}", ram.start);
+                self.ram_size = format!("{:#x}", ram.size);
+            } else {
+                self.ram_start.clear();
+                self.ram_size.clear();
+            }
             if !d.dfp_flash.is_empty() {
                 self.select_sequence(0);
             }

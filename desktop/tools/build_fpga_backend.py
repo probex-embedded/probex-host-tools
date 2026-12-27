@@ -109,9 +109,13 @@ def build_macos_bundle(root, bundle_name, display_name, identifier, binary, vers
         res_dir.mkdir(parents=True)
         for path in resources:
             shutil.copy2(path, res_dir / path.name)
+    icon = Path(__file__).resolve().parents[1] / "assets" / "probex.icns"
+    (contents / "Resources").mkdir(exist_ok=True)
+    shutil.copy2(icon, contents / "Resources" / icon.name)
     with (contents / "Info.plist").open("wb") as plist:
         plistlib.dump({
             "CFBundleDisplayName": display_name,
+            "CFBundleIconFile": icon.name,
             "CFBundleExecutable": executable.name,
             "CFBundleIdentifier": identifier,
             "CFBundleName": display_name,

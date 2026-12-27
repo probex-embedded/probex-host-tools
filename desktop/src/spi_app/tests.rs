@@ -9,7 +9,7 @@ use super::*;
 use crate::shared::{
     probe_host::ProbeHardware,
     standalone::test_support::{
-        assert_columns_bottom_aligned, collect_overflows, cycle_themes, render_settled, test_ctx,
+        assert_section_columns, collect_overflows, cycle_themes, render_settled, test_ctx,
     },
     standalone::UtilitySheet,
 };
@@ -198,10 +198,10 @@ fn spi_layout_has_zero_overflow_across_viewports_languages_and_modals() {
                 violations.join("\n")
             );
             if size[0] >= 1040. {
-                let right_col_left = size[0] * 0.55;
-                assert_columns_bottom_aligned(
+                let divider_x = size[0] * 0.55;
+                assert_section_columns(
                     &shapes,
-                    right_col_left,
+                    divider_x,
                     &format!("spi-{language:?}-{}x{}", size[0], size[1]),
                 );
             }

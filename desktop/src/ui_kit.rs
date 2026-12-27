@@ -8,6 +8,7 @@ use eframe::egui::{
 mod chrome;
 mod helpers;
 pub mod icons;
+pub mod programmer;
 mod tokens;
 pub use chrome::{handle_window_drag, window_controls};
 pub use helpers::{clock_range, clock_selector, copy_button, selected_clock};
@@ -601,7 +602,14 @@ pub fn primary_enabled(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response
     }
 }
 
+#[derive(Clone, Copy)]
+enum ColumnStyle {
+    Cards,
+    Sections,
+}
+
 fn columns_inner(
+    style: ColumnStyle,
     ui: &mut Ui,
     left_fraction: f32,
     minimum: f32,
@@ -615,7 +623,10 @@ fn columns_inner(
         draw(1, None, ui);
         return None;
     }
-    let gap = 8.;
+    let gap = match style {
+        ColumnStyle::Cards => 8.,
+        ColumnStyle::Sections => 22.,
+    };
     let room = (available - gap).max(0.);
     let left = (room * left_fraction).round();
     let right = (room - left).max(0.);
@@ -640,17 +651,29 @@ fn columns_inner(
         natural_max_height = natural_max_height.max((nat_bottom - top_left.y).max(0.));
         max_height = max_height.max(child.min_rect().height());
     }
+    if matches!(style, ColumnStyle::Sections) && max_height > 0. {
+        ui.painter().vline(
+            top_left.x + left + gap / 2.,
+            top_left.y..=top_left.y + max_height,
+            ui.visuals().window_stroke,
+        );
+    }
     ui.advance_cursor_after_rect(Rect::from_min_size(top_left, vec2(available, max_height)));
     Some(natural_max_height)
 }
 
-pub fn columns(
+pub fn columns(ui: &mut Ui, left_fraction: f32, minimum: f32, draw: impl FnMut(usize, &mut Ui)) {
+    columns_styled(ColumnStyle::Cards, ui, left_fraction, minimum, draw)
+}
+
+fn columns_styled(
+    style: ColumnStyle,
     ui: &mut Ui,
     left_fraction: f32,
     minimum: f32,
     mut draw: impl FnMut(usize, &mut Ui),
 ) {
-    let _ = columns_inner(ui, left_fraction, minimum, None, |index, _, ui| {
+    let _ = columns_inner(style, ui, left_fraction, minimum, None, |index, _, ui| {
         draw(index, ui);
         0.
     });
@@ -663,9 +686,27 @@ pub fn balanced_columns(
     minimum: f32,
     draw: impl FnMut(usize, Option<f32>, &mut Ui) -> f32,
 ) {
+    balanced_columns_styled(
+        ColumnStyle::Cards,
+        ui,
+        id_salt,
+        left_fraction,
+        minimum,
+        draw,
+    )
+}
+
+fn balanced_columns_styled(
+    style: ColumnStyle,
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    left_fraction: f32,
+    minimum: f32,
+    draw: impl FnMut(usize, Option<f32>, &mut Ui) -> f32,
+) {
     let key = ui.make_persistent_id(("balanced_cols", id_salt));
     let prev_target = ui.data(|data| data.get_temp::<f32>(key));
-    if let Some(natural_max) = columns_inner(ui, left_fraction, minimum, prev_target, draw) {
+    if let Some(natural_max) = columns_inner(style, ui, left_fraction, minimum, prev_target, draw) {
         ui.data_mut(|data| data.insert_temp(key, natural_max));
         if prev_target.is_none_or(|prev| (prev - natural_max).abs() > 0.5) {
             ui.ctx().request_repaint();

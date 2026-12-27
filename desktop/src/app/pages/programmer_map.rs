@@ -659,7 +659,7 @@ mod tests {
                                     },
                                 )
                             } else {
-                                kit::card(
+                                kit::programmer::section(
                                     ui,
                                     language.t("Flashloader parameters", "Flashloader 参数"),
                                     |ui| {

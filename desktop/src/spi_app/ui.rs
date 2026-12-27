@@ -6,6 +6,7 @@ use super::*;
 use crate::shared::form::{
     file_field, flash_size, manufacturer_label, manufacturer_select, path_field,
 };
+use crate::ui_kit::programmer::{balanced_columns, section, section_to_bottom};
 
 impl SpiApp {
     pub(super) fn render_workspace(&mut self, ui: &mut egui::Ui, l: Language) {
@@ -29,14 +30,14 @@ impl SpiApp {
 
         let busy = self.transfer_busy() || self.host.pending;
         ui.add_enabled_ui(!busy, |ui| {
-            kit::balanced_columns(
+            balanced_columns(
                 ui,
                 "spi-nor-cols",
                 0.55,
                 680.,
                 |index, target_bottom, ui| {
                     if index == 0 {
-                        kit::card_to_bottom(
+                        section_to_bottom(
                             ui,
                             l.t("SPI programming", "SPI 烧录"),
                             target_bottom,
@@ -99,7 +100,7 @@ impl SpiApp {
                         self.render_chip_specs_card(ui, l);
                         if let Some(last) = self.last_transfer.take() {
                             self.render_status_controls_card(ui, l, available, None);
-                            let bottom = kit::card_to_bottom(
+                            let bottom = section_to_bottom(
                                 ui,
                                 l.t("Last operation", "最近操作"),
                                 target_bottom,
@@ -242,7 +243,7 @@ impl SpiApp {
         let id_text = |[m, t, d]: [u8; 3]| format!("{m:02X} {t:02X} {d:02X}");
 
         let mut candidate_picked: Option<(usize, String)> = None;
-        kit::card(
+        section(
             ui,
             l.t("Flash identification & specs", "实测识别与目录规格"),
             |ui| {
@@ -424,7 +425,7 @@ impl SpiApp {
         let exact = self
             .chip
             .is_some_and(|index| spi::chips()[index].has_status_controls());
-        kit::card_to_bottom(
+        section_to_bottom(
             ui,
             l.t("Quad enable & region protection", "四线使能与区域保护"),
             target_bottom,
@@ -517,7 +518,7 @@ impl SpiApp {
     }
 
     pub(super) fn render_spi_help(&self, ui: &mut egui::Ui, l: Language) {
-        kit::card(ui, l.t("Hardware & Wiring", "硬件连接与引脚"), |ui| {
+        section(ui, l.t("Hardware & Wiring", "硬件连接与引脚"), |ui| {
             ui.label(l.t(
                 "Check SPI tunnel 0x11 and instance 0 on the connected probe. Availability depends on the board and firmware.",
                 "请确认当前探针已枚举 SPI 隧道 0x11 和实例 0。可用功能取决于板型和固件。",
@@ -527,7 +528,7 @@ impl SpiApp {
                 "点击顶部硬件栏的“引脚…”可查看对应探针的 SCK、CS#、MISO 与 MOSI 接线定义。",
             ));
         });
-        kit::card(ui, l.t("Programming workflow", "烧录流程"), |ui| {
+        section(ui, l.t("Programming workflow", "烧录流程"), |ui| {
             ui.label(l.t(
                 "1. Optionally click Detect Flash to read the chip JEDEC ID and SFDP table.",
                 "1. 可先点击“识别 Flash”读取 JEDEC ID 与 SFDP 表。",
@@ -544,7 +545,7 @@ impl SpiApp {
     }
 
     pub(super) fn render_spi_notices(&self, ui: &mut egui::Ui, l: Language) {
-        kit::card(ui, l.t("Open-source components", "开源组件"), |ui| {
+        section(ui, l.t("Open-source components", "开源组件"), |ui| {
             let max_col = ((ui.available_width() - 28.) * 0.5).max(120.);
             egui::Grid::new("spi-about-licenses")
                 .striped(true)

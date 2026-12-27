@@ -160,7 +160,7 @@ pub(super) fn draw_xpi_parameters_card(
         .inner_margin(egui::Margin::symmetric(9, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            kit::columns(ui, 0.54, 340., |col, ui| {
+            kit::programmer::columns(ui, 0.54, 340., |col, ui| {
                 if col == 0 {
                     kit::caption(
                         ui,
@@ -533,12 +533,12 @@ fn draw_decoded_summary(
         pads_label(d.cmd_pads_after_por),
         pads_label(d.cmd_pads_after_init)
     );
-    kit::columns(ui, 0.52, 380., |col, ui| {
+    kit::programmer::columns(ui, 0.52, 380., |col, ui| {
         ui.spacing_mut().item_spacing.y = 4.;
         if col == 0 {
-            kit::caption(
+            kit::programmer::heading(
                 ui,
-                l.t("Protocol & timing (Option 0)", "协议与时序（Option 0）"),
+                l.t("Option 0 · Protocol & timing", "Option 0 · 协议与时序"),
             );
             kit::kv_pair(ui, l.t("Probe mode", "探测模式"), probe_label(d.probe_type));
             ui.horizontal(|ui| {
@@ -568,18 +568,10 @@ fn draw_decoded_summary(
                 kit::kv_pair(ui, l.t("Misc mode", "附加模式"), misc_label(l, d.misc));
             }
         } else {
-            ui.horizontal(|ui| {
-                kit::caption(ui, l.t("Pinout & I/O (Option 1)", "引脚与电气（Option 1）"));
-                if !d.option1_active() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(l.t("Defaulted", "使用默认"))
-                                .size(10.5)
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    });
-                }
-            });
+            kit::programmer::heading(ui, l.t("Option 1 · Pinout & I/O", "Option 1 · 引脚与电气"));
+            if !d.option1_active() {
+                kit::caption(ui, l.t("Defaulted", "使用默认"));
+            }
             ui.add_enabled_ui(d.option1_active(), |ui| {
                 kit::kv_pair(
                     ui,
@@ -623,13 +615,14 @@ fn draw_option_editor(ui: &mut egui::Ui, l: Language, d: &mut DecodedXpiOptions)
         }
     });
 
-    kit::columns(ui, 0.5, 420., |col, ui| {
-        let ctrl_w = (ui.available_width() - 4.).clamp(96., 210.);
-        ui.spacing_mut().item_spacing.y = 5.;
+    ui.add_space(4.);
+    kit::programmer::columns(ui, 0.5, 420., |col, ui| {
+        let ctrl_w = (ui.available_width() - 4.).clamp(96., 290.);
+        ui.spacing_mut().item_spacing.y = 4.;
         if col == 0 {
-            kit::caption(
+            kit::programmer::heading(
                 ui,
-                l.t("Protocol & timing (Option 0)", "协议与时序（Option 0）"),
+                l.t("Option 0 · Protocol & timing", "Option 0 · 协议与时序"),
             );
             kit::caption(ui, l.t("XPI clock", "XPI 时钟"));
             changed |= combo_u8(ui, "hpm-xpi-freq", ctrl_w, &mut d.freq_opt, 1..=9, |o| {
@@ -689,8 +682,12 @@ fn draw_option_editor(ui: &mut egui::Ui, l: Language, d: &mut DecodedXpiOptions)
                     );
                 });
             });
+            kit::caption(ui, l.t("Misc mode (Opt0)", "附加模式（Opt0）"));
+            changed |= combo_u8(ui, "hpm-xpi-misc", ctrl_w, &mut d.misc, 0..=3, |o| {
+                misc_label(l, o)
+            });
         } else {
-            kit::caption(ui, l.t("Pinout & I/O (Option 1)", "引脚与电气（Option 1）"));
+            kit::programmer::heading(ui, l.t("Option 1 · Pinout & I/O", "Option 1 · 引脚与电气"));
             ui.add_enabled_ui(d.option1_active(), |ui| {
                 kit::caption(ui, l.t("Connection", "连接通道"));
                 changed |= combo_u8(
@@ -726,10 +723,6 @@ fn draw_option_editor(ui: &mut egui::Ui, l: Language, d: &mut DecodedXpiOptions)
                         .add(egui::DragValue::new(&mut d.drive_strength).range(0..=255))
                         .changed();
                 });
-            });
-            kit::caption(ui, l.t("Misc mode (Opt0)", "附加模式（Opt0）"));
-            changed |= combo_u8(ui, "hpm-xpi-misc", ctrl_w, &mut d.misc, 0..=3, |o| {
-                misc_label(l, o)
             });
         }
     });

@@ -188,14 +188,14 @@ impl<T: StandaloneTool> StandaloneShell<T> {
         let l = self.tool.language();
         let v = ui.visuals().clone();
         let (chrome, text, muted, accent) = (
-            v.panel_fill,
+            v.faint_bg_color,
             v.strong_text_color(),
             v.weak_text_color(),
             v.hyperlink_color,
         );
         let frame = egui::Frame::NONE
             .fill(chrome)
-            .inner_margin(egui::Margin::symmetric(10, 5))
+            .inner_margin(egui::Margin::symmetric(12, 6))
             .stroke(egui::Stroke::NONE);
         frame.show(ui, |ui| {
             let maximized = ui.ctx().input(|i| i.viewport().maximized == Some(true));
@@ -218,7 +218,7 @@ impl<T: StandaloneTool> StandaloneShell<T> {
                 ui.label(
                     egui::RichText::new(self.tool.window_title(l))
                         .strong()
-                        .size(12.5)
+                        .size(13.)
                         .color(text),
                 );
                 ui.label(

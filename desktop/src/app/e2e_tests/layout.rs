@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 use super::fixtures::{
-    assert_columns_bottom_aligned, collect_overflows, full_hardware, full_probe_info, lang_name,
+    assert_column_divider, collect_overflows, full_hardware, full_probe_info, lang_name,
     render_settled, shape_desc, test_ctx, text_shapes,
 };
 use super::*;
@@ -56,8 +56,8 @@ fn debugger_right_column_has_no_overflow_overlap_or_truncation() {
             let shapes = render_settled(&mut app, &ctx, [1220., 790.]);
             let texts = text_shapes(&shapes);
             let conn = language.t("Connection", "连接状态");
-            let right_left = texts.iter().find(|(s, _, _)| s == conn).unwrap().1.left() - 12.;
-            assert_columns_bottom_aligned(
+            let right_left = texts.iter().find(|(s, _, _)| s == conn).unwrap().1.left() - 9.;
+            assert_column_divider(
                 &shapes,
                 right_left,
                 &format!("{label} ({})", lang_name(language)),
@@ -97,8 +97,8 @@ fn debugger_right_column_has_no_overflow_overlap_or_truncation() {
                     .iter()
                     .find(|(s, _, _)| s == right_header)
                     .unwrap_or_else(|| panic!("Missing {right_header:?} at {size:?}"));
-                // The card frame starts ~12 px left of the header text.
-                let right_card_left = right_header_rect.left() - 12.;
+                // The heading has a 3 px accent and a 6 px gap.
+                let right_card_left = right_header_rect.left() - 9.;
 
                 // Left-column interface table labels must never bleed across into the right column.
                 for (rendered, rect, _) in &texts {
@@ -117,11 +117,7 @@ fn debugger_right_column_has_no_overflow_overlap_or_truncation() {
 
                 // Right-column cards at default 1220px must show key fields untruncated.
                 if size == [1220., 790.] {
-                    assert_columns_bottom_aligned(
-                        &shapes,
-                        right_card_left,
-                        &format!("connected ({lang})"),
-                    );
+                    assert_column_divider(&shapes, right_card_left, &format!("connected ({lang})"));
                     let hero_bottoms: Vec<f32> = shapes
                         .iter()
                         .filter_map(|cs| match &cs.shape {
@@ -550,7 +546,7 @@ fn ai_activity_right_drawer_keeps_emergency_stop_visible_and_bounded() {
                     )
                 });
             // Drawer panel frame starts slightly left of its heading text.
-            let drawer_left = drawer_header_rect.left() - 12.;
+            let drawer_left = drawer_header_rect.left() - 9.;
             let central_overflows: Vec<String> = shapes
                 .iter()
                 .filter_map(|clipped| {

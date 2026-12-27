@@ -212,29 +212,27 @@ pub fn nav_button(
         let surface = ui.visuals().window_fill;
         let focused = response.has_focus();
         let over = response.hovered();
+        let radius = f32::from(super::RADIUS_SM);
         if selected {
-            let active_bg = if ui.visuals().dark_mode {
-                Color32::from_rgb(9, 71, 113)
-            } else {
-                Color32::from_rgb(226, 232, 242)
-            };
-            painter.rect_filled(rect, 0., active_bg);
+            let weight = if ui.visuals().dark_mode { 0.19 } else { 0.11 };
+            let active_bg = surface.lerp_to_gamma(ink.marker, weight);
+            painter.rect_filled(rect, radius, active_bg);
             painter.rect_filled(
-                Rect::from_min_size(rect.left_top(), egui::vec2(2., rect.height())),
-                0.,
+                Rect::from_min_size(rect.left_top(), egui::vec2(3., rect.height())),
+                1.,
                 ink.marker,
             );
         } else if over || focused {
             painter.rect_filled(
                 rect,
-                0.,
+                radius,
                 surface.lerp_to_gamma(ui.visuals().text_color(), 0.06),
             );
         }
         if focused {
             painter.rect_stroke(
                 rect,
-                0.,
+                radius,
                 Stroke::new(1_f32, ink.marker),
                 egui::StrokeKind::Inside,
             );

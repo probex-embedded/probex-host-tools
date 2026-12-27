@@ -13,7 +13,7 @@ pub use chrome::{handle_window_drag, window_controls};
 pub use helpers::{clock_range, clock_selector, copy_button, selected_clock};
 pub use tokens::{SemanticPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM};
 
-pub const CONTROL_HEIGHT: f32 = 25.;
+pub const CONTROL_HEIGHT: f32 = 26.;
 
 pub fn fit_window_to_display(ctx: &egui::Context, previous: &mut Option<(egui::Vec2, f32)>) {
     let monitor = ctx.input(|input| {
@@ -145,63 +145,24 @@ pub fn align_controls(ctx: &egui::Context) {
     }
 }
 
-fn card_inner<T>(
-    ui: &mut Ui,
-    title: &str,
-    target_bottom: Option<f32>,
-    draw: impl FnOnce(&mut Ui) -> T,
-) -> (T, f32) {
-    let visuals = ui.visuals().clone();
-    let mut natural_bottom = 0_f32;
-    let frame = Frame::new()
-        .fill(visuals.window_fill)
-        .corner_radius(CornerRadius::same(RADIUS_MD))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let spacing = ui.spacing().item_spacing;
-            ui.spacing_mut().item_spacing.y = 0.;
-            if !title.is_empty() {
-                let header = Frame::new()
-                    .fill(visuals.faint_bg_color)
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(title)
-                                .size(11.5)
-                                .strong()
-                                .color(visuals.strong_text_color()),
-                        );
-                    });
-                let rect = header.response.rect;
-                ui.painter()
-                    .hline(rect.x_range(), rect.bottom(), visuals.window_stroke);
-            }
-            Frame::new()
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing = spacing;
-                    let value = draw(ui);
-                    natural_bottom = ui.min_rect().bottom() + 8.0;
-                    if let Some(target) = target_bottom.filter(|&target| target > natural_bottom) {
-                        ui.expand_to_include_y(target - 8.0);
-                    }
-                    value
-                })
-                .inner
-        });
-    ui.painter().rect_stroke(
-        frame.response.rect,
-        CornerRadius::same(RADIUS_MD),
-        visuals.window_stroke,
-        StrokeKind::Inside,
-    );
-    (frame.inner, natural_bottom)
+pub fn heading(ui: &mut Ui, title: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 18.;
+        ui.spacing_mut().item_spacing.x = 6.;
+        let (bar, _) = ui.allocate_exact_size(vec2(3., 14.), Sense::hover());
+        ui.painter()
+            .rect_filled(bar, 1., ui.visuals().hyperlink_color);
+        ui.label(
+            RichText::new(title)
+                .size(13.5)
+                .strong()
+                .color(ui.visuals().strong_text_color()),
+        );
+    });
 }
 
 pub fn card<T>(ui: &mut Ui, title: &str, draw: impl FnOnce(&mut Ui) -> T) -> T {
-    card_inner(ui, title, None, draw).0
+    card_to_bottom(ui, title, None, draw).0
 }
 
 pub fn card_to_bottom<T>(
@@ -210,7 +171,26 @@ pub fn card_to_bottom<T>(
     target_bottom: Option<f32>,
     draw: impl FnOnce(&mut Ui) -> T,
 ) -> (T, f32) {
-    card_inner(ui, title, target_bottom, draw)
+    ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        if !title.is_empty() {
+            heading(ui, title);
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                ui.min_rect().bottom() + 2.,
+                ui.visuals().window_stroke,
+            );
+            ui.add_space(3.);
+        }
+        let value = draw(ui);
+        ui.add_space(2.);
+        let bottom = ui.min_rect().bottom();
+        if let Some(target) = target_bottom.filter(|&target| target > bottom) {
+            ui.expand_to_include_y(target);
+        }
+        (value, bottom)
+    })
+    .inner
 }
 
 pub fn tile_grid(
@@ -615,7 +595,7 @@ fn columns_inner(
         draw(1, None, ui);
         return None;
     }
-    let gap = 8.;
+    let gap = 22.;
     let room = (available - gap).max(0.);
     let left = (room * left_fraction).round();
     let right = (room - left).max(0.);
@@ -639,6 +619,14 @@ fn columns_inner(
         let nat_bottom = draw(index, target_bottom, &mut child);
         natural_max_height = natural_max_height.max((nat_bottom - top_left.y).max(0.));
         max_height = max_height.max(child.min_rect().height());
+    }
+    if max_height > 4. {
+        let divider_x = top_left.x + left + (gap * 0.5).floor();
+        ui.painter().vline(
+            divider_x,
+            top_left.y..=(top_left.y + max_height),
+            ui.visuals().window_stroke,
+        );
     }
     ui.advance_cursor_after_rect(Rect::from_min_size(top_left, vec2(available, max_height)));
     Some(natural_max_height)
@@ -702,61 +690,4 @@ pub fn draw_chip(ui: &Ui, center: Pos2, color: Color32) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::{RawInput, ViewportCommand, ViewportId};
-
-    #[test]
-    fn auto_sized_toolbar_badge_keeps_connection_text() {
-        let ctx = egui::Context::default();
-        let output = ctx.run(RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(0., CONTROL_HEIGHT),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            badge(ui, "Connected", Color32::GREEN);
-                        },
-                    );
-                });
-            });
-        });
-        assert!(output.shapes.iter().any(|s| matches!(&s.shape,
-            egui::Shape::Text(t) if t.galley.job.text == "Connected" && !t.galley.elided)));
-    }
-
-    #[test]
-    fn window_fits_after_a_dpi_change_and_keeps_manual_resizes() {
-        let ctx = egui::Context::default();
-        let mut previous = None;
-        let mut frame = |scale, monitor, size| {
-            let mut input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                ..Default::default()
-            };
-            let viewport = input.viewports.get_mut(&ViewportId::ROOT).unwrap();
-            viewport.native_pixels_per_point = Some(scale);
-            viewport.monitor_size = Some(monitor);
-            ctx.run(input, |ctx| fit_window_to_display(ctx, &mut previous))
-                .viewport_output
-                .remove(&ViewportId::ROOT)
-                .unwrap()
-                .commands
-        };
-        let initial = vec2(1220., 790.);
-        assert_eq!(
-            frame(1., vec2(1920., 1080.), initial),
-            vec![ViewportCommand::MinInnerSize(vec2(720., 460.))]
-        );
-        let monitor = vec2(960., 540.);
-        assert_eq!(
-            frame(2., monitor, initial),
-            vec![
-                ViewportCommand::MinInnerSize(vec2(720., 404.)),
-                ViewportCommand::InnerSize(vec2(936., 476.)),
-            ]
-        );
-        assert!(frame(2., monitor, vec2(820., 440.)).is_empty());
-    }
-}
+mod tests;

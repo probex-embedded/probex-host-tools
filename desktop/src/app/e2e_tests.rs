@@ -9,6 +9,7 @@ mod layout;
 mod packs;
 mod safety;
 pub(crate) mod tcp;
+mod themes;
 
 pub(super) fn mock_app(ctx: &egui::Context) -> App {
     mock_app_with_settings(ctx, None)

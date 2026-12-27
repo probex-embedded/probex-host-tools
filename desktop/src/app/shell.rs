@@ -67,7 +67,7 @@ impl App {
                         bottom: 4,
                     }),
             )
-            .exact_width(if compact { 46. } else { 154. })
+            .exact_width(if compact { 46. } else { 168. })
             .resizable(false)
             .show(ctx, |ui| {
                 ui.visuals_mut().window_fill = chrome;

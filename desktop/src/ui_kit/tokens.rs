@@ -2,9 +2,9 @@
 
 use super::*;
 
-pub const RADIUS_SM: u8 = 2;
-pub const RADIUS_MD: u8 = 2;
-pub const RADIUS_LG: u8 = 6;
+pub const RADIUS_SM: u8 = 3;
+pub const RADIUS_MD: u8 = 5;
+pub const RADIUS_LG: u8 = 8;
 
 #[derive(Clone, Copy)]
 pub struct SemanticPalette {
@@ -19,16 +19,16 @@ impl SemanticPalette {
         if visuals.dark_mode {
             Self {
                 primary: visuals.hyperlink_color,
-                success: Color32::from_rgb(78, 196, 122),
-                warning: Color32::from_rgb(226, 166, 62),
-                danger: Color32::from_rgb(232, 108, 108),
+                success: Color32::from_rgb(63, 185, 122),
+                warning: Color32::from_rgb(224, 159, 62),
+                danger: Color32::from_rgb(229, 107, 115),
             }
         } else {
             Self {
                 primary: visuals.hyperlink_color,
-                success: Color32::from_rgb(24, 118, 60),
-                warning: Color32::from_rgb(154, 92, 10),
-                danger: Color32::from_rgb(164, 34, 34),
+                success: Color32::from_rgb(27, 122, 73),
+                warning: Color32::from_rgb(154, 86, 12),
+                danger: Color32::from_rgb(172, 42, 52),
             }
         }
     }
@@ -105,7 +105,7 @@ fn contrast_ratio(a: Color32, b: Color32) -> f64 {
                 ((s + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.722 * linear(color.b())
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
     }
     let a = luminance(a);
     let b = luminance(b);
@@ -118,6 +118,13 @@ mod tests {
     use crate::shared::prefs::{Language, Theme};
 
     #[test]
+    fn reference_contrast_ratios_and_blue_button_ink() {
+        assert!((contrast_ratio(Color32::BLACK, Color32::WHITE) - 21.).abs() < 1e-6);
+        assert!((contrast_ratio(Color32::BLACK, Color32::BLUE) - 2.444).abs() < 1e-6);
+        assert_eq!(best_text_color(Color32::BLUE), Color32::WHITE);
+    }
+
+    #[test]
     fn all_themes_semantic_buttons_meet_wcag_aa_contrast() {
         for theme in [
             Theme::Warm,
@@ -127,6 +134,16 @@ mod tests {
             Theme::Contrast,
         ] {
             let visuals = theme.visuals();
+            for background in [visuals.panel_fill, visuals.window_fill] {
+                assert!(
+                    contrast_ratio(background, visuals.strong_text_color()) >= 4.5,
+                    "{theme:?}: heading text"
+                );
+                assert!(
+                    contrast_ratio(background, visuals.hyperlink_color) >= 3.,
+                    "{theme:?}: heading accent"
+                );
+            }
             let colors = SemanticPalette::from_visuals(&visuals);
             for fill in [
                 colors.primary,

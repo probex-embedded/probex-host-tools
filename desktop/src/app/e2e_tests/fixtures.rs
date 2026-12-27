@@ -229,35 +229,18 @@ pub(super) fn lang_name(language: Language) -> &'static str {
     }
 }
 
-pub(super) fn assert_columns_bottom_aligned(
+pub(super) fn assert_column_divider(
     shapes: &[egui::epaint::ClippedShape],
     right_col_left: f32,
     label: &str,
 ) {
-    let cards: Vec<_> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r)
-                if r.stroke.width > 0. && r.rect.width() > 260. && r.rect.left() >= 154. =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .collect();
-    let left_bottom = cards
-        .iter()
-        .filter(|r| r.left() < right_col_left - 2.)
-        .map(|r| r.bottom())
-        .fold(f32::NEG_INFINITY, f32::max);
-    let right_bottom = cards
-        .iter()
-        .filter(|r| r.left() >= right_col_left - 2.)
-        .map(|r| r.bottom())
-        .fold(f32::NEG_INFINITY, f32::max);
+    let divider_x = right_col_left - 11.;
     assert!(
-        (left_bottom - right_bottom).abs() <= 0.5,
-        "{label}: column bottoms misaligned left={left_bottom:.1}, right={right_bottom:.1}"
+        shapes.iter().any(|cs| matches!(&cs.shape,
+            egui::Shape::LineSegment {points:[a,b],stroke} if a.x == b.x &&
+            (a.x-divider_x).abs() <= 1. && b.y-a.y > 40. && stroke.width > 0.
+        )),
+        "{label}: expected a vertical divider near {divider_x}"
     );
 }
 

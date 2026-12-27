@@ -7,7 +7,7 @@ use super::*;
 use crate::shared::{
     probe_host::ProbeHardware,
     standalone::test_support::{
-        assert_columns_bottom_aligned, collect_overflows, cycle_themes, render_settled, test_ctx,
+        assert_section_columns, collect_overflows, cycle_themes, render_settled, test_ctx,
     },
     standalone::UtilitySheet,
 };
@@ -139,10 +139,10 @@ fn fpga_layout_has_zero_overflow_on_boards_and_xvc_across_languages_and_sizes() 
                     violations.join("\n")
                 );
                 if size[0] >= 1040. {
-                    let right_col_left = size[0] * 0.57;
-                    assert_columns_bottom_aligned(
+                    let divider_x = size[0] * 0.57;
+                    assert_section_columns(
                         &shapes,
-                        right_col_left,
+                        divider_x,
                         &format!("fpga-{tab:?}-{language:?}-{}x{}", size[0], size[1]),
                     );
                 }
@@ -204,6 +204,8 @@ fn fpga_layout_has_zero_overflow_on_boards_and_xvc_across_languages_and_sizes() 
         shell.tool.prefs.theme = theme;
         kit::configure(&ctx, theme.visuals());
         let shapes = render_settled(&mut shell, &ctx, [1040., 700.]);
-        assert!(!shapes.is_empty());
+        let errors = collect_overflows(&shapes, 1040.);
+        assert!(errors.is_empty(), "{theme:?}: {errors:?}");
+        assert_section_columns(&shapes, 1040. * 0.57, &format!("{theme:?}"));
     }
 }

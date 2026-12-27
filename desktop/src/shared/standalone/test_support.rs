@@ -54,40 +54,36 @@ pub fn collect_overflows(shapes: &[egui::epaint::ClippedShape], screen_right: f3
     violations
 }
 
-pub fn assert_columns_bottom_aligned(
-    shapes: &[egui::epaint::ClippedShape],
-    right_col_left: f32,
-    label: &str,
-) {
-    let cards: Vec<_> = shapes
+pub fn assert_section_columns(shapes: &[egui::epaint::ClippedShape], expected_x: f32, label: &str) {
+    let [top, bottom] = shapes
         .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r)
-                if r.stroke.width > 0.
-                    && r.rect.left() >= 10.
-                    && r.rect.top() >= 60.
-                    && r.rect.width() > 220.
-                    && r.rect.width() < right_col_left * 1.4 =>
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::LineSegment {
+                points: [a, b],
+                stroke,
+            } if a.x == b.x
+                && (a.x - expected_x).abs() < 18.
+                && b.y - a.y > 100.
+                && stroke.width > 0. =>
             {
-                Some(r.rect)
+                Some([*a, *b])
             }
             _ => None,
         })
-        .collect();
-    let left_bottom = cards
-        .iter()
-        .filter(|r| r.left() < right_col_left - 2.)
-        .map(|r| r.bottom())
-        .fold(f32::NEG_INFINITY, f32::max);
-    let right_bottom = cards
-        .iter()
-        .filter(|r| r.left() >= right_col_left - 2.)
-        .map(|r| r.bottom())
-        .fold(f32::NEG_INFINITY, f32::max);
-    assert!(
-        (left_bottom - right_bottom).abs() <= 0.5,
-        "{label}: column bottoms misaligned left={left_bottom:.1}, right={right_bottom:.1}"
-    );
+        .unwrap_or_else(|| panic!("{label}: missing column divider near {expected_x}"));
+    let mut sides = [false; 2];
+    for cs in shapes {
+        if let egui::Shape::Rect(r) = &cs.shape {
+            if r.rect.size() == egui::vec2(3., 14.) && r.rect.top() >= top.y {
+                assert!(
+                    r.rect.bottom() <= bottom.y,
+                    "{label}: divider ends before group heading"
+                );
+                sides[usize::from(r.rect.left() > top.x)] = true;
+            }
+        }
+    }
+    assert_eq!(sides, [true, true], "{label}: missing group headings");
 }
 
 pub fn cycle_themes() -> [Theme; 5] {

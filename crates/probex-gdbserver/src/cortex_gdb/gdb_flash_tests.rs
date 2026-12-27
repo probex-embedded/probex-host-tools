@@ -223,6 +223,12 @@ impl TunnelTransport for Debugger {
             (3, 4) => {
                 let address = u32::from_le_bytes(req[5..9].try_into().unwrap());
                 if address == DHCSR {
+                    if req[13] & 4 != 0 && mem.cpuid == 0x410fc241 {
+                        let comparator = mem.data(FP_CTRL + 8, 4);
+                        if comparator[0] & 1 == 0 {
+                            mem.regs[15] += 2;
+                        }
+                    }
                     if mem.bytes.contains_key(&DHCSR) {
                         let control = u32::from(req[13]);
                         mem.store(DHCSR, &(control | ((control & 2) << 16)).to_le_bytes());
@@ -269,6 +275,14 @@ impl TunnelTransport for Debugger {
                     response[6..10].copy_from_slice(&req[9..13]);
                     response[20] = 2; // DHCSR.S_HALT
                     response[22..26].copy_from_slice(&mem.data(DFSR, 4));
+                    if req[1] == 4 {
+                        self.1
+                            .as_ref()
+                            .unwrap()
+                            .lock()
+                            .unwrap()
+                            .push((4, mem.regs[15]));
+                    }
                     if matches!(req[1], 7 | 8) {
                         let argument = u32::from_le_bytes(req[13..17].try_into().unwrap());
                         self.1
@@ -277,7 +291,12 @@ impl TunnelTransport for Debugger {
                             .lock()
                             .unwrap()
                             .push((req[1], argument));
-                        if (req[1], argument) == (7, 0x3000) || (req[1], argument) == (8, 5) {
+                        // Simulate slot exhaustion on the second install at 0x1200.
+                        let rearm_failed = req[1] == 7 && argument == 0x1200 && req[9] == 5;
+                        if rearm_failed
+                            || (req[1], argument) == (7, 0x3000)
+                            || (req[1], argument) == (8, 5)
+                        {
                             response[3] = FirmwareStatus::Unavailable as u8;
                         } else {
                             response[30] = if req[1] == 7 { req[17] } else { 1 };
@@ -1448,6 +1467,118 @@ fn rsp_native_points_are_removed_by_token_on_clear_and_disconnect() {
     );
 }
 
+fn fpb_step_session(commands: &[&str]) -> (Result<Ended, String>, Vec<(u8, u32)>) {
+    let target = Target::new(settings("Cortex-M0+", None, ""), None, None, vec![]).unwrap();
+    let log = PointLog::default();
+    let mut regs = [0; 128];
+    regs[15] = 0x1001;
+    let mem = Arc::new(Mutex::new(TargetMemory {
+        bytes: BTreeMap::new(),
+        regs,
+        loader: None,
+        cpuid: 0x410c_c601,
+        erases: vec![],
+        checks: vec![],
+    }));
+    let mut session = Session::new(Box::new(Debugger(mem, Some(log.clone()))));
+    session.init().unwrap();
+    let arm = Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None);
+    let mut client = Client::default();
+    for cmd in commands {
+        client
+            .commands
+            .get_mut()
+            .extend(rsp::encode(cmd.as_bytes()));
+    }
+    let result = target.serve_arm(arm, &mut client, |_| {}, |_| {});
+    let events = log.lock().unwrap().clone();
+    (result, events)
+}
+
+#[test]
+fn fpb_step_suspends_only_the_current_execute_point_once() {
+    for step in ["s", "vCont;s", "vCont;s:1"] {
+        let (result, events) =
+            fpb_step_session(&["Z1,1000,2", "Z1,1002,2", step, "?", "z1,1000,2", "D"]);
+        result.unwrap();
+        assert_eq!(
+            events,
+            [
+                (7, 0x1000),
+                (7, 0x1002),
+                (8, 2),
+                (4, 0x1001),
+                (7, 0x1000),
+                (8, 6),
+                (8, 3)
+            ]
+        );
+    }
+}
+
+#[test]
+fn fpb_step_honors_explicit_pc_and_leaves_other_points_armed() {
+    let (result, events) = fpb_step_session(&["Z1,1000,2", "s1002", "D"]);
+    result.unwrap();
+    assert_eq!(events, [(7, 0x1000), (4, 0x1002), (8, 2)]);
+}
+
+#[test]
+fn fpb_step_rejects_stale_token_before_execution() {
+    // The simulated probe reports token 5 as stale.
+    let (result, events) = fpb_step_session(&[
+        "Z1,1002,2",
+        "Z1,1004,2",
+        "Z1,1006,2",
+        "Z1,1000,2",
+        "s",
+        "c",
+        "D",
+    ]);
+    assert!(matches!(result, Err(e) if e.contains("Stale FPB")));
+    assert!(!events.iter().any(|op| op.0 == 4));
+}
+
+#[test]
+fn fpb_step_failed_rearm_ends_session_without_replaying_step() {
+    let (result, events) = fpb_step_session(&["Z1,1200,2", "s1200", "s", "c", "D"]);
+    assert!(matches!(result, Err(e) if e.contains("Failed to rearm")));
+    assert_eq!(events, [(7, 0x1200), (8, 2), (4, 0x1200), (7, 0x1200)]);
+}
+
+#[test]
+fn fpb_step_legacy_rearms_and_restores_the_original_comparator() {
+    let target = Target::new(settings("Cortex-M4", None, ""), None, None, vec![]).unwrap();
+    let mut mem = TargetMemory {
+        bytes: BTreeMap::new(),
+        regs: [0; 128],
+        loader: None,
+        cpuid: 0x410f_c241,
+        erases: vec![],
+        checks: vec![],
+    };
+    mem.regs[15] = 0x1000;
+    mem.store(FP_CTRL, &0x11u32.to_le_bytes());
+    mem.store(FP_CTRL + 8, &0x40u32.to_le_bytes());
+    let mem = Arc::new(Mutex::new(mem));
+    let mut session = Session::new(Box::new(Debugger(mem.clone(), None)));
+    session.init().unwrap();
+    let arm = Arm::from_session(session, 1_000_000, ArmLink::Swd, 0, None);
+    let mut client = Client::default();
+    for cmd in ["Z1,1000,2", "s", "me0002008,4", "D"] {
+        client
+            .commands
+            .get_mut()
+            .extend(rsp::encode(cmd.as_bytes()));
+    }
+    target.serve_arm(arm, &mut client, |_| {}, |_| {}).unwrap();
+    let packet = rsp::encode(b"01100040");
+    assert!(client.replies.windows(packet.len()).any(|w| w == packet));
+    let mem = mem.lock().unwrap();
+    assert_eq!(mem.regs[15], 0x1002);
+    assert_eq!(mem.data(FP_CTRL + 8, 4), 0x40u32.to_le_bytes());
+}
+
 #[test]
 fn rsp_native_reset_unavailable_and_stale_tokens() {
     let target = Target::new(
@@ -2035,7 +2166,7 @@ fn swd_monitor_hil() {
                     staged: Default::default(),
                     breakpoints: Default::default(),
                     fpb_owned: false,
-                    watch_error: false,
+                    point_error: false,
                     software: Default::default(),
                     hit: None,
                 };

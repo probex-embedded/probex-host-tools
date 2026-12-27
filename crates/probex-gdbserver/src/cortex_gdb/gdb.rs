@@ -185,7 +185,7 @@ impl Target {
                 staged: flash::Transaction::default(),
                 breakpoints: BTreeMap::new(),
                 fpb_owned: false,
-                watch_error: false,
+                point_error: false,
                 software: Default::default(),
                 hit: None,
             };
@@ -237,7 +237,7 @@ struct Remote<'a, 'wire> {
     staged: flash::Transaction,
     breakpoints: BTreeMap<(u8, u32, u16), Point>,
     fpb_owned: bool,
-    watch_error: bool,
+    point_error: bool,
     software: points::Session,
     hit: Option<u32>,
 }
@@ -367,7 +367,7 @@ impl Remote<'_, '_> {
                             last_stop.to_owned()
                         } else {
                             match self.command(command) {
-                                Err(error) if self.software.active() || self.watch_error => {
+                                Err(error) if self.software.active() || self.point_error => {
                                     return Err(error)
                                 }
                                 Ok(Some(reply)) => {
@@ -464,7 +464,7 @@ impl Remote<'_, '_> {
         }
         // A failed native operation must end the session before another resume.
         // Session cleanup still owns all outstanding tokens and Flash backups.
-        self.watch_error = true;
+        self.point_error = true;
         for &(kind, address, size) in &watches {
             self.breakpoint(kind, address, size, false)?;
         }
@@ -477,7 +477,7 @@ impl Remote<'_, '_> {
                 return Err("Failed to reinstall DWT watchpoint after Flash update".into());
             }
         }
-        self.watch_error = false;
+        self.point_error = false;
         result
     }
 
@@ -496,28 +496,56 @@ impl Remote<'_, '_> {
     }
 
     fn move_fpb(&mut self, old: u32, new: u32, step: bool) -> Result<u32, String> {
-        self.software.uncertain = true;
-        self.breakpoint(ArmPointKind::Execute, old, 2, false)?;
+        // Do not accept another run command after an uncertain removal,
+        // step or reinstallation. Session teardown cleans up remaining points.
+        self.point_error = true;
+        let key = (ArmPointKind::Execute as u8, old, 2);
+        let point = *self.breakpoints.get(&key).ok_or("Missing FPB breakpoint")?;
+        if matches!(
+            point,
+            Point::Native {
+                installed: false,
+                ..
+            }
+        ) {
+            return Err("Unconfirmed FPB breakpoint".into());
+        }
+        let removed = self.remove_point(point)?;
+        self.breakpoints.remove(&key);
+        if !removed {
+            return Err("Stale FPB breakpoint".into());
+        }
         let cause = if step { self.arm.step_with_dfsr()? } else { 0 };
         if !self.breakpoint(ArmPointKind::Execute, new, 2, true)? {
-            return Err("Failed to rearm automatic FPB".into());
+            return Err("Failed to rearm FPB breakpoint".into());
         }
-        self.software.uncertain = false;
+        self.point_error = false;
         Ok(cause)
     }
 
-    fn hardware_step(&mut self) -> Result<Option<u32>, String> {
+    fn hardware_step(&mut self, single_step: bool) -> Result<Option<u32>, String> {
         if self.software.uncertain {
             return Err("Uncertain breakpoint state".into());
         }
-        if let Some(pc) = self.hit {
-            if self.arm.regs(&[Reg::Read(15)])?[0] & !1 != pc {
-                self.hit = None;
-            } else if self.software.auto_hw.contains(&pc) {
-                self.hit = None;
+        // Explicit Z1 stops need not populate the Flash hit cache. The
+        // client may also have changed PC since the last stop.
+        let execute = ArmPointKind::Execute as u8;
+        if self.hit.is_none() && !(single_step && self.breakpoints.keys().any(|k| k.0 == execute)) {
+            return Ok(None);
+        }
+        let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
+        if self.hit != Some(pc) {
+            self.hit = None;
+        }
+        let automatic = self.software.auto_hw.contains(&pc);
+        if single_step && self.breakpoints.contains_key(&(execute, pc, 2))
+            || automatic && self.hit.is_some()
+        {
+            self.hit = None;
+            if automatic {
                 self.software.heat.hit(pc, false);
-                return self.move_fpb(pc, pc, true).map(Some);
             }
+            return self.move_fpb(pc, pc, true).map(Some);
         }
         Ok(None)
     }
@@ -553,7 +581,7 @@ impl Remote<'_, '_> {
                 return Ok(self.stop_reply(cause));
             }
         }
-        if let Some(cause) = self.hardware_step()? {
+        if let Some(cause) = self.hardware_step(true)? {
             return Ok(self.stop_reply(cause));
         }
         let hit = self.hit;
@@ -586,7 +614,7 @@ impl Remote<'_, '_> {
 
     fn continue_target(&mut self) -> Result<Option<String>, String> {
         if self.target.software.is_some() {
-            if let Some(cause) = self.hardware_step()? {
+            if let Some(cause) = self.hardware_step(false)? {
                 if cause & 31 != 1 {
                     return Ok(Some(self.stop_reply(cause)));
                 }
@@ -997,9 +1025,12 @@ impl Remote<'_, '_> {
         }
         Ok(true)
     }
-    fn remove_point(&mut self, point: Point) -> Result<(), String> {
+    /// A stale native token is already gone for cleanup, but cannot authorize a step.
+    fn remove_point(&mut self, point: Point) -> Result<bool, String> {
         match point {
-            Point::Legacy { register, original } => self.arm.write_word(register, original),
+            Point::Legacy { register, original } => {
+                self.arm.write_word(register, original).map(|()| true)
+            }
             Point::Native {
                 token: point_id, ..
             } => {
@@ -1009,7 +1040,7 @@ impl Remote<'_, '_> {
                 if (!gone && r.status != FirmwareStatus::Ok) || r.cleanup != FirmwareStatus::Ok {
                     return Err(format!("Native removal failed: {r:?}"));
                 }
-                Ok(())
+                Ok(!gone)
             }
         }
     }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ProbeX SPI NOR Programmer
+Name[zh_CN]=ProbeX SPI NOR 烧录器
+Comment=Read, program and verify SPI NOR flash
+Comment[zh_CN]=读取、烧录和校验 SPI NOR 闪存
+Exec=probex-spi-programmer
+Icon=probex-spi-programmer
+Terminal=false
+Categories=Development;Electronics;
+StartupWMClass=probex-spi-programmer

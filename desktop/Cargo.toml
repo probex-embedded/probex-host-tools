@@ -59,6 +59,8 @@ nix = { version = "0.31", features = ["net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-text = "21"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 ttf-parser = "0.25"
 
 [target.'cfg(windows)'.build-dependencies]

@@ -180,10 +180,17 @@ impl SessionEngine {
                 payload,
                 respond_to,
             } => {
-                let result = self
-                    .core_session
-                    .raw_tunnel_exchange(tunnel, instance, &payload)
-                    .map_err(SessionError::from);
+                let result = if self.mode == super::SessionMode::Control
+                    && tunnel == 0
+                    && instance == 0
+                    && payload.first() == Some(&1)
+                {
+                    self.core_session.init_control_proxy()
+                } else {
+                    self.core_session
+                        .raw_tunnel_exchange(tunnel, instance, &payload)
+                }
+                .map_err(SessionError::from);
                 let _ = respond_to.send(result);
                 None
             }

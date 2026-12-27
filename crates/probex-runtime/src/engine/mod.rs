@@ -64,6 +64,7 @@ pub use session::{ControlHolder, LeaseGrant, Operation, ProbeSession, ProbeState
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMode {
+    Control,
     Riscv,
     ArmSwd,
     ArmJtag,

@@ -3,6 +3,8 @@
 //! Stateful device operations that need one uninterrupted claim across callbacks.
 //! Keep the transport private. A daemon claim owns its lease until the port drops.
 
+pub mod swo;
+
 use probex_core::{
     CortexWire, ElectricalCapabilities, ElectricalStatus, FlashLoader, FlashPhase, JtagTunnelInfo,
     ProberError, Session, TunnelTransport,
@@ -42,7 +44,7 @@ impl RuntimeClient {
         mut observe: impl FnMut(&[u8]) -> bool,
     ) -> Result<Option<probex_core::SwoReport>, ClientError> {
         use std::io::Write;
-        let mut session = self.device_session(probe)?;
+        let mut session = self.swo_session(probe)?;
         let mut output = None;
         let mut started = None;
         map_err(

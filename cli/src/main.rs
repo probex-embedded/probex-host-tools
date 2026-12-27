@@ -711,6 +711,35 @@ fn run_dev(args: &[OsString]) -> Result<(), Failure> {
 }
 
 fn run(cli: &Cli) -> Result<(), Failure> {
+    if let Some(Command::Swo { action }) = &cli.command {
+        #[cfg(feature = "cortex-m")]
+        let invalid = cli.transport.is_some_and(|v| v != Wire::Swd)
+            || cli.ap.unwrap_or(0) != 0
+            || cli.trustzone_disabled;
+        #[cfg(not(feature = "cortex-m"))]
+        let invalid = cli.transport.is_some();
+        if invalid || cli.observe || cli.mode != Mode::Direct || cli.hart != 0 {
+            return Err(Failure::usage(
+                "SWO requires direct control, SWD AP0 and no JTAG",
+            ));
+        }
+        if matches!(
+            action,
+            swo::Swo::Preview { .. }
+                | swo::Swo::Capture {
+                    configure_stm32f103ze: true,
+                    ..
+                }
+        ) && cli
+            .device
+            .as_ref()
+            .is_some_and(|d| !d.eq_ignore_ascii_case("STM32F103ZE"))
+        {
+            return Err(Failure::usage(
+                "SWO target configuration requires STM32F103ZE",
+            ));
+        }
+    }
     if let Some(Command::Dev { args }) = &cli.command {
         return run_dev(args);
     }

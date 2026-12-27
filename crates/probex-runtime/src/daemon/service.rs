@@ -488,6 +488,34 @@ impl RuntimeService {
                     config.clone(),
                 )
             }
+            IpcRequest::AttachControl {
+                probe_selector,
+                kind,
+            } => {
+                let policy = self.policy.read().unwrap().clone();
+                policy::authorize(principal, &policy, request, &[])?;
+                if *kind != LeaseKind::Human {
+                    return Err(DaemonError::PermissionDenied {
+                        reason: "Control tunnels require a Human lease".into(),
+                    });
+                }
+                let session = self
+                    .client
+                    .attach_control(probe_selector)
+                    .map_err(client_error)?;
+                let result = self.store_advanced(
+                    principal,
+                    client,
+                    probe_selector,
+                    session,
+                    SessionMode::Control,
+                    probex_proto::TransportType::Jtag4Wire,
+                    0,
+                    LeaseType::Control,
+                    serde_json::json!(session),
+                );
+                self.rollback_advanced_on_error(session, result)
+            }
             IpcRequest::AttachRaw {
                 probe_selector,
                 transport,
@@ -2120,6 +2148,7 @@ fn rpc_probe_selector(
     let direct = matches!(
         operation,
         "swo_capabilities"
+            | "swo_discovery"
             | "spi_capabilities"
             | "spi_execute"
             | "spi_execute_into"
@@ -2213,6 +2242,7 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "arm_rtt_channels"
         | "arm_rtt_read"
         | "swo_capabilities"
+        | "swo_discovery"
         | "spi_capabilities"
         | "gpio_capabilities"
         | "status_led_brightness"
@@ -2293,6 +2323,7 @@ fn rpc_mutates(operation: &str) -> bool {
             | "arm_rtt_channels"
             | "arm_rtt_read"
             | "swo_capabilities"
+            | "swo_discovery"
             | "spi_capabilities"
             | "gpio_capabilities"
             | "status_led_brightness"
@@ -3269,6 +3300,11 @@ mod tests {
             Some(Operation::ProbeStatus)
         );
         assert!(!rpc_mutates("swo_capabilities"));
+        assert!(!rpc_mutates("swo_discovery"));
+        assert_eq!(
+            rpc_operation("swo_discovery"),
+            rpc_operation("swo_capabilities")
+        );
     }
 
     #[test]

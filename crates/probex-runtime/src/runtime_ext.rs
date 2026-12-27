@@ -1248,6 +1248,19 @@ impl RuntimeClient {
         map_err(session.arm_swo_capabilities().map_err(SessionError::from))
     }
 
+    pub fn swo_discovery(&self, probe: &str) -> Result<Option<crate::SwoDiscovery>, ClientError> {
+        #[cfg(unix)]
+        if let ClientBackend::Daemon(client) = &self.backend {
+            return daemon_rpc(client, "swo_discovery", serde_json::json!({"probe":probe}));
+        }
+        let mut session = map_err(map_live(self, "swo_discovery")?.open_one_shot_control(probe))?;
+        map_err(
+            session
+                .arm_swo_capabilities_with_rates()
+                .map_err(SessionError::from),
+        )
+    }
+
     pub fn spi_capabilities(&self, probe: &str) -> Result<Vec<SpiCapabilities>, ClientError> {
         #[cfg(unix)]
         if let ClientBackend::Daemon(client) = &self.backend {
@@ -1489,6 +1502,30 @@ impl RuntimeClient {
     // ------------------------------------------------------------------
     // Attach helpers for ARM and Raw JTAG / cJTAG modes
     // ------------------------------------------------------------------
+
+    pub(crate) fn attach_control(&self, probe: &str) -> Result<SessionId, ClientError> {
+        if !matches!(self.backend, ClientBackend::Live(_)) {
+            let response = self.clone().request_with_bulk(
+                &IpcRequest::AttachControl {
+                    probe_selector: probe.into(),
+                    kind: self.control_lease_kind()?,
+                },
+                &[],
+            )?;
+            return serde_json::from_value(response_json(response)?).map_err(serialization_error);
+        }
+        let rt = map_live(self, "attach_control")?;
+        let (resolved, usb) = map_err(rt.probe_for(probe))?;
+        // Session metadata uses the same placeholder as ARM. No wire is
+        // selected. The client's HELLO is the first actual probe command.
+        Ok(rt.spawn_session(
+            SessionMode::Control,
+            TransportType::Jtag4Wire,
+            0,
+            probex_core::Session::new(Box::new(usb)),
+            Some(describe_probe(resolved.description())),
+        ))
+    }
 
     pub fn attach_raw(
         &self,
@@ -3084,6 +3121,16 @@ impl LiveRuntime {
                 let args: RpcProbeArgs = parse_rpc_args(payload)?;
                 let mut session = map_err(self.open_one_shot_control(&args.probe))?;
                 let caps = map_err(session.arm_swo_capabilities().map_err(SessionError::from))?;
+                serde_json::to_value(caps).map_err(serialization_error)
+            }
+            "swo_discovery" => {
+                let args: RpcProbeArgs = parse_rpc_args(payload)?;
+                let mut session = map_err(self.open_one_shot_control(&args.probe))?;
+                let caps = map_err(
+                    session
+                        .arm_swo_capabilities_with_rates()
+                        .map_err(SessionError::from),
+                )?;
                 serde_json::to_value(caps).map_err(serialization_error)
             }
             "spi_capabilities" => {

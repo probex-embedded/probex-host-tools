@@ -87,6 +87,7 @@ fn request_requires_human(request: &IpcRequest) -> bool {
             | IpcRequest::PreemptControl { .. }
             | IpcRequest::ShutdownDaemon { .. }
             | IpcRequest::Shutdown { .. }
+            | IpcRequest::AttachControl { .. }
             | IpcRequest::TunnelExchange { .. }
             | IpcRequest::TunnelExchangeStream { .. }
             | IpcRequest::TunnelExchangeDeferred { .. }
@@ -216,6 +217,10 @@ mod tests {
     fn raw_tunnel_exchange_is_human_only() {
         let policy = AgentSafetyPolicy::default();
         for request in [
+            IpcRequest::AttachControl {
+                probe_selector: "any".into(),
+                kind: probex_proto::LeaseKind::Human,
+            },
             IpcRequest::TunnelExchange {
                 session: SessionId(1),
                 tunnel: 0,

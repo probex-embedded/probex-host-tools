@@ -218,7 +218,10 @@ impl App {
 }
 
 #[cfg(test)]
-pub(crate) fn test_riscv_capture(app: &mut App, runtime: probex_runtime::RuntimeClient) {
+pub(crate) fn test_riscv_capture(
+    app: &mut App,
+    runtime: impl FnOnce(crate::task_manager::CancelToken) -> probex_runtime::RuntimeClient,
+) {
     let variables = [Variable {
         name: "sample".into(),
         expression: false,
@@ -237,7 +240,7 @@ pub(crate) fn test_riscv_capture(app: &mut App, runtime: probex_runtime::Runtime
         .unwrap();
     app.direct_watch.task = Some(id);
     let config = CaptureConfig {
-        runtime,
+        runtime: runtime(cancel.clone()),
         probe: "test".into(),
         wch_target: None,
         clock: 1_000_000,
@@ -250,10 +253,8 @@ pub(crate) fn test_riscv_capture(app: &mut App, runtime: probex_runtime::Runtime
         window_ms: 1000.,
         plan: CapturePlan::new(&variables).unwrap(),
     };
-    let stopped = cancel.clone();
     let result = config.capture(cancel, |samples| {
         app.handle_watch_event(WatchEvent::Samples(id, None, samples));
-        stopped.request_cancel();
         Ok(())
     });
     app.handle_watch_event(WatchEvent::Done(id, result));

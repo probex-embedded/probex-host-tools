@@ -299,7 +299,20 @@ probex-cli --daemon off --probe any swo capabilities
 probex-cli --daemon off --probe any swo capture --baud 2000000 --itm-port 0 --output trace.swo
 ```
 
-连接多个探针时将 `any` 换成具体探针 ID。旧版守护进程可用示例中的直连模式。旧固件不支持时返回 `supported: false`。接收过程不修改目标寄存器。默认持续采集到 Ctrl-C 或手动停止（0 ms）。定时采集可指定 `--duration-ms 60000` 录制一分钟。原始数据持续写入新文件，请留意磁盘空间。遇到丢包、帧错误、DMA 或写入错误时文件可能不完整。
+连接多个探针时将 `any` 换成具体探针 ID。旧版守护进程可用示例中的直连模式。旧固件不支持时返回 `supported: false`。默认被动接收不修改目标寄存器。默认持续采集到 Ctrl-C 或手动停止（0 ms）。定时采集可指定 `--duration-ms 60000` 录制一分钟。原始数据持续写入新文件，请留意磁盘空间。遇到丢包、帧错误、DMA 或写入错误时文件可能不完整。
+
+桌面端和 CLI 按 CAPS 上限校验。宣告 RATES 时，只接受连续区间和列出的离散速率。旧固件的上限不保证区间内每个速率都可用。仅发一次 START，实际接收速率与请求值的偏差不得超过 2%。
+
+**可选临时配置**仅适用于 STM32F103ZE。芯片 ID 和容量无法单独证明封装，请核实型号及 PB3 空闲，连接 SWD AP0 和 SWO，填写实际跟踪时钟（最大 72 MHz）。桌面端勾选临时配置，预检后确认 PB3 可用。以下 CLI 采集命令显式授权写入，时钟请按实际修改。
+
+```sh
+probex-cli --daemon off swo preview --baud 2000000 --trace-clock-hz 72000000
+probex-cli --daemon off swo capture --baud 2000000 --trace-clock-hz 72000000 --configure-stm32f103ze --confirm-pb3 --itm-port 0 --output itm.swo
+```
+
+预检不写目标寄存器。TRCENA 关闭时，在 START 校验通过后才开启并读取 TPIU 原值。仅配置 ITM 端口 0，不停核，不更改 RCC、AFIO 或 ITM 锁。目标程序需自行输出数据。停止或 Ctrl-C 时按字段有条件恢复，共享跟踪门可能保持开启。复位、断连、字段冲突或强制退出可能导致恢复不完整，请核实目标状态后再试。
+
+桌面端每次尝试都会消耗 PB3 确认，取消文件选择或启动失败后需要重新预检。若仅时钟变化，停止采集并在确认身份和复位状态后尝试恢复。共享跟踪门保持开启时 CLI 返回 `trace_retained: true`。使用旧 daemon 时请更新或指定 `--daemon off`，不会自动切换到 JTAG。
 
 ---
 

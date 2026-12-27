@@ -101,7 +101,7 @@ impl TunnelTransport for Scripted {
 }
 
 fn hello() -> Vec<u8> {
-    let mut response = vec![0x01, 0x00, 1, 25, 0];
+    let mut response = vec![0x01, 0x00, 2, 0, 0];
     response.extend_from_slice(&8192u16.to_le_bytes());
     response.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
     response

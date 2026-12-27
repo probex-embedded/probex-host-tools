@@ -410,12 +410,6 @@ impl App {
                                             ui.label(target_picker::clock_label(clock));
                                         }
                                     });
-                                    if kind == 5 {
-                                        ui.weak(l.t(
-                                            "CH32X315 on PLUS was verified at 5–10 MHz.",
-                                            "PLUS 上 CH32X315 已验证 5–10 MHz。",
-                                        ));
-                                    }
                                 });
                             }
                         }

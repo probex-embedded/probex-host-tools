@@ -453,3 +453,34 @@ fn akalink_vtref_usb_hil() {
             .any(|(t, _, _)| t == language.t("Apply level", "应用电平")));
     }
 }
+
+#[test]
+fn wch_clock_details_follow_reported_rates_without_target_claims() {
+    let ctx = test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.page = Page::Debugger;
+    let probe = full_probe_info();
+    app.selected = probe.id.clone();
+    app.devices = vec![probe];
+    ctx.memory_mut(|m| m.set_everything_is_visible(true));
+    for language in [Language::English, Language::Chinese] {
+        app.prefs.language = language;
+        for hz in [500_000, 2_000_000] {
+            let mut hw = full_hardware();
+            let cap = hw.support.wch_sdi.as_mut().unwrap();
+            cap.reference_clocks_hz = vec![hz];
+            cap.recommended_hz = Some(hz);
+            app.hardware = Some(hw);
+            let texts = text_shapes(&render_settled(&mut app, &ctx, [1220., 1100.]));
+            let clock = target_picker::clock_label(hz);
+            assert!(texts
+                .iter()
+                .any(|(s, _, _)| s.starts_with("WCH SDI ·") && s.ends_with(&clock)));
+            assert!(texts.iter().any(|(s, _, _)| s == &clock));
+            assert!(!texts
+                .iter()
+                .any(|(s, _, _)| s.contains("CH32X315") || s.contains("5–10 MHz")));
+        }
+    }
+}

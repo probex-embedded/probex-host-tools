@@ -363,8 +363,8 @@ impl Board {
                 "ProbeX 使用 J2，信号电平为 3.3 V。取下五个调试跳帽以隔离板载 FT2232HL，并连接 GND。",
             )),
             (Self::Plus, Mode::Uart) => Some(l.t(
-                "ProbeX PLUS uses UART1 on PY07/PY06. The reference build is fixed at 3.3 V.",
-                "ProbeX PLUS 使用 PY07/PY06 的 UART1；参考版固定 3.3 V。",
+                "UART1 (3.3 V fixed): PY07 (TXD, P5-5) → target RXD, PY06 (RXD, P5-3) ← target TXD. Connect GND (P5-6).",
+                "UART1 固定为 3.3 V。PY07（TXD，P5-5）接目标 RXD，PY06（RXD，P5-3）接目标 TXD。P5-6 接目标地。",
             )),
             (Self::Plus, _) => Some(l.t(
                 "HPM6E00EVK PLB debug/control uses P5; J4 remains SPI0/FPGA. Fixed 3.3 V; SWO is not implemented.",
@@ -419,7 +419,10 @@ pub fn show(
             ui.set_width((screen.width() - 64.).clamp(0., 768.));
             let title = l.t("Pinout", "引脚分布");
             if board == Board::Esp32C6 {
-                ui.heading(RichText::new(format!("{} · {title}", probex_runtime::PROBEX_WIFI_PRODUCT)).strong());
+                ui.heading(
+                    RichText::new(format!("{} · {title}", probex_runtime::PROBEX_WIFI_PRODUCT))
+                        .strong(),
+                );
                 ui.label(board.name());
                 ui.add_space(6.);
             } else if board == Board::Pico1 {
@@ -461,8 +464,8 @@ pub fn show(
                                 Board::Pro => hslink::draw(ui, l, &pins),
                                 Board::Plus => {
                                     ui.label(l.t(
-                                        "HPM6E00EVK reference: J4 debug/SPI header and P5 UART1 header",
-                                        "HPM6E00EVK 参考版：J4 调试/SPI 排针与 P5 UART1 排针",
+                                        "HPM6E00EVK · P5 debug and UART1 · J4 SPI0 and FPGA",
+                                        "HPM6E00EVK · P5 调试与 UART1 · J4 SPI0 与 FPGA",
                                     ));
                                 }
                                 Board::Evk | Board::Onboard => {
@@ -506,9 +509,15 @@ pub fn show(
                                 for pin in &pins {
                                     let mut signal = RichText::new(pin.signal).strong();
                                     if board == Board::Pico1 {
-                                        signal = signal.color(pico1::signal_color(pin, ui.visuals().dark_mode));
+                                        signal = signal.color(pico1::signal_color(
+                                            pin,
+                                            ui.visuals().dark_mode,
+                                        ));
                                     } else if board == Board::Esp32C6 {
-                                        signal = signal.color(esp32c6::signal_color(pin, ui.visuals().dark_mode));
+                                        signal = signal.color(esp32c6::signal_color(
+                                            pin,
+                                            ui.visuals().dark_mode,
+                                        ));
                                     }
                                     ui.add(egui::Label::new(signal).selectable(true));
                                     ui.monospace(pin.pad);

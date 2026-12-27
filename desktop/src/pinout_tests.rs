@@ -297,3 +297,46 @@ fn pico1_uses_main_headers_and_keeps_run_separate_from_target_reset() {
         assert!(mapping(unsupported).is_empty());
     }
 }
+
+#[test]
+fn plus_debug_and_uart_use_p5_and_spi_signals_use_j4() {
+    for mode in [Mode::Jtag, Mode::Cjtag, Mode::Swd, Mode::Uart, Mode::Spi] {
+        let pins = Board::Plus.pins(mode, Language::English, None);
+        assert!(pins.len() > 1);
+        for pin in pins {
+            if mode == Mode::Spi && pin.signal != "GND" {
+                assert!(matches!(pin.location, Location::J4(_)));
+            } else {
+                assert!(matches!(pin.location, Location::P5(_)));
+            }
+        }
+    }
+}
+
+#[test]
+fn plus_uart_note_matches_probe_direction_and_header() {
+    for language in [Language::English, Language::Chinese] {
+        let pins = Board::Plus.pins(Mode::Uart, language, None);
+        let note = Board::Plus.note(Mode::Uart, language).unwrap();
+        assert!(note.contains("3.3 V"));
+        for (signal, pad, number) in [("TXD →", "PY07", 5), ("RXD ←", "PY06", 3), ("GND", "—", 6)]
+        {
+            assert!(pins.iter().any(|pin| pin.signal == signal
+                && pin.pad == pad
+                && matches!(pin.location, Location::P5(n) if n == number)));
+            assert!(note.contains(&format!("P5-{number}")));
+        }
+        for mapping in [
+            language.t(
+                "PY07 (TXD, P5-5) → target RXD",
+                "PY07（TXD，P5-5）接目标 RXD",
+            ),
+            language.t(
+                "PY06 (RXD, P5-3) ← target TXD",
+                "PY06（RXD，P5-3）接目标 TXD",
+            ),
+        ] {
+            assert!(note.contains(mapping));
+        }
+    }
+}

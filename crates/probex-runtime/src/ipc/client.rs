@@ -588,6 +588,133 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     #[test]
+    fn daemon_swo_control_lease_never_selects_jtag() {
+        use crate::ipc::framing::{read_frame, write_frame, Frame, MessageKind};
+
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        use crate::daemon::RuntimeService;
+        use probex_proto::{ClientId, ProbeKey};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let probe = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut h = [0; 8];
+            for op in [None, Some(0), Some(1), Some(2), Some(4), Some(5)] {
+                socket.read_exact(&mut h).unwrap();
+                let mut data = vec![0; u16::from_le_bytes([h[4], h[5]]) as usize];
+                socket.read_exact(&mut data).unwrap();
+                let mut body = vec![];
+                if let Some(op) = op {
+                    assert_eq!((h[0], h[6], data[0]), (3, 0x11, op));
+                    body.extend([
+                        1,
+                        op,
+                        0,
+                        match op {
+                            0 | 5 => 0,
+                            4 => 2,
+                            _ => 1,
+                        },
+                    ]);
+                    for n in [9u32, 2000000, 0, 0, 8192] {
+                        body.extend(n.to_le_bytes())
+                    }
+                } else {
+                    assert_eq!((h[0], h[6]), (0, 1));
+                    body.extend([2, 0, 0, 0xf4, 0x1f, 1, 0, 0, 0]);
+                }
+                h[1] = 1;
+                h[4..6].copy_from_slice(&(body.len() as u16).to_le_bytes());
+                socket.write_all(&[h.as_slice(), &body].concat()).unwrap();
+            }
+            assert_eq!(
+                socket.read(&mut h).unwrap(),
+                0,
+                "unexpected release or JTAG setup"
+            );
+        });
+        let spawned_pid = std::process::id() + 1;
+        let server = thread::spawn(move || {
+            let _hello = read_frame(&mut server_stream).unwrap();
+            let ack = probex_proto::DaemonHelloAck {
+                protocol_version: crate::ipc::auth::PXD1_PROTOCOL_VERSION,
+                daemon_pid: spawned_pid,
+                bootstrap_peer_pid: Some(std::process::id()),
+                bootstrap_mode: BootstrapMode::ManagedPipe,
+                role: PrincipalRole::Human,
+                policy: AgentSafetyPolicy::default(),
+            };
+            write_frame(
+                &mut server_stream,
+                &Frame::new(
+                    MessageKind::HelloAck,
+                    0,
+                    serde_json::to_vec(&ack).unwrap(),
+                    Vec::new(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let service = RuntimeService::with_resolver(
+                RuntimeClient::open(),
+                AgentSafetyPolicy::default(),
+                Arc::new(|_| Ok(ProbeKey::Serial("mock-swo".into()))),
+            );
+            while let Ok(frame) = read_frame(&mut server_stream) {
+                let req: IpcRequest = serde_json::from_slice(&frame.json).unwrap();
+                assert!(!matches!(
+                    req,
+                    IpcRequest::AttachRaw { .. } | IpcRequest::AttachArmSwd { .. }
+                ));
+                let response =
+                    service.dispatch(PrincipalRole::Human, ClientId(1), &req, &frame.binary);
+                write_frame(
+                    &mut server_stream,
+                    &Frame::new(
+                        MessageKind::Response,
+                        frame.header.req_id,
+                        serde_json::to_vec(&response).unwrap(),
+                        vec![],
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                if matches!(req, IpcRequest::Detach { .. }) {
+                    break;
+                }
+            }
+        });
+        let client = DaemonClient::finish_connect(
+            client_stream,
+            "managed-socketpair-test",
+            DaemonClientAuth::HumanChallenge {
+                challenge: String::new(),
+            },
+            Some(spawned_pid),
+        )
+        .unwrap();
+
+        let runtime = RuntimeClient {
+            backend: crate::runtime::ClientBackend::Daemon(Arc::new(client)),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let result = runtime.record_swo(
+            &format!("tcp://{addr}"),
+            2000000,
+            0,
+            &dir.path().join("a.swo"),
+            |_| false,
+        );
+        assert_eq!(result.unwrap().unwrap().bytes, 0);
+        server.join().unwrap();
+        probe.join().unwrap();
+    }
+
+    #[test]
     fn managed_socketpair_uses_the_spawned_pid_instead_of_peercred_creator_pid() {
         use crate::ipc::framing::{read_frame, write_frame, Frame, MessageKind};
 

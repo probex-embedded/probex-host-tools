@@ -231,7 +231,7 @@ impl App {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct SwoForm {
     auto: bool,
     clock: u32,
@@ -243,20 +243,46 @@ struct SwoForm {
     stop: Option<crate::task_manager::CancelToken>,
 }
 
+impl SwoForm {
+    // Persist consumption before the file dialog, path validation or task
+    // reservation can return early. A failed attempt needs a fresh preview.
+    fn consume_approval(
+        &mut self,
+        ctx: &egui::Context,
+        key: egui::Id,
+    ) -> Option<probex_runtime::SwoPreview> {
+        let confirmed = std::mem::take(&mut self.confirmed);
+        let approval = self.approval.take();
+        self.report.clear();
+        ctx.data_mut(|data| data.insert_temp(key, self.clone()));
+        approval.filter(|_| self.auto && confirmed)
+    }
+}
+
+#[test]
+fn cancelling_the_file_dialog_cannot_reuse_pb3_consent() {
+    let ctx = egui::Context::default();
+    let key = egui::Id::new("test SWO");
+    let mut form = SwoForm {
+        auto: true,
+        confirmed: true,
+        report: "old preview".into(),
+        ..Default::default()
+    };
+    ctx.data_mut(|data| data.insert_temp(key, form.clone()));
+    form.consume_approval(&ctx, key);
+    let cached = ctx.data(|data| data.get_temp::<SwoForm>(key)).unwrap();
+    assert!(!cached.confirmed && cached.approval.is_none() && cached.report.is_empty());
+}
+
 impl App {
     fn swo_panel(&mut self, ui: &mut egui::Ui, idle: bool) {
         let l = self.prefs.language;
         let key = egui::Id::new(("swo", &self.selected));
         ui.collapsing("SWO / ITM", |ui| {
             let mut form = ui.data(|d| d.get_temp::<SwoForm>(key)).unwrap_or_else(|| SwoForm {
-                auto: false,
-                clock: 0,
-                approval: None,
-                confirmed: false,
                 baud: 2_000_000,
-                duration_ms: 0,
-                report: String::new(),
-                stop: None,
+                ..Default::default()
             });
             ui.small(l.t(
                 "0 ms runs until stopped. Close CDC. Passive mode requires unformatted NRZ.",
@@ -321,6 +347,10 @@ impl App {
             });
             let preview_key = key.with("preview");
             if let Some(capture) = request {
+                let approval = form.consume_approval(ui.ctx(), key);
+                if capture && form.auto && approval.is_none() {
+                    return;
+                }
                 let path = if capture {
                     let Some(path) = rfd::FileDialog::new().set_file_name("trace.swo").save_file() else {
                         return;
@@ -340,8 +370,6 @@ impl App {
                 let runtime = self.runtime.clone();
                 let ctx = ui.ctx().clone();
                 let updates = ctx.clone();
-                let approval = form.approval.take();
-                form.confirmed = false;
                 let mut completed = form.clone();
                 let (auto, clock) = (form.auto, form.clock);
                 form.stop = capture.then(|| token.clone());
@@ -395,15 +423,23 @@ impl App {
                             }
                             !token.is_cancelled()
                         };
+                        let mut recovery = "";
                         let trace = if auto {
                             let plan = approval.ok_or_else(|| "Missing SWO preview".to_string())?;
-                            runtime.record_swo_target(&probe, &plan, duration, &path, || token.is_cancelled(), observe).map(Some)
+                            runtime.record_swo_target_report(&probe, &plan, duration, &path, || token.is_cancelled(), observe).map(|report| {
+                                recovery = if report.trace_retained {
+                                    l.t(" · Restored, shared TRCENA retained", " · 已恢复，保留共享 TRCENA")
+                                } else {
+                                    l.t(" · Target restored", " · 目标已恢复")
+                                };
+                                Some(report.trace)
+                            })
                         } else {
                             runtime.record_swo(&probe, baud, duration, &path, observe)
                         }
                         .map_err(|e| format!("{} · {} · {}", format_error(e), path.display(), l.t("File may be incomplete", "文件可能不完整")))?;
                         Ok((
-                            trace.map(|t| format!("{} baud · {} bytes · {}\nITM 0 · {}", t.baud, t.bytes, path.display(), String::from_utf8_lossy(&text))),
+                            trace.map(|t| format!("{} baud · {} bytes · {}{recovery}\nITM 0 · {}", t.baud, t.bytes, path.display(), String::from_utf8_lossy(&text))),
                             None,
                         ))
                     },

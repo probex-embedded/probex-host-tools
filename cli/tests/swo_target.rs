@@ -23,6 +23,7 @@ struct Probe {
     ops: Vec<u8>,
     sent: u32,
     stopped: bool,
+    restore_reads: usize,
     connections: u32,
 }
 
@@ -93,7 +94,25 @@ impl Probe {
                             0xe000_0fb4 if case == "locked" => 2,
                             0xe000_1000 if case == "shared" => 1,
                             0x4002_1004 if case == "drift" && self.sent > 0 => 1,
-                            ACPR if case == "conflict" && self.sent > 0 => 777,
+                            ACPR if case == "race" && self.sent > 0 => {
+                                self.restore_reads += 1;
+                                if self.restore_reads == 1 {
+                                    8
+                                } else {
+                                    0x2008
+                                }
+                            }
+                            ACPR if matches!(case, "conflict" | "multiple") && self.sent > 0 => 777,
+                            0xe000_edf0 if case == "lost_reset" && self.sent > 0 => {
+                                h[1] = 5;
+                                h[7] = 7;
+                                0
+                            }
+                            0xe000_edf0
+                                if case == "reset_after_preview" && self.connections == 2 =>
+                            {
+                                1 << 25
+                            }
                             0xe000_edf0 if case == "reset" && self.sent > 0 => 1 << 25,
                             _ => *self.regs.get(&addr).unwrap_or(&0),
                         };
@@ -103,7 +122,7 @@ impl Probe {
                 (3, 0x11) => {
                     let op = req[0];
                     self.ops.push(op);
-                    if op == 1 && case == "reject" {
+                    if (op == 1 && case == "reject") || (op == 5 && case == "multiple") {
                         h[1] = 5;
                         h[7] = 7;
                     } else if op == 6 {
@@ -157,7 +176,13 @@ impl Probe {
                         body.extend([
                             1,
                             op,
-                            if op == 0 && case != "legacy" { 128 } else { 0 },
+                            if op == 2 && case == "multiple" {
+                                1
+                            } else if op == 0 && case != "legacy" {
+                                128
+                            } else {
+                                0
+                            },
                             state,
                         ]);
                         let actual = if op == 0 {
@@ -258,6 +283,12 @@ fn exercise(case: &str) -> Probe {
         probe.ops,
         String::from_utf8_lossy(&output.stderr)
     );
+    if case == "multiple" {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for message in ["data loss", "TPIU_ACPR", "release failed"] {
+            assert!(stderr.contains(message), "{stderr}");
+        }
+    }
     if case == "preview" {
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["deferred"], true);
@@ -268,7 +299,11 @@ fn exercise(case: &str) -> Probe {
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["rates"]["discrete_bauds"][0], 50000000);
     } else if ok {
-        assert_eq!(std::fs::read(&path).unwrap(), b"\x01O\x01K")
+        assert_eq!(std::fs::read(&path).unwrap(), b"\x01O\x01K");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        if case != "fast" {
+            assert_eq!(json["trace_retained"], case == "shared");
+        }
     }
     if path.exists() {
         std::fs::remove_file(path).unwrap()
@@ -315,13 +350,25 @@ fn configure_drain_and_restore() {
 }
 #[test]
 fn configuration_faults() {
+    assert_eq!(exercise("multiple").ops.last(), Some(&5));
+    let reset = exercise("reset_after_preview");
+    assert!(reset.writes.is_empty() && !reset.ops.contains(&1));
     let rejected = exercise("reject");
     assert!(rejected.writes.is_empty());
     assert_eq!(rejected.ops.last(), Some(&1));
-    assert_eq!(exercise("drift").writes.len(), 7);
+    let drift = exercise("drift");
+    assert_eq!(drift.writes.len(), 14);
+    assert_eq!(drift.regs[&DEMCR], 0);
+    assert_eq!(exercise("lost_reset").writes.len(), 7);
+    let race = exercise("race");
+    assert_eq!(race.writes.iter().filter(|&&a| a == ACPR).count(), 1);
+    assert_eq!(race.regs[&DBG], 4);
+    assert_ne!(race.regs[&DEMCR], 0);
     let conflict = exercise("conflict");
     assert_eq!(conflict.writes.iter().filter(|&&a| a == ACPR).count(), 1);
     assert_ne!(conflict.regs[&DEMCR], 0);
+    assert_eq!(conflict.regs[&DBG], 4);
+    assert_eq!(conflict.sent, 4);
     assert!(exercise("badbaud").writes.is_empty());
     assert_eq!(exercise("locked").writes, [DEMCR, DEMCR]);
     assert_eq!(

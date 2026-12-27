@@ -1503,6 +1503,30 @@ impl RuntimeClient {
     // Attach helpers for ARM and Raw JTAG / cJTAG modes
     // ------------------------------------------------------------------
 
+    pub(crate) fn attach_control(&self, probe: &str) -> Result<SessionId, ClientError> {
+        if !matches!(self.backend, ClientBackend::Live(_)) {
+            let response = self.clone().request_with_bulk(
+                &IpcRequest::AttachControl {
+                    probe_selector: probe.into(),
+                    kind: self.control_lease_kind()?,
+                },
+                &[],
+            )?;
+            return serde_json::from_value(response_json(response)?).map_err(serialization_error);
+        }
+        let rt = map_live(self, "attach_control")?;
+        let (resolved, usb) = map_err(rt.probe_for(probe))?;
+        // Session metadata uses the same placeholder as ARM. No wire is
+        // selected. The client's HELLO is the first actual probe command.
+        Ok(rt.spawn_session(
+            SessionMode::Control,
+            TransportType::Jtag4Wire,
+            0,
+            probex_core::Session::new(Box::new(usb)),
+            Some(describe_probe(resolved.description())),
+        ))
+    }
+
     pub fn attach_raw(
         &self,
         probe: &str,

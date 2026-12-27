@@ -312,6 +312,8 @@ probex-cli --daemon off swo capture --baud 2000000 --trace-clock-hz 72000000 --c
 
 预检不写目标寄存器。TRCENA 关闭时，在 START 校验通过后才开启并读取 TPIU 原值。仅配置 ITM 端口 0，不停核，不更改 RCC、AFIO 或 ITM 锁。目标程序需自行输出数据。停止或 Ctrl-C 时按字段有条件恢复，共享跟踪门可能保持开启。复位、断连、字段冲突或强制退出可能导致恢复不完整，请核实目标状态后再试。
 
+桌面端每次尝试都会消耗 PB3 确认，取消文件选择或启动失败后需要重新预检。若仅时钟变化，停止采集并在确认身份和复位状态后尝试恢复。共享跟踪门保持开启时 CLI 返回 `trace_retained: true`。使用旧 daemon 时请更新或指定 `--daemon off`，不会自动切换到 JTAG。
+
 ---
 
 ### 场景 D：命令行手调、CI 自动化与硬件测量（`probex-cli`）

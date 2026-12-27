@@ -44,7 +44,7 @@ impl RuntimeClient {
         mut observe: impl FnMut(&[u8]) -> bool,
     ) -> Result<Option<probex_core::SwoReport>, ClientError> {
         use std::io::Write;
-        let mut session = self.device_session(probe)?;
+        let mut session = self.swo_session(probe)?;
         let mut output = None;
         let mut started = None;
         map_err(

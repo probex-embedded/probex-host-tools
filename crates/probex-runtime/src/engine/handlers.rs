@@ -463,6 +463,11 @@ impl SessionEngine {
     }
 
     fn release_on_detach(&mut self) -> Result<(), SessionError> {
+        // The control client alone knows whether START or RELEASE was
+        // acknowledged. Never release pins behind its back on IPC teardown.
+        if self.mode == super::SessionMode::Control {
+            return Ok(());
+        }
         match self.core_session.release_transport() {
             // A lost USB session cannot acknowledge pin release. Retire its
             // engine only after all target changes have been accounted for.

@@ -312,6 +312,8 @@ probex-cli --daemon off swo capture --baud 2000000 --trace-clock-hz 72000000 --c
 
 Preview does not write target registers. With TRCENA clear the TPIU snapshot is deferred until START passes validation. Setup uses ITM port 0 without halting or changing RCC, AFIO or the ITM lock. Firmware must emit stimulus. Stop or Ctrl-C for conditional restoration. A shared trace gate may remain enabled. Reset, disconnection, conflicting writes or forced exit can prevent recovery. Check the target before retrying.
 
+Desktop approval expires on every attempt, including cancelling file selection. Clock drift stops capture and permits recovery after identity and reset checks. The CLI reports `trace_retained: true` when TRCENA stays enabled for another consumer. Update older daemons or use `--daemon off`. SWO never falls back to JTAG.
+
 ---
 
 ### Workflow D: CLI Debugging, Automation & Hardware Measurements (`probex-cli`)

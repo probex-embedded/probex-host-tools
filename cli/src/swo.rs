@@ -81,26 +81,33 @@ pub fn run(client: &RuntimeClient, probe: &str, action: Swo) -> Result<(), Failu
                 }
                 !cancelled()
             };
+            let mut trace_retained = None;
             let trace = if configure_stm32f103ze {
                 let approval = client.preview_swo_target(
                     probe,
                     baud,
                     trace_clock_hz.ok_or_else(|| Failure::usage("Missing trace clock"))?,
                 )?;
-                Some(client.record_swo_target(
+                let report = client.record_swo_target_report(
                     probe,
                     &approval,
                     duration_ms,
                     &output,
                     cancelled,
                     observe,
-                )?)
+                )?;
+                trace_retained = Some(report.trace_retained);
+                Some(report.trace)
             } else {
                 client.record_swo(probe, baud, duration_ms, &output, observe)?
             }
             .ok_or_else(|| Failure::usage("SWO is unavailable on this probe or firmware"))?;
             let preview = itm_port.map(|_| String::from_utf8_lossy(&bytes));
-            serde_json::json!({"baud":trace.baud,"bytes":trace.bytes,"output":output,"itm":preview})
+            let mut result = serde_json::json!({"baud":trace.baud,"bytes":trace.bytes,"output":output,"itm":preview});
+            if let Some(retained) = trace_retained {
+                result["trace_retained"] = retained.into();
+            }
+            result
         }
     };
     crate::outln!("{report}");

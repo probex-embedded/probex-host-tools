@@ -488,6 +488,34 @@ impl RuntimeService {
                     config.clone(),
                 )
             }
+            IpcRequest::AttachControl {
+                probe_selector,
+                kind,
+            } => {
+                let policy = self.policy.read().unwrap().clone();
+                policy::authorize(principal, &policy, request, &[])?;
+                if *kind != LeaseKind::Human {
+                    return Err(DaemonError::PermissionDenied {
+                        reason: "Control tunnels require a Human lease".into(),
+                    });
+                }
+                let session = self
+                    .client
+                    .attach_control(probe_selector)
+                    .map_err(client_error)?;
+                let result = self.store_advanced(
+                    principal,
+                    client,
+                    probe_selector,
+                    session,
+                    SessionMode::Control,
+                    probex_proto::TransportType::Jtag4Wire,
+                    0,
+                    LeaseType::Control,
+                    serde_json::json!(session),
+                );
+                self.rollback_advanced_on_error(session, result)
+            }
             IpcRequest::AttachRaw {
                 probe_selector,
                 transport,

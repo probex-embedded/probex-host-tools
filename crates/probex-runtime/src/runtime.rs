@@ -1509,6 +1509,7 @@ impl LiveRuntime {
             | IpcRequest::SubscribeBrokerEvents
             | IpcRequest::SetElectrical { .. }
             | IpcRequest::EnterBootloader { .. }
+            | IpcRequest::AttachControl { .. }
             | IpcRequest::AttachRaw { .. }
             | IpcRequest::AttachArmSwd { .. }
             | IpcRequest::AttachArmJtag { .. } => IpcResponse::error(DaemonError::NotImplemented {

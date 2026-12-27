@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 mod core_info;
+mod ram_speed;
 mod session_features;
+
+// Give the backend a sustained stream of frames. With a 4092-byte body,
+// every previous 4096-byte batch ended in a 16-byte request and a drain.
+const MEMORY_BATCH: usize = 64 * 1024;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
@@ -10,14 +15,20 @@ use std::time::Duration;
 use probex_core::{ArmCoreRegOp, ArmCoreStatus, FirmwareStatus};
 use probex_cortex::{
     profile::{self, Profile},
-    programmer::{ArmLink, Progress},
+    programmer::{ArmLink, CortexSecurityState, Progress},
 };
-use probex_proto::{FlashOutcome, FlashPlan, SessionId};
+use probex_proto::{ClientError, DaemonError, FlashOutcome, FlashPlan, SessionId};
 use probex_runtime::{CoreControl, CoreControlResult, DebugTarget, RuntimeClient};
 
 use session_features::SessionFeatures;
 
 use crate::{dispatch, output, shell, Cli, Command, Failure, Mode};
+
+fn trustzone_core(core: &str) -> bool {
+    CortexSecurityState::Disabled
+        .security_view_for_core(core)
+        .is_some()
+}
 
 pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
     if matches!(cli.command, Some(Command::Devices)) {
@@ -28,6 +39,36 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
     }
     if cli.hart != 0 || cli.mode != Mode::Direct {
         return Err(Failure::usage("Cortex-M uses --ap in direct mode"));
+    }
+    if let Some(Command::Swo { action }) = &cli.command {
+        if !matches!(link, ArmLink::Swd) {
+            return Err(Failure::usage("SWO requires SWD, not Arm JTAG"));
+        }
+        let client = RuntimeClient::open_with_policy(cli.daemon_policy()?)?;
+        return crate::swo::run(&client, &cli.probe, action.clone());
+    }
+    if let Some(Command::SwdCheck { count }) = cli.command {
+        if !matches!(link, ArmLink::Swd) {
+            return Err(Failure::usage("swd-check requires --transport swd"));
+        }
+        let check = probex_core::SwdCheck::new(count).map_err(Failure::usage)?;
+        let hz = cli.clock_hz.filter(|&hz| hz != 0).unwrap_or(1_000_000);
+        let client = RuntimeClient::open_with_policy(cli.daemon_policy()?)?;
+        let mut wire = client.open_cortex_wire(&cli.probe)?;
+        let result = (|| {
+            let probe = wire.arm_swd_probe(hz).map_err(refused)?;
+            if probe.ack != 1 {
+                return Err(refused("SWD probe did not acknowledge"));
+            }
+            let start = std::time::Instant::now();
+            let report = wire.swd_check(hz, check).map_err(refused)?;
+            Ok((report, start.elapsed().as_micros()))
+        })();
+        let release = wire.release_transport();
+        let (report, elapsed) = result?;
+        release.map_err(refused)?;
+        crate::outln!("{report} elapsed_us={elapsed}");
+        return Ok(());
     }
     if let Some(Command::Flash {
         image,
@@ -49,7 +90,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             .ok_or_else(|| Failure::usage("Cortex-M flashing requires --device"))?;
         let profile = load_profile(cli, part)?.with_flash_board(board);
         let link = profile.resolve_link(link, cli.bypass_ir_bits);
-        let settings = profile
+        let mut settings = profile
             .settings(
                 cli.probe.clone(),
                 cli.clock_hz.unwrap_or(1_000_000),
@@ -58,6 +99,9 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
                 None,
             )
             .map_err(Failure::usage)?;
+        settings.security_state = cli
+            .trustzone_disabled
+            .then_some(CortexSecurityState::Disabled);
         let address = base.as_deref().map(dispatch::address).transpose()?;
         let bank = flash_bank.as_deref().map(dispatch::address).transpose()?;
         if *dry_run {
@@ -143,10 +187,11 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
         .ap
         .or_else(|| profile.as_ref().map(|p| p.device().ap))
         .unwrap_or(0);
-    let core_hint = profile
+    let core = profile
         .as_ref()
         .map(|p| p.device().core.as_str())
-        .or(cli.processor.as_deref());
+        .or(cli.core.as_deref());
+    let core_hint = core.or(cli.processor.as_deref());
     let open = || {
         ArmSession::open(
             &cli.probe,
@@ -156,6 +201,56 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             cli.rtt_control_addr,
             cli.daemon_policy()?,
         )
+    };
+    let execute_command = |held: &mut Option<ArmSession>, command: &Command| {
+        if let Command::Reset { kind, halt } = command {
+            if !profile
+                .as_ref()
+                .is_some_and(|p| p.device().banks.iter().any(|b| b.is_psoc6()))
+            {
+                return Err(Failure::usage(
+                    "Cortex-M reset requires a built-in PSoC 6 --device",
+                ));
+            }
+            if kind.as_deref().is_some_and(|kind| kind != "soft") {
+                return Err(Failure::usage(
+                    "PSoC 6 supports only --kind soft (SYSRESETREQ)",
+                ));
+            }
+            // A reset invalidates the session's point tokens. Reattach on the next command.
+            close_session(held)?;
+            let runtime = RuntimeClient::open_with_policy(cli.daemon_policy()?)?;
+            let wire = runtime.open_cortex_wire(&cli.probe)?;
+            let mut arm = probex_cortex::programmer::Arm::from_wire(
+                wire,
+                cli.clock_hz.unwrap_or(1_000_000),
+                link,
+                ap,
+                Some(0),
+            );
+            arm.reset_psoc6(*halt, Duration::from_secs(3))
+                .map_err(refused)?;
+            crate::outln!(
+                "PSoC 6 system reset confirmed, AP{ap} {}",
+                if *halt { "halted" } else { "running" }
+            );
+            return Ok(());
+        }
+        check_command(command)?;
+        if held.is_none() {
+            *held = Some(open()?);
+        }
+        let session = held.as_mut().expect("attached session");
+        if cli.trustzone_disabled && core.is_none_or(trustzone_core) {
+            return session
+                .client
+                .clone()
+                .with_trustzone_disabled_view(session.id, session.hz, session.ap, || {
+                    execute(cli, link, core_hint, session, command)
+                })
+                .map_err(refused)?;
+        }
+        execute(cli, link, core_hint, session, command)
     };
     let script = match cli.command.as_ref() {
         Some(Command::Run { file }) => Some(file.as_path()),
@@ -174,8 +269,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
                     "use shell or run for session-owned Cortex-M points",
                 ));
             }
-            check_command(command)?;
-            return execute(cli, link, core_hint, &mut open()?, command);
+            return execute_command(&mut None, command);
         }
         None => {
             return Err(Failure::usage(
@@ -183,9 +277,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             ))
         }
     };
-    run_commands(cli, script, open, |session, command| {
-        execute(cli, link, core_hint, session, command)
-    })
+    run_commands(cli, script, execute_command)
 }
 
 fn daemon_cortex_plan(
@@ -206,6 +298,15 @@ fn check_command(command: &Command) -> Result<(), Failure> {
             if opts.enabled() =>
         {
             Err(Failure::usage("stop context requires RISC-V"))
+        }
+        Command::RamSpeed { method, .. } => {
+            if *method != crate::RamMethod::Auto {
+                return Err(Failure::usage(
+                    "Cortex-M ram-speed requires --method auto (MEM-AP)",
+                ));
+            }
+            // Share alignment, length and overflow checks with the RISC-V CLI.
+            crate::to_invocation(command).map(|_| ())
         }
         Command::Connect
         | Command::CoreInfo
@@ -232,8 +333,7 @@ fn check_command(command: &Command) -> Result<(), Failure> {
 fn run_commands(
     cli: &Cli,
     script: Option<&Path>,
-    open: impl Fn() -> Result<ArmSession, Failure>,
-    execute: impl Fn(&mut ArmSession, &Command) -> Result<(), Failure>,
+    execute: impl Fn(&mut Option<ArmSession>, &Command) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let interactive = script.is_none() && cli.interactive();
     let mut reader: Box<dyn BufRead> = match script {
@@ -263,13 +363,7 @@ fn run_commands(
             "" => Ok(()),
             "disconnect" => close_session(&mut session),
             command => match shell::parse_command(command)? {
-                Ok(command) => {
-                    check_command(&command)?;
-                    if session.is_none() {
-                        session = Some(open()?);
-                    }
-                    execute(session.as_mut().expect("attached session"), &command)
-                }
+                Ok(command) => execute(&mut session, &command),
                 Err(help) => {
                     crate::out!("{help}");
                     Ok(())
@@ -318,9 +412,26 @@ fn execute(
                 )));
             }
             let detailed = matches!(command, Command::CoreInfo);
-            let mut info = core_info::read_info(cpuid, core_hint, detailed, |address| {
-                session.word(address).ok()
-            });
+            let mut info = core_info::read_info(
+                cpuid,
+                core_hint,
+                detailed,
+                |address| session.word(address).ok(),
+                |count| {
+                    let bytes = client
+                        .arm_mem_read(id, hz, ap, core_info::FP_COMP0, count)
+                        .ok()?;
+                    if bytes.len() != count as usize * 4 {
+                        return None;
+                    }
+                    Some(
+                        bytes
+                            .chunks_exact(4)
+                            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                            .collect(),
+                    )
+                },
+            );
             info["device"] = serde_json::json!(cli.device);
             info["transport"] = serde_json::json!(if matches!(link, ArmLink::Swd) {
                 "swd"
@@ -336,12 +447,30 @@ fn execute(
         Command::Halt(_) => show_status(client.arm_core_halt(id, hz, ap)?),
         Command::Resume { .. } => show_status(client.arm_core_resume(id, hz, ap)?),
         Command::Step { n, .. } => show_status(client.arm_core_step(id, hz, ap, *n)?),
+        Command::RamSpeed {
+            addr, len, runs, ..
+        } => {
+            ram_speed::run(session, link, dispatch::address(addr)?, *len, *runs)?;
+        }
         Command::Read { addr, len } => {
             let addr = dispatch::address(addr)?;
             aligned(addr, *len)?;
-            for offset in (0..*len).step_by(4096) {
-                let count = (*len - offset).min(4096);
-                let data = client.arm_mem_read(id, hz, ap, addr + offset, count / 4)?;
+            for offset in (0..*len).step_by(MEMORY_BATCH) {
+                let count = (*len - offset).min(MEMORY_BATCH as u32);
+                let data = client
+                    .arm_mem_read(id, hz, ap, addr + offset, count / 4)
+                    .map_err(|err| match err {
+                        ClientError::Daemon(DaemonError::Firmware {
+                            status: probex_proto::FirmwareStatus::IoFault,
+                            ..
+                        }) if !cli.trustzone_disabled && core_hint.is_some_and(trustzone_core) => {
+                            Failure::from(err).context(
+                                "If TrustZone is disabled on this target, use --trustzone-disabled"
+                                    .into(),
+                            )
+                        }
+                        _ => Failure::from(err),
+                    })?;
                 if data.len() != count as usize {
                     return Err(refused("short Cortex-M memory read"));
                 }
@@ -353,8 +482,14 @@ fn execute(
             let data = dispatch::bytes(bytes)?;
             let size = u32::try_from(data.len()).map_err(refused)?;
             aligned(addr, size)?;
-            for (index, piece) in data.chunks(4096).enumerate() {
-                client.arm_mem_write(id, hz, ap, addr + (index * 4096) as u32, piece.to_vec())?;
+            for (index, piece) in data.chunks(MEMORY_BATCH).enumerate() {
+                client.arm_mem_write(
+                    id,
+                    hz,
+                    ap,
+                    addr + (index * MEMORY_BATCH) as u32,
+                    piece.to_vec(),
+                )?;
             }
             crate::outln!("wrote {size} bytes at {addr:#010x}");
         }
@@ -381,6 +516,23 @@ fn execute(
                 .map(|(name, value)| register(name).map(|reg| ArmCoreRegOp::Write(reg, *value)))
                 .collect::<Result<Vec<_>, _>>()?;
             session.registers(ops)?;
+        }
+        Command::Break {
+            addr, flash, auto, ..
+        } if *flash || *auto => {
+            if cli.device.is_none()
+                || cli.dfp.is_some()
+                || ap != 0
+                || !matches!(link, ArmLink::Swd)
+                || client.is_daemon()
+            {
+                return Err(Failure::usage(
+                    "Flash points require --daemon off --device <device> over SWD AP0",
+                ));
+            }
+            let address = dispatch::address(addr)?;
+            let device = cli.device.as_deref().unwrap();
+            session.install_flash_point(device, address, *auto)?;
         }
         Command::Break { addr, .. } => session.install_breakpoint(dispatch::address(addr)?)?,
         Command::Unbreak { addr } => session.remove_point(false, dispatch::address(addr)?)?,
@@ -410,10 +562,12 @@ struct ArmSession {
 }
 
 fn load_profile(cli: &Cli, part: &str) -> Result<Profile, Failure> {
-    Profile::load(
+    Profile::load_target(
         part,
         cli.vendor.as_deref(),
+        cli.core.as_deref(),
         cli.processor.as_deref(),
+        cli.ap,
         cli.dfp.as_deref(),
     )
     .map_err(Failure::usage)
@@ -545,19 +699,7 @@ fn aligned(addr: u32, bytes: u32) -> Result<(), Failure> {
 }
 
 fn register(name: &str) -> Result<u8, Failure> {
-    match name.to_ascii_lowercase().as_str() {
-        "sp" => Some(13),
-        "lr" => Some(14),
-        "pc" => Some(15),
-        "xpsr" => Some(16),
-        "msp" => Some(17),
-        "psp" => Some(18),
-        number => number
-            .strip_prefix('r')
-            .and_then(|n| n.parse::<u8>().ok())
-            .filter(|n| *n <= 15),
-    }
-    .ok_or_else(|| Failure::usage(format!("unknown Cortex-M register {name}")))
+    probex_core::resolve_arm_core_reg_selector(name).map_err(|e| Failure::usage(e.to_string()))
 }
 
 fn show_status(status: ArmCoreStatus) {

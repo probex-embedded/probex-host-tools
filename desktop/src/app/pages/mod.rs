@@ -2,6 +2,7 @@
 
 mod cortex;
 mod debugger;
+pub(crate) mod dfp_packs;
 mod gdb;
 mod gdb_backend;
 mod help;

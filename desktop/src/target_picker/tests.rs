@@ -347,6 +347,7 @@ fn recently_used_targets_are_unique_and_limited_to_five() {
         label: format!("Part {index}"),
         board: false,
         arm: true,
+        core_ap: None,
     };
     for index in 0..7 {
         prefs.remember_recent(selection(index));
@@ -421,4 +422,85 @@ fn wch_keeps_fractional_rates_and_passes_auto_through() {
     assert_eq!(sdi.selected_clock(125_000, &clocks), Some(125_000));
     assert_eq!(sdi.selected_clock(126_000, &clocks), None);
     assert_eq!(clock_label(125_000), "125 kHz");
+}
+
+#[test]
+fn same_named_cores_keep_the_selected_access_port_after_reordering() {
+    let mut catalog = Catalog::psoc6();
+    catalog.devices.truncate(1);
+    let mut second = catalog.devices[0].clone();
+    second.ap = 5;
+    catalog.devices.push(second);
+    let boards = Boards::bundled();
+    let mut picker = Picker::default();
+    picker.rebuild(&catalog, &boards, false);
+    picker.select_device(1);
+    catalog.devices.reverse();
+    picker.rebuild(&catalog, &boards, false);
+    assert!(matches!(
+        picker.target(),
+        Some(Target::Catalog { device: 0, .. })
+    ));
+}
+
+#[test]
+fn pack_board_alias_selects_only_the_declared_core_and_bank() {
+    let mut catalog = Catalog::psoc6();
+    catalog.pack_boards.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "local-eval", "name": "Test Board", "vendor": "Infineon (Cypress)",
+            "part_refs": ["CY8C624ABZI-S2D44"], "program_core": "Cortex-M4",
+            "aliases": ["AcmeKit"], "allowed_banks": ["bank-0"]
+        }))
+        .unwrap(),
+    );
+    let mut picker = Picker::default();
+    picker.rebuild(&catalog, &Boards::bundled(), true);
+    let mut hits = picker
+        .entries
+        .iter()
+        .filter(|entry| entry.search.contains("acmekit"));
+    let entry = hits.next().unwrap();
+    assert_eq!(entry.pack_board, Some(0));
+    assert_eq!(
+        entry.target,
+        Target::Catalog {
+            device: 1,
+            bank: Some(0)
+        }
+    );
+    assert!(hits.next().is_none());
+}
+
+#[test]
+fn same_named_pack_boards_keep_the_selected_id_across_reordering() {
+    let mut catalog = Catalog::psoc6();
+    for id in ["a", "b"] {
+        catalog.pack_boards.push(
+            serde_json::from_value(serde_json::json!({
+                "id":id,"name":"Kit","vendor":"Infineon (Cypress)",
+                "part_refs":["CY8C624ABZI-S2D44"],"program_core":"Cortex-M4"
+            }))
+            .unwrap(),
+        );
+    }
+    let mut picker = Picker::default();
+    let boards = Boards::bundled();
+    picker.rebuild(&catalog, &boards, true);
+    let row = |id| {
+        picker
+            .entries
+            .iter()
+            .position(|e| e.pack_board == Some(id))
+            .unwrap()
+    };
+    let selected = row(1);
+    assert_ne!(
+        picker.entries[row(0)].group(),
+        picker.entries[selected].group()
+    );
+    picker.select(selected);
+    catalog.pack_boards.reverse();
+    picker.rebuild(&catalog, &boards, true);
+    assert_eq!(picker.pack_board(), Some(0));
 }

@@ -66,6 +66,7 @@ pub(super) fn cortex_readback(
     let mut staged = None;
     let result = (|| {
         let dpidr = arm.attach(script, &mut globals, &mut report)?;
+        arm.configure_debug_view(settings.security_state, &settings.core)?;
         if let Some(loader) = form.loader.as_ref().filter(|loader| loader.external_flash) {
             let bank = bank.ok_or("Select a Flash bank")?;
             arm.read_attached_flm(

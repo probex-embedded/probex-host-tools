@@ -11,16 +11,16 @@ use crate::{rsp, script::Script, wire::Ended};
 use probex_core::{ArmCoreRegOp as Reg, ArmNativeOp, ArmPointKind, FirmwareStatus};
 
 use probex_cortex::{
-    programmer::{Arm, FlashHooks, FlashMethod, Progress, Settings, FP_CTRL},
+    gdb_flash as flash,
+    programmer::{Arm, FlashMethod, Progress, Settings, FP_CTRL},
     Range,
 };
-#[path = "gdb_flash.rs"]
-mod flash;
 #[path = "points.rs"]
 mod points;
 
 const XPSR: u8 = 25;
-const PACKET: usize = 0x1000;
+// Allow a 16 KiB memory reply to reach the MEM-AP streaming path.
+const PACKET: usize = 0x8000;
 
 const RUN_POLL: Duration = Duration::from_millis(2);
 const IDLE_TIMEOUT: Duration = Duration::from_millis(25);
@@ -36,9 +36,11 @@ impl DebugStream for TcpStream {
 }
 
 pub struct Target {
+    pub auto_breakpoints: bool,
     software: Option<points::Options>,
     settings: Settings,
     memory_ap: Option<u8>,
+    psoc6: bool,
     flash: Option<flash::Profile>,
     protected: Vec<Range>,
     memory_map: Option<String>,
@@ -61,27 +63,33 @@ impl Target {
                 method, &settings,
             )]
         });
-        Self::from_bindings(settings, memory_ap, bindings, protected)
+        Self::from_bindings(settings, memory_ap, bindings, protected, None)
     }
 
-    pub(super) fn from_bindings(
+    /// Build the GDB memory map from selected Flash banks, protected regions and device RAM.
+    pub fn from_bindings(
         settings: Settings,
         memory_ap: Option<u8>,
         bindings: Option<Vec<probex_cortex::programmer::batch::Binding>>,
         protected: Vec<Range>,
+        device: Option<&probex_cortex::catalog::Device>,
     ) -> Result<Self, String> {
+        let ram = device.map_or(&[][..], |d| d.ram_regions.as_slice());
+        let psoc6 = device.is_some_and(|d| d.banks.iter().any(|bank| bank.is_psoc6()));
         let flash = bindings
             .map(|bindings| flash::Profile::from_bindings(bindings, &settings))
             .transpose()?;
         let memory_map = match &flash {
-            Some(profile) => Some(profile.memory_map(&protected)),
-            None if !protected.is_empty() => Some(flash::memory_map(&protected, &[])),
+            Some(profile) => Some(profile.memory_map(&protected, ram)),
+            None if !protected.is_empty() => Some(flash::memory_map(&protected, ram, &[])),
             None => None,
         };
         Ok(Self {
+            auto_breakpoints: false,
             software: None,
             settings,
             memory_ap,
+            psoc6,
             flash,
             protected,
             memory_map,
@@ -98,6 +106,13 @@ impl Target {
         let flash = self.flash.as_ref().ok_or("Flash programming is disabled")?;
         let options = points::Options::new(device, self.settings.ap, path, bank)?;
         flash.check_span(options.bank()?, true)?;
+        if probex_cortex::cortex_patch::attached_view(options.part()).is_some() {
+            use probex_cortex::programmer::CortexSecurityState;
+            if self.settings.security_state == Some(CortexSecurityState::NonSecure) {
+                return Err("Incompatible non-secure Flash breakpoint view".into());
+            }
+            self.settings.security_state = Some(CortexSecurityState::Disabled);
+        }
         self.software = Some(options);
         Ok(self)
     }
@@ -152,6 +167,7 @@ impl Target {
         let script = settings.script.as_ref();
         let result = (|| {
             let dpidr = arm.attach(script, &mut globals, &mut report)?;
+            arm.configure_debug_view(settings.security_state, &settings.core)?;
             arm.check_core(&settings.core)?;
             arm.halt()?;
             arm.hook(script, "AfterHalt", &mut globals, &mut report)?;
@@ -172,7 +188,10 @@ impl Target {
             };
             let session = remote.run(stream);
             let cleanup = remote.clear_breakpoints();
-            cleanup.and(session)
+            match (session, cleanup) {
+                (Err(e), Err(c)) => Err(format!("{e}\nCleanup: {c}")),
+                (result, cleanup) => cleanup.and(result),
+            }
         })();
         arm.disconnect(script, &mut globals, &mut report, result)?;
         Ok(Ended::PeerClosed)
@@ -192,9 +211,9 @@ enum Point {
     },
 }
 
-struct Remote<'a> {
+struct Remote<'a, 'wire> {
     target: &'a Target,
-    arm: &'a mut Arm<'static>,
+    arm: &'a mut Arm<'wire>,
     dpidr: u32,
     script: Option<&'a Script>,
     globals: &'a mut Option<BTreeMap<String, i64>>,
@@ -208,10 +227,10 @@ struct Remote<'a> {
     hit: Option<u32>,
 }
 
-impl Remote<'_> {
+impl Remote<'_, '_> {
     fn run(&mut self, stream: &mut impl DebugStream) -> Result<(), String> {
         let mut incoming = Vec::new();
-        let mut chunk = [0; PACKET];
+        let mut chunk = [0; 4096];
         let mut no_ack = false;
         let mut running = false;
         let mut last_stop = String::from("S05");
@@ -276,7 +295,16 @@ impl Remote<'_> {
                         }
                         // vFlashWrite may contain bytes outside UTF-8.
                         let command = std::str::from_utf8(&packet).unwrap_or_default();
+                        // A successful step or owned hit may leave a verified patch set
+                        // on a stopped target. Restore before downloads or reset.
+                        let parked = !running && self.software.rearmed;
+                        if parked
+                            && (packet.starts_with(b"vFlash") || command.starts_with("qRcmd,"))
+                        {
+                            self.restore_flash()?;
+                        }
                         if self.software.active()
+                            && !parked
                             && command != "k"
                             && !command.starts_with("vKill")
                             && command != "D"
@@ -291,10 +319,13 @@ impl Remote<'_> {
                             match self.flash_command(&packet, running) {
                                 Ok(reply) => reply,
                                 Err(error) => {
-                                    self.staged = flash::Transaction::default();
                                     // Reject subsequent fragments of the same load, including
                                     // its Done, instead of committing either side of a bad packet.
-                                    self.staged.rejected = packet != b"vFlashDone";
+                                    if packet == b"vFlashDone" {
+                                        self.staged = flash::Transaction::default();
+                                    } else {
+                                        self.staged.reject();
+                                    }
                                     (self.report)(Progress::Message(error));
                                     "E01".into()
                                 }
@@ -328,7 +359,7 @@ impl Remote<'_> {
                                 Ok(None) => {
                                     self.staged = flash::Transaction::default();
                                     running = true;
-                                    polled = None;
+                                    polled = Some(Instant::now());
                                     continue;
                                 }
                                 Err(error) => {
@@ -345,22 +376,14 @@ impl Remote<'_> {
                 last_reply = rsp::encode(reply.as_bytes());
                 stream.write_all(&last_reply).map_err(show)?;
             }
-            // Probe immediately after continue, then bound polling even if
+            // Continue already observed the core. Bound subsequent polling even if
             // the peer is continuously sending packets.
             if running && polled.is_none_or(|last| last.elapsed() >= RUN_POLL) {
                 let cause = self.arm.halted_dfsr()?;
                 polled = Some(Instant::now());
                 if let Some(dfsr) = cause {
                     running = false;
-                    // Removing DWT comparators loses MATCHED and can change slots.
-                    last_stop = self.stop_reply(dfsr);
-                    if self.software.active() {
-                        if dfsr & 2 != 0 {
-                            let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
-                            self.hit = self.software.points.contains(&pc).then_some(pc);
-                        }
-                        self.restore_flash()?;
-                    }
+                    last_stop = self.finish_stop(dfsr)?;
                     last_reply = rsp::encode(last_stop.as_bytes());
                     stream.write_all(&last_reply).map_err(show)?;
                 }
@@ -379,6 +402,7 @@ impl Remote<'_> {
             if !self.arm.halted()? {
                 self.arm.halt()?;
             }
+            self.software.rearmed = false;
             self.update_flash(true)?;
         }
         Ok(())
@@ -450,26 +474,166 @@ impl Remote<'_> {
         self.arm.step_with_dfsr()
     }
 
+    fn move_fpb(&mut self, old: u32, new: u32, step: bool) -> Result<u32, String> {
+        self.software.uncertain = true;
+        self.breakpoint(ArmPointKind::Execute, old, 2, false)?;
+        let cause = if step { self.arm.step_with_dfsr()? } else { 0 };
+        if !self.breakpoint(ArmPointKind::Execute, new, 2, true)? {
+            return Err("Failed to rearm automatic FPB".into());
+        }
+        self.software.uncertain = false;
+        Ok(cause)
+    }
+
+    fn hardware_step(&mut self) -> Result<Option<u32>, String> {
+        if self.software.uncertain {
+            return Err("Uncertain breakpoint state".into());
+        }
+        if let Some(pc) = self.hit {
+            if self.arm.regs(&[Reg::Read(15)])?[0] & !1 != pc {
+                self.hit = None;
+            } else if self.software.auto_hw.contains(&pc) {
+                self.hit = None;
+                self.software.heat.hit(pc, false);
+                return self.move_fpb(pc, pc, true).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    fn rebalance(&mut self, pc: u32) -> Result<(), String> {
+        let Some(o) = self.target.software.as_ref().filter(|o| o.uses_loader()) else {
+            return Ok(());
+        };
+        if !self.software.points.contains(&pc) {
+            return Ok(());
+        }
+        self.software.heat.hit(pc, true);
+        let peers = self.software.auto_hw.iter().copied();
+        let points = &self.software.points;
+        if let Some(cold) = self.software.heat.select(o.part(), pc, peers, |base| {
+            points.iter().any(|&a| o.base(a) == base)
+        }) {
+            self.move_fpb(cold, pc, false)?;
+            self.software.auto_hw.remove(&cold);
+            self.software.auto_hw.insert(pc);
+            self.software.points.remove(&pc);
+            self.software.points.insert(cold);
+        }
+        Ok(())
+    }
+
+    fn step_reply(&mut self) -> Result<String, String> {
+        if self.hit.is_none() && self.target.software.is_none() && self.breakpoints.is_empty() {
+            if let Some((cause, regs)) = self.arm.try_step_with_registers()? {
+                if cause == 1 {
+                    return Ok(expedite_registers(regs));
+                }
+                return Ok(self.stop_reply(cause));
+            }
+        }
+        if let Some(cause) = self.hardware_step()? {
+            return Ok(self.stop_reply(cause));
+        }
+        let hit = self.hit;
+        if let (Some(pc), Some(options)) = (self.hit, self.target.software.as_ref()) {
+            if self.software.displace(options, self.arm, pc)? {
+                self.software.heat.hit(pc, false);
+                self.hit = None;
+                return Ok(self.stop_reply(1));
+            }
+        }
+        // A previous single-step may already have rearmed loader sectors.
+        self.restore_flash()?;
+        let cause = self.step_target()?;
+        let reply = self.stop_reply(cause);
+        if cause & 31 == 1
+            && self
+                .target
+                .software
+                .as_ref()
+                .is_some_and(points::Options::uses_loader)
+        {
+            if let Some(pc) = hit {
+                self.rebalance(pc)?;
+            }
+            self.update_flash(false)?;
+            self.software.rearmed = self.software.active();
+        }
+        Ok(reply)
+    }
+
     fn continue_target(&mut self) -> Result<Option<String>, String> {
         if self.target.software.is_some() {
+            if let Some(cause) = self.hardware_step()? {
+                if cause & 31 != 1 {
+                    return Ok(Some(self.stop_reply(cause)));
+                }
+            }
             if let Some(pc) = self.hit {
                 if self.software.points.contains(&pc)
                     && self.arm.regs(&[Reg::Read(15)])?[0] & !1 == pc
                 {
-                    let cause = self.step_target()?;
-                    if cause & !1 != 0 {
-                        return Ok(Some(self.stop_reply(cause)));
+                    let options = self
+                        .target
+                        .software
+                        .as_ref()
+                        .ok_or("Missing Flash options")?;
+                    if !self.software.displace(options, self.arm, pc)? {
+                        self.restore_flash()?;
+                        let cause = self.step_target()?;
+                        if cause & 31 == 1 {
+                            self.rebalance(pc)?;
+                        }
+                        if cause & !1 != 0 {
+                            return Ok(Some(self.stop_reply(cause)));
+                        }
+                    } else {
+                        self.software.heat.hit(pc, false);
                     }
                 }
             }
             self.hit = None;
             self.update_flash(false)?;
         }
-        if let Err(error) = self.arm.resume() {
-            self.restore_flash()?;
-            return Err(error);
+        self.software.rearmed = false;
+        match self.arm.resume_and_poll() {
+            Ok(Some(dfsr)) => {
+                self.staged = flash::Transaction::default();
+                self.finish_stop(dfsr).map(Some)
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.restore_flash()?;
+                Err(error)
+            }
         }
-        Ok(None)
+    }
+
+    fn finish_stop(&mut self, dfsr: u32) -> Result<String, String> {
+        // Removing DWT comparators loses MATCHED and can change slots.
+        let reply = self.stop_reply(dfsr);
+        if self.software.active() {
+            if dfsr & 2 != 0 {
+                let pc = self.arm.regs(&[Reg::Read(15)])?[0] & !1;
+                self.hit = (self.software.points.contains(&pc)
+                    || self.software.auto_hw.contains(&pc))
+                .then_some(pc);
+            }
+            if dfsr == 2
+                && self.hit.is_some()
+                && self
+                    .target
+                    .software
+                    .as_ref()
+                    .is_some_and(points::Options::uses_loader)
+            {
+                self.software.rearmed = true;
+            } else {
+                self.restore_flash()?;
+            }
+        }
+        Ok(reply)
     }
 
     fn stop_reply(&mut self, dfsr: u32) -> String {
@@ -480,9 +644,6 @@ impl Remote<'_> {
     }
 
     fn flash_command(&mut self, packet: &[u8], running: bool) -> Result<String, String> {
-        if self.staged.rejected {
-            return Err("An earlier Flash packet was rejected".into());
-        }
         if !packet.starts_with(b"vFlashErase:")
             && !packet.starts_with(b"vFlashWrite:")
             && packet != b"vFlashDone"
@@ -501,29 +662,25 @@ impl Remote<'_> {
             let (address, length) = pair(std::str::from_utf8(data).map_err(show)?)?;
             self.staged.erase(profile, Range::new(address, length)?)?;
         } else if let Some(data) = packet.strip_prefix(b"vFlashWrite:") {
-            self.staged.write(profile, data)?;
+            let colon = data
+                .iter()
+                .position(|&b| b == b':')
+                .ok_or("Expected vFlashWrite address and data")?;
+            let address = hex(std::str::from_utf8(&data[..colon]).map_err(show)?)?;
+            let bytes = rsp::unescape(&data[colon + 1..]).map_err(show)?;
+            self.staged.write(profile, address, bytes)?;
         } else {
-            let mut transaction = std::mem::take(&mut self.staged);
-            transaction.validate_coverage()?;
-            if transaction.is_empty() {
-                return Err("GDB has no pending Flash operation".into());
-            }
+            let (image, erase) = self.staged.finish()?;
             // The loader may reset or reconnect even when programming fails.
             // Release comparators while the old tokens are still meaningful.
             self.clear_breakpoints()?;
             (self.flash_event)(FlashEvent::Started(profile.name().into()));
             self.arm.debug_connection = false;
-            let result = profile.program(
-                transaction,
-                &self.target.settings,
-                self.dpidr,
-                self.arm,
-                FlashHooks {
-                    script: self.script,
-                    globals: self.globals,
-                    report: self.report,
-                },
-            );
+            let result = profile
+                .prepare(&image, &erase, &self.target.settings)
+                .and_then(|plan| {
+                    plan.program_attached(self.arm, self.dpidr, self.globals, self.report)
+                });
             self.arm.debug_connection = true;
             (self.flash_event)(FlashEvent::Finished(result.clone()));
             result?;
@@ -532,9 +689,21 @@ impl Remote<'_> {
     }
 
     fn command(&mut self, command: &str) -> Result<Option<String>, String> {
+        if let Some(encoded) = command.strip_prefix("qRcmd,") {
+            let bytes = unhex(encoded)?;
+            if let Some(check) =
+                probex_core::SwdCheck::monitor(std::str::from_utf8(&bytes).map_err(show)?)
+            {
+                let start = Instant::now();
+                let report = self.arm.swd_check(check?)?;
+                return Ok(Some(hex_bytes(
+                    format!("{report} elapsed_us={}\n", start.elapsed().as_micros()).bytes(),
+                )));
+            }
+        }
         if command.starts_with("qSupported") {
-            let mut features = String::from(
-                "PacketSize=1000;QStartNoAckMode+;qXfer:features:read+;vContSupported+",
+            let mut features = format!(
+                "PacketSize={PACKET:x};QStartNoAckMode+;qXfer:features:read+;vContSupported+",
             );
             if self.target.memory_map.is_some() {
                 features.push_str(";qXfer:memory-map:read+");
@@ -572,10 +741,7 @@ impl Remote<'_> {
             "vCont;c" | "vCont;c:1" => {
                 return self.continue_target();
             }
-            "vCont;s" | "vCont;s:1" => {
-                let dfsr = self.step_target()?;
-                self.stop_reply(dfsr)
-            }
+            "vCont;s" | "vCont;s:1" => self.step_reply()?,
             _ if command.starts_with('c') || command.starts_with('s') => {
                 let addr = &command[1..];
                 if !addr.is_empty() {
@@ -584,8 +750,7 @@ impl Remote<'_> {
                 if command.starts_with('c') {
                     return self.continue_target();
                 }
-                let dfsr = self.step_target()?;
-                self.stop_reply(dfsr)
+                self.step_reply()?
             }
             _ if command.starts_with('G') => {
                 let bytes = unhex(&command[1..])?;
@@ -620,7 +785,8 @@ impl Remote<'_> {
             }
             _ if command.starts_with('m') => {
                 let (address, len) = pair(&command[1..])?;
-                let mut bytes = vec![0; limited(len)?];
+                // An m reply contains only hex digits, with no command header.
+                let mut bytes = vec![0; limited(len, 0)?];
                 self.arm.debug_memory(address, &mut bytes, true)?;
                 hex_bytes(bytes)
             }
@@ -628,7 +794,7 @@ impl Remote<'_> {
                 let (range, bytes) = command[1..].split_once(':').ok_or("Invalid memory write")?;
                 let (address, len) = pair(range)?;
                 let mut bytes = unhex(bytes)?;
-                if bytes.len() != limited(len)? {
+                if bytes.len() != limited(len, command.len() - bytes.len() * 2)? {
                     return Err("Invalid memory write length".into());
                 }
                 if len == 0 {
@@ -663,12 +829,55 @@ impl Remote<'_> {
                         .as_ref()
                         .is_some_and(|o| o.contains(address))
                 {
+                    self.restore_flash()?;
+                    if self.target.auto_breakpoints {
+                        use probex_cortex::cortex_points::{free_fpb, prefer_fpb};
+                        let install = command.starts_with('Z');
+                        let key = (kind as u8, address, size);
+                        if install {
+                            self.software.heat.track(address)
+                        } else {
+                            self.software.heat.forget(address)
+                        }
+                        if self.software.auto_hw.contains(&address) {
+                            if !install {
+                                self.breakpoint(kind, address, size, false)?;
+                                self.software.auto_hw.remove(&address);
+                            }
+                            return Ok(Some("OK".into()));
+                        }
+                        if install && self.breakpoints.contains_key(&key) {
+                            return Err(
+                                "Address already has an explicit hardware breakpoint".into()
+                            );
+                        }
+                        if install && !self.software.points.contains(&address) {
+                            let free = free_fpb(|a| self.arm.word(a))?;
+                            let first = if free == 1 {
+                                (self.arm.word(address & !3)? >> ((address & 2) * 8)) as u16
+                            } else {
+                                0
+                            };
+                            if prefer_fpb(first, free)
+                                && self.breakpoint(kind, address, size, true)?
+                            {
+                                self.software.auto_hw.insert(address);
+                                return Ok(Some("OK".into()));
+                            }
+                        }
+                    }
                     if command.starts_with('Z') {
                         self.software.points.insert(address);
                     } else {
                         self.software.points.remove(&address);
                     }
                     "OK".into()
+                } else if command.as_bytes()[1] == b'1'
+                    && self.target.auto_breakpoints
+                    && (self.software.auto_hw.contains(&address)
+                        || self.software.points.contains(&address))
+                {
+                    return Err("Address is owned by an automatic Z0 point".into());
                 } else if self.breakpoint(kind, address, size, command.starts_with('Z'))? {
                     "OK".into()
                 } else {
@@ -680,13 +889,18 @@ impl Remote<'_> {
                     self.arm
                         .hook(self.script, "ResetTarget", self.globals, self.report)?;
                     // The old native tokens and legacy comparator contents belong to the pre-reset core.
+                    self.software.auto_hw.clear();
+                    self.software.heat = Default::default();
                     self.breakpoints.clear();
                     self.hit = None;
                     self.fpb_owned = false;
+                    self.arm.halt()?;
+                } else if self.target.psoc6 {
+                    self.clear_breakpoints()?;
+                    self.arm.reset_psoc6(true, Duration::from_secs(3))?;
                 } else {
                     return Err("The target profile has no ResetTarget script".into());
                 }
-                self.arm.halt()?;
                 "OK".into()
             }
             _ => String::new(),
@@ -729,11 +943,11 @@ impl Remote<'_> {
             })?;
             if r.status == FirmwareStatus::Unavailable
                 && r.cleanup == FirmwareStatus::Ok
-                && r.detail == 0
+                && r.point_slot().is_none()
             {
                 return Ok(false);
             }
-            if r.token != 0 && r.detail != 0 {
+            if r.token != 0 && r.point_slot().is_some() {
                 self.breakpoints.insert(
                     key,
                     Point::Native {
@@ -747,7 +961,7 @@ impl Remote<'_> {
             if r.status != FirmwareStatus::Ok
                 || r.cleanup != FirmwareStatus::Ok
                 || r.token == 0
-                || r.detail == 0
+                || r.point_slot().is_none()
             {
                 return Err(format!("Native install failed: {r:?}"));
             }
@@ -770,7 +984,7 @@ impl Remote<'_> {
             } => {
                 let r = self.arm.native_point(ArmNativeOp::Remove { point_id })?;
                 // A reset may have invalidated the token before the host noticed.
-                let gone = r.status == FirmwareStatus::Unavailable && r.detail == 0;
+                let gone = r.status == FirmwareStatus::Unavailable && r.point_slot().is_none();
                 if (!gone && r.status != FirmwareStatus::Ok) || r.cleanup != FirmwareStatus::Ok {
                     return Err(format!("Native removal failed: {r:?}"));
                 }
@@ -781,6 +995,8 @@ impl Remote<'_> {
 
     fn clear_breakpoints(&mut self) -> Result<(), String> {
         self.restore_flash()?;
+        self.software.auto_hw.clear();
+        self.software.heat = Default::default();
         self.software.points.clear();
         self.hit = None;
         let mut first_error = None;
@@ -888,9 +1104,9 @@ fn pair(value: &str) -> Result<(u32, u32), String> {
         .ok_or("Expected two hexadecimal fields")?;
     Ok((hex(a)?, hex(b)?))
 }
-fn limited(len: u32) -> Result<usize, String> {
+fn limited(len: u32, header: usize) -> Result<usize, String> {
     let len = len as usize;
-    if len > (PACKET - 32) / 2 {
+    if header > PACKET || len > (PACKET - header) / 2 {
         Err("Cortex-M RSP request exceeds packet limit".into())
     } else {
         Ok(len)
@@ -913,6 +1129,25 @@ fn hex_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
     }
     out
 }
+// Supply the stopped register file directly in the GDB T packet.
+// RSP uses register number 0x19 for xPSR, while DCRSR uses selector 16.
+fn expedite_registers(regs: [u32; 17]) -> String {
+    use std::fmt::Write as _;
+    let mut stop = String::from("T05");
+    for (number, value) in (0..16).chain([0x19]).zip(regs) {
+        write!(stop, "{number:02x}:{};", hex_bytes(value.to_le_bytes())).unwrap();
+    }
+    stop
+}
+
+#[test]
+fn step_reply_encodes_core_registers_and_xpsr() {
+    let regs = std::array::from_fn(|n| n as u32);
+    let reply = expedite_registers(regs);
+    assert!(reply.starts_with("T0500:00000000;01:01000000;"));
+    assert!(reply.ends_with("0f:0f000000;19:10000000;"));
+}
+
 fn core_registers() -> impl Iterator<Item = u8> {
     (0..16).chain(std::iter::once(16))
 }
@@ -953,6 +1188,13 @@ fn xfer_reply(xml: &str, offset: usize, length: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gdb_can_read_a_full_hex_reply_without_expanding_the_write_limit() {
+        assert_eq!(limited(0x4000, 0).unwrap() * 2, PACKET);
+        assert!(limited(0x4001, 0).is_err());
+        assert!(limited(0x4000, 32).is_err());
+    }
 
     #[test]
     fn cortex_routing_matches_the_gdb_target_description() {

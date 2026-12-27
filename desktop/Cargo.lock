@@ -2498,6 +2498,7 @@ dependencies = [
  "probex-core",
  "probex-proto",
  "probex-script",
+ "probex-step",
  "probex-targets",
  "roxmltree",
  "serde",
@@ -2506,6 +2507,15 @@ dependencies = [
  "shlex",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "probex-cortex-points"
+version = "0.2.1"
+dependencies = [
+ "probex-core",
+ "probex-cortex",
+ "probex-runtime",
 ]
 
 [[package]]
@@ -2602,6 +2612,7 @@ dependencies = [
  "hpm-rtt",
  "probex-core",
  "probex-cortex",
+ "probex-cortex-points",
  "probex-proto",
  "probex-runtime",
  "probex-symbols",
@@ -2651,6 +2662,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "probex-step"
+version = "0.2.1"
+dependencies = [
+ "rustc_apfloat",
+ "serde",
+]
+
+[[package]]
 name = "probex-symbols"
 version = "0.2.1"
 dependencies = [
@@ -2678,6 +2697,7 @@ dependencies = [
  "nusb",
  "probex-core",
  "probex-proto",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -2888,6 +2908,16 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+
+[[package]]
+name = "rustc_apfloat"
+version = "0.2.3+llvm-462a31f5a5ab"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "486c2179b4796f65bfe2ee33679acf0927ac83ecf583ad6c91c3b4570911b9ad"
+dependencies = [
+ "bitflags 2.13.2",
+ "smallvec",
+]
 
 [[package]]
 name = "rustc_version"

@@ -905,7 +905,9 @@ impl RuntimeClient {
                     arm,
                 }),
                 DebugPoint::Remove { id, .. } => Ok(DebugPointResult::Removed { id, arm }),
-                _ if receipt.token != 0 && receipt.detail != 0 => installed(receipt.token, arm),
+                _ if receipt.token != 0 && receipt.point_slot().is_some() => {
+                    installed(receipt.token, arm)
+                }
                 _ => Err(DebugError::Unexpected(
                     "missing hardware point handle".into(),
                 )),

@@ -154,10 +154,10 @@ pub(super) fn draw_xpi_parameters_card(
     let end_addr = bank.config.flash_base.saturating_add(bank.length);
     let ilm_ram = format_size(xpi::loader_ram_bytes());
     egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
+        .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().window_stroke)
-        .corner_radius(egui::CornerRadius::same(kit::RADIUS_SM + 1))
-        .inner_margin(egui::Margin::symmetric(10, 7))
+        .corner_radius(egui::CornerRadius::same(kit::RADIUS_SM))
+        .inner_margin(egui::Margin::symmetric(9, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             kit::columns(ui, 0.54, 340., |col, ui| {
@@ -381,44 +381,49 @@ fn draw_word_ribbon(
             decoded.option1_active(),
         ),
     ];
-    let gap = 6.;
-    let cols = if ui.available_width() >= 390. { 3 } else { 1 };
-    let tile_w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32)
-        .floor()
-        .max(96.);
     let visuals = ui.visuals().clone();
-    for chunk in tiles.chunks(cols) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for &(name, ref hex, sub, accent, active) in chunk {
-                let inner_w = (tile_w - 18.).max(76.);
-                egui::Frame::new()
-                    .fill(if active {
-                        visuals.extreme_bg_color
+    let cols = if ui.available_width() >= 360. { 3 } else { 1 };
+    if cols == 3 {
+        let frame = egui::Frame::new()
+            .fill(visuals.window_fill)
+            .stroke(visuals.window_stroke)
+            .corner_radius(egui::CornerRadius::same(kit::RADIUS_SM))
+            .inner_margin(egui::Margin::ZERO)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let total_w = ui.available_width();
+                let cell_w = (total_w / 3.).floor().max(80.);
+                let top_left = ui.cursor().min;
+                let max_bottom = ui.max_rect().bottom().max(top_left.y);
+                let mut row_h = 0_f32;
+                for (i, &(name, ref hex, sub, accent, active)) in tiles.iter().enumerate() {
+                    let x0 = top_left.x + i as f32 * cell_w;
+                    let w = if i == 2 {
+                        (total_w - cell_w * 2.).max(80.)
                     } else {
-                        visuals.faint_bg_color
-                    })
-                    .stroke(egui::Stroke::new(
-                        1_f32,
-                        if active {
-                            visuals.window_stroke.color
-                        } else {
-                            visuals.window_stroke.color.linear_multiply(0.6)
-                        },
-                    ))
-                    .corner_radius(egui::CornerRadius::same(kit::RADIUS_SM))
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(inner_w);
-                            ui.set_max_width(inner_w);
-                            ui.spacing_mut().item_spacing.y = 3.;
+                        cell_w
+                    };
+                    let rect = egui::Rect::from_min_max(
+                        egui::pos2(x0, top_left.y),
+                        egui::pos2(x0 + w, max_bottom),
+                    );
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(9, 6))
+                        .show(&mut child, |ui| {
+                            ui.set_width((w - 18.).max(64.));
+                            ui.spacing_mut().item_spacing.y = 2.;
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(name)
-                                            .size(10.)
+                                            .size(9.5)
                                             .strong()
+                                            .monospace()
                                             .color(visuals.weak_text_color()),
                                     )
                                     .truncate(),
@@ -443,20 +448,67 @@ fn draw_word_ribbon(
                             });
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(hex).monospace().strong().color(
-                                        if active {
+                                    egui::RichText::new(hex)
+                                        .size(12.5)
+                                        .monospace()
+                                        .strong()
+                                        .color(if active {
                                             visuals.strong_text_color()
                                         } else {
                                             visuals.weak_text_color()
-                                        },
-                                    ),
+                                        }),
                                 )
                                 .truncate(),
                             );
                         });
+                    row_h = row_h.max(child.min_rect().height());
+                }
+                let strip = egui::Rect::from_min_size(top_left, egui::vec2(total_w, row_h));
+                ui.advance_cursor_after_rect(strip);
+                for i in 1..3 {
+                    let x = top_left.x + i as f32 * cell_w;
+                    ui.painter()
+                        .vline(x, strip.y_range(), visuals.window_stroke);
+                }
+            });
+        let _ = frame;
+    } else {
+        for &(name, ref hex, sub, accent, active) in &tiles {
+            egui::Frame::new()
+                .fill(visuals.window_fill)
+                .stroke(visuals.window_stroke)
+                .corner_radius(egui::CornerRadius::same(kit::RADIUS_SM))
+                .inner_margin(egui::Margin::symmetric(9, 5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(name)
+                                .size(10.)
+                                .strong()
+                                .monospace()
+                                .color(visuals.weak_text_color()),
+                        );
+                        ui.label(
+                            egui::RichText::new(hex)
+                                .monospace()
+                                .strong()
+                                .color(if active {
+                                    visuals.strong_text_color()
+                                } else {
+                                    visuals.weak_text_color()
+                                }),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(sub).size(10.).color(if active {
+                                accent
+                            } else {
+                                visuals.weak_text_color()
+                            }));
+                        });
                     });
-            }
-        });
+                });
+        }
     }
 }
 

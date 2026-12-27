@@ -232,7 +232,7 @@ impl App {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
                         "Device definition",
-                        &["pack", "pdsc", "zip", "xml", "flm", "elf"],
+                        &["pack", "json", "pdsc", "zip", "xml", "flm", "elf"],
                     )
                     .pick_file()
                 {
@@ -249,6 +249,13 @@ impl App {
 
     pub(super) fn apply_program_target(&mut self) -> Result<(), String> {
         let Some(target) = self.program_target.target().cloned() else {
+            // A reimport can remove the active board while its loader is in flight.
+            self.loader_generation = self.loader_generation.wrapping_add(1);
+            self.loader_pending = false;
+            self.cortex = CortexForm {
+                catalog: self.cortex.catalog.take(),
+                ..Default::default()
+            };
             return Ok(());
         };
         self.note.clear();
@@ -268,6 +275,7 @@ impl App {
             Target::Catalog { device, bank } => {
                 self.program_mode = ProgrammerMode::Cortex;
                 self.cortex.jtag = false;
+                self.cortex.pack_board = self.program_target.pack_board();
                 self.select_cortex_device(device, bank)?;
                 self.cortex.bypass_ir_bits = self
                     .cortex
@@ -321,6 +329,7 @@ impl App {
             self.inspector.clear_target();
             self.file_watch.disarm();
             self.cortex.firmware.clear();
+            self.cortex.trustzone_disabled = false;
             self.cortex.script_path.clear();
             self.cortex.dfp_override = None;
             self.cortex.script_alternate = None;

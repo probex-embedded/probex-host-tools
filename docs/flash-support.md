@@ -10,7 +10,7 @@
 
 ## Cortex-M catalog
 
-**7,192 device or processor records across 21 vendor labels** have at least one loadable algorithm, with **8,085 bank bindings**. A multicore device can appear several times. Hashing the code loaded into RAM gives 385 distinct digests. The archive contains 7,021 raw bank records and 483 FLM files. The runtime catalog also merges board definitions.
+**7,193 device or processor records across 22 vendor labels** have at least one loadable algorithm, with **8,086 bank bindings**. A multicore device can appear several times. Hashing the code loaded into RAM gives 386 distinct digests. The archive contains 7,021 raw bank records and 483 FLM files. The runtime catalog also merges board definitions.
 
 The last three columns show one candidate per record from Insight’s offline review. `dedicated` uses a special algorithm or NVMC, `download` can try the selected bank’s loader, and `blocked` has no eligible path. The AP, target state, protection, work RAM and GDB bank selection can further restrict use. These counts describe catalog coverage, not hardware qualification.
 
@@ -36,8 +36,17 @@ The last three columns show one candidate per record from Insight’s offline re
 | WCH | 4 | 4 | 0 | 4 | 0 |
 | Infineon (Cypress) | 2 | 2 | 0 | 2 | 0 |
 | Analog Devices | 1 | 1 | 0 | 1 | 0 |
+| RaspberryPi | 1 | 1 | 0 | 1 | 0 |
 | Nuvoton | 1 | 1 | 0 | 1 | 0 |
-| **Total** | **7,192** | **8,085** | **1,110** | **6,034** | **48** |
+| **Total** | **7,193** | **8,086** | **1,110** | **6,035** | **48** |
+
+## Pico 2
+
+For a 4 MiB Pico 2 use SWD and AP0. The backend pauses core 1 for Flash operations and preserves its previous run state. Stop DMA and reserve 8 KiB at 0x20070000. Select `--device Pico2-RP2350` in CLI and GDBServer. In an Arm SWD session with a `cortex-m-bundled` MCP build, call `probex_flash` with `action=program` and `device=Pico2-RP2350`. No DFP is required. Use secure privileged thread mode with core 0 halted for Flash points.
+In a CLI shell or run file use `break 0x10200004 --flash` and `unbreak 0x10200004` at a valid instruction boundary.
+For MCP use `probex_breakpoints` with `kind=software`, `device=Pico2-RP2350`, an address and `set_bp` or `clear_bp`. Permit the complete affected sector.
+CLI and MCP direct sessions (`--daemon off`) support multiple points within and across sectors. After a hit, CLI, MCP and GDBServer check the core capabilities, debug state, live BKPT and saved instruction. Host simulation covers eligible Thumb operations including IT blocks, selected DSP instructions and guarded SRAM transfers. STRB and STRH use exact-width writes with readback. Only safe, relocatable instructions may fall back to execution in reserved RAM. Otherwise the debugger restores the sector, steps once and reinserts the breakpoint. Sector restoration and point edits consume Flash erase cycles. Normal detach restores the original sector. A failed restoration retains a JSON backup in the temporary directory.
+GDBServer uses `--flash-breakpoints` and a new JSON path. Flash points rewrite 4 KiB sectors. Keep core 1 away from the patched instruction.
 
 ## Check an image before programming
 
@@ -50,6 +59,8 @@ probex-cli --transport swd --device STM32F401CCUx flash app.bin --base 0x0800000
 ELF and Intel HEX carry addresses. Use `--base` for BIN. The CLI’s `--flash-bank` and the GDB server’s `--flash-base` lock selection to a bank by start address. Automatic selection can split adjacent regions. Sparse images may skip holes. If data crosses an unmapped gap, aliases the same physical bytes or matches conflicting algorithms, check the linker script, AP and bank. Offline checks cannot confirm live protection settings.
 
 ## Cortex-M Flash software breakpoints
+
+In a direct CLI or MCP session, edit all software points while halted. The list reflects the requested addresses immediately. The next step or resume applies the combined patch for each changed sector. A loader failure can therefore surface on step or resume. Clearing every point before first execution cancels the pending patch without writing Flash. Removing the last point from an armed sector restores it immediately. Keep execution under the same session until restoration completes. Running between edits or stepping over an instruction that requires hardware fallback can cause additional writes.
 
 Hardware breakpoints are the default. To enable software breakpoints, start the server in a private writable directory with a new backup path per board.
 

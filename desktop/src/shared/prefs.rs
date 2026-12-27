@@ -68,50 +68,50 @@ impl Theme {
         let rgb = Color32::from_rgb;
         let (canvas, surface, header, field, line, foreground, muted, accent) = match self {
             Self::Warm => (
-                rgb(235, 240, 246),
+                rgb(248, 248, 248),
                 Color32::WHITE,
-                rgb(242, 246, 251),
-                rgb(246, 248, 252),
-                rgb(206, 217, 231),
-                rgb(21, 32, 49),
-                rgb(88, 103, 124),
-                rgb(26, 92, 184),
+                rgb(243, 243, 243),
+                Color32::WHITE,
+                rgb(218, 218, 218),
+                rgb(31, 31, 31),
+                rgb(97, 97, 97),
+                rgb(0, 102, 184),
             ),
             Self::Graphite => (
-                rgb(17, 20, 27),
-                rgb(25, 30, 40),
-                rgb(31, 37, 50),
-                rgb(14, 17, 23),
-                rgb(46, 54, 70),
-                rgb(234, 238, 247),
-                rgb(148, 161, 184),
-                rgb(110, 168, 254),
+                rgb(30, 30, 30),
+                rgb(37, 37, 38),
+                rgb(45, 45, 45),
+                rgb(24, 24, 24),
+                rgb(60, 60, 60),
+                rgb(212, 212, 212),
+                rgb(148, 148, 148),
+                rgb(55, 148, 255),
             ),
             Self::Navy => (
-                rgb(13, 21, 37),
-                rgb(20, 32, 54),
-                rgb(26, 41, 68),
-                rgb(10, 17, 30),
-                rgb(43, 65, 98),
-                rgb(230, 239, 254),
-                rgb(151, 174, 208),
-                rgb(99, 203, 224),
+                rgb(18, 24, 34),
+                rgb(25, 33, 46),
+                rgb(32, 42, 58),
+                rgb(15, 20, 29),
+                rgb(50, 64, 86),
+                rgb(226, 232, 242),
+                rgb(146, 160, 184),
+                rgb(79, 179, 232),
             ),
             Self::Forest => (
-                rgb(234, 242, 238),
+                rgb(243, 246, 244),
                 Color32::WHITE,
-                rgb(242, 248, 245),
-                rgb(244, 249, 246),
-                rgb(200, 218, 208),
-                rgb(18, 42, 33),
-                rgb(74, 104, 89),
-                rgb(20, 112, 74),
+                rgb(235, 240, 237),
+                Color32::WHITE,
+                rgb(206, 216, 210),
+                rgb(24, 34, 28),
+                rgb(80, 96, 86),
+                rgb(24, 114, 72),
             ),
             Self::Contrast => (
                 Color32::BLACK,
-                rgb(12, 12, 12),
+                rgb(14, 14, 14),
                 rgb(24, 24, 24),
-                rgb(20, 20, 20),
+                rgb(18, 18, 18),
                 rgb(136, 136, 136),
                 Color32::WHITE,
                 rgb(218, 218, 218),
@@ -131,16 +131,16 @@ impl Theme {
         visuals.menu_corner_radius = egui::CornerRadius::same(kit::RADIUS_SM + 1);
         visuals.slider_trailing_fill = true;
         visuals.window_shadow = egui::Shadow {
-            offset: [0, 6],
-            blur: 18,
+            offset: [0, 4],
+            blur: 14,
             spread: 0,
-            color: Color32::from_black_alpha(if dark { 96 } else { 28 }),
+            color: Color32::from_black_alpha(if dark { 72 } else { 18 }),
         };
         visuals.popup_shadow = egui::Shadow {
-            offset: [0, 4],
-            blur: 12,
+            offset: [0, 3],
+            blur: 10,
             spread: 0,
-            color: Color32::from_black_alpha(if dark { 84 } else { 22 }),
+            color: Color32::from_black_alpha(if dark { 64 } else { 16 }),
         };
         visuals.faint_bg_color = header;
         visuals.extreme_bg_color = field;
@@ -180,16 +180,13 @@ impl Theme {
 /// The main workbench and its appearance preview share this sidebar surface and marker.
 pub fn desktop_sidebar_colors(theme: Theme, v: &egui::Visuals) -> (Color32, Color32) {
     let surface = match theme {
-        Theme::Warm => v.window_fill.lerp_to_gamma(v.panel_fill, 0.30),
-        Theme::Forest => v.panel_fill.lerp_to_gamma(v.hyperlink_color, 0.045),
-        Theme::Graphite | Theme::Navy => v.faint_bg_color,
+        Theme::Warm => Color32::from_rgb(243, 243, 243),
+        Theme::Forest => Color32::from_rgb(235, 240, 237),
+        Theme::Graphite => Color32::from_rgb(37, 37, 38),
+        Theme::Navy => Color32::from_rgb(25, 33, 46),
         Theme::Contrast => v.panel_fill,
     };
-    let marker = if theme == Theme::Contrast {
-        v.hyperlink_color
-    } else {
-        kit::SemanticPalette::from_visuals(v).warning
-    };
+    let marker = v.hyperlink_color;
     (surface, marker)
 }
 
@@ -197,28 +194,28 @@ pub fn chrome_palette(theme: Theme) -> (Color32, Color32, Color32, Color32) {
     let rgb = Color32::from_rgb;
     match theme {
         Theme::Warm => (
-            rgb(21, 34, 51),
-            rgb(227, 236, 247),
-            rgb(138, 160, 186),
-            rgb(99, 203, 224),
+            rgb(33, 42, 54),
+            rgb(230, 235, 242),
+            rgb(148, 163, 184),
+            rgb(20, 150, 140),
         ),
         Theme::Forest => (
-            rgb(18, 40, 34),
-            rgb(226, 242, 235),
-            rgb(134, 170, 156),
-            rgb(84, 214, 158),
+            rgb(24, 42, 36),
+            rgb(228, 242, 236),
+            rgb(138, 170, 156),
+            rgb(52, 211, 153),
         ),
         Theme::Graphite => (
-            rgb(12, 15, 21),
-            rgb(232, 237, 246),
-            rgb(136, 150, 172),
-            rgb(110, 168, 254),
+            rgb(17, 21, 27),
+            rgb(232, 237, 243),
+            rgb(140, 154, 172),
+            rgb(45, 212, 191),
         ),
         Theme::Navy => (
-            rgb(9, 15, 28),
-            rgb(227, 236, 247),
-            rgb(136, 160, 192),
-            rgb(99, 203, 224),
+            rgb(12, 19, 32),
+            rgb(228, 236, 247),
+            rgb(138, 160, 190),
+            rgb(56, 189, 214),
         ),
         Theme::Contrast => (
             Color32::BLACK,

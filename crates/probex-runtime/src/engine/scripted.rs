@@ -101,7 +101,7 @@ impl TunnelTransport for Scripted {
 }
 
 fn hello() -> Vec<u8> {
-    let mut response = vec![0x01, 0x00, 1, 25, 0];
+    let mut response = vec![0x01, 0x00, 2, 0, 0];
     response.extend_from_slice(&8192u16.to_le_bytes());
     response.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
     response
@@ -170,6 +170,18 @@ fn hart(opcode: u8, halted: bool) -> Vec<u8> {
     response
 }
 
+fn trigger(opcode: u8, kind: u8, address: u32, hit: bool) -> Vec<u8> {
+    let mut reply = vec![opcode, 0, 0, 0, 4, 2, kind, 1, 0];
+    let control = (2u32 << 28)
+        | u32::from(kind)
+        | if hit { 1 << 20 } else { 0 }
+        | if kind != 0 { 0x1040 } else { 0 };
+    reply.extend_from_slice(&control.to_le_bytes());
+    reply.extend_from_slice(&address.to_le_bytes());
+    reply.extend_from_slice(&0u32.to_le_bytes());
+    reply
+}
+
 fn opened(later: Vec<Vec<u8>>) -> Session {
     let mut replies = vec![hello(), configure(), interface_info(), dm_info()];
     replies.extend(later);
@@ -186,6 +198,9 @@ fn engine(session: Session) -> (SessionEngine, EventStream) {
     let events_rx = events.subscribe();
     let (_commands, command_rx) = std::sync::mpsc::sync_channel(1);
     let engine = SessionEngine {
+        watch_firmware: None,
+        #[cfg(feature = "cortex-points")]
+        flash_point: None,
         session_id: SessionId(1),
         client_id: "scripted".to_string(),
         mode: super::SessionMode::Riscv,
@@ -681,14 +696,6 @@ fn stop_snapshot_reads_are_stable_nonintrusive_and_do_not_invent_a_baseline_stop
 
 #[test]
 fn successful_breakpoint_edits_preserve_stop_identity_reason_and_attribution() {
-    fn trigger(opcode: u8, kind: u8, address: u32) -> Vec<u8> {
-        let mut reply = vec![opcode, 0, 0, 0, 4, 2, kind, 1, 0];
-        let control = (2u32 << 28) | u32::from(kind) | if kind != 0 { 0x1040 } else { 0 };
-        reply.extend_from_slice(&control.to_le_bytes());
-        reply.extend_from_slice(&address.to_le_bytes());
-        reply.extend_from_slice(&0u32.to_le_bytes());
-        reply
-    }
     let replies = vec![
         hello(),
         configure(),
@@ -701,16 +708,16 @@ fn successful_breakpoint_edits_preserve_stop_identity_reason_and_attribution() {
         hart(0x07, true),
         hart(0x08, true),
         vec![0x18, 0, 1, 0, 4, 0],
-        trigger(0x19, 0, 0),
-        trigger(0x1a, 4, 0x2000),
+        trigger(0x19, 0, 0, false),
+        trigger(0x1a, 4, 0x2000, false),
         // Disable, enable, and finally clear the temporary trigger.
         hart(0x07, true),
         hart(0x08, true),
         vec![0x1b, 0],
         hart(0x07, true),
         hart(0x08, true),
-        trigger(0x19, 0, 0),
-        trigger(0x1a, 4, 0x2000),
+        trigger(0x19, 0, 0, false),
+        trigger(0x1a, 4, 0x2000, false),
         hart(0x07, true),
         hart(0x08, true),
         vec![0x1b, 0],
@@ -1757,18 +1764,139 @@ fn selected_resume_failure_rolls_back_previously_started_harts() {
 }
 
 #[test]
-fn published_watchpoint_stop_uses_hit_evidence_and_refuses_incomplete_scans() {
-    fn trigger(opcode: u8, kind: u8, address: u32, hit: bool) -> Vec<u8> {
-        let mut reply = vec![opcode, 0, 0, 0, 4, 2, kind, 1, 0];
-        let control = (2u32 << 28)
-            | u32::from(kind)
-            | if hit { 1 << 20 } else { 0 }
-            | if kind != 0 { 0x1040 } else { 0 };
-        reply.extend_from_slice(&control.to_le_bytes());
-        reply.extend_from_slice(&address.to_le_bytes());
-        reply.extend_from_slice(&0u32.to_le_bytes());
+fn resume_into_another_breakpoint_confirms_peers_before_publishing_stop() {
+    const PC: u32 = 0x1000;
+    const NEXT: u32 = PC + 4;
+    let slot = |opcode, index, addr| {
+        let mut reply = trigger(opcode, if addr == 0 { 0 } else { 4 }, addr, false);
+        reply[2] = index;
         reply
+    };
+    let scan = || [hart(0x07, true), slot(0x19, 0, PC), slot(0x19, 1, NEXT)];
+
+    // The peer may already be running, or have been started by this resume.
+    // A HALTED flag is insufficient if the peer is unavailable or nonexistent.
+    for (independent, peer_halted, halt_flags) in [
+        (true, false, 1),
+        (false, true, 1),
+        (false, false, 1),
+        (false, false, 5),
+        (false, false, 9),
+    ] {
+        let mut replies = vec![
+            hello(),
+            configure(),
+            interface_info(),
+            dm_info(),
+            // Install two execution triggers on hart 0.
+            hart(0x07, true),
+            hart(0x08, true),
+            one_register(0x4000_1104),
+            hart(0x07, true),
+            hart(0x08, true),
+            vec![0x18, 0, 2, 0, 4, 0],
+            slot(0x19, 0, 0),
+            slot(0x1a, 0, PC),
+            hart(0x07, true),
+            hart(0x08, true),
+            slot(0x19, 0, PC),
+            slot(0x19, 1, 0),
+            slot(0x1a, 1, NEXT),
+        ];
+        if independent {
+            replies.push(hart(0x07, true));
+        } else {
+            replies.extend([hart(0x06, peer_halted), hart(0x06, true)]);
+            if peer_halted {
+                replies.extend([hart(0x06, true), hart(0x09, false), hart(0x06, true)]);
+            }
+        }
+        // Step over PC, rearm its slot, then identify the new trigger at NEXT.
+        replies.extend(scan());
+        replies.extend([
+            hart(0x07, true),
+            one_register(PC),
+            vec![0x1b, 0],
+            hart(0x0a, true),
+            one_register(2 << 6),
+            slot(0x1a, 0, PC),
+            one_register(NEXT),
+        ]);
+        replies.extend(scan());
+        if !independent {
+            let mut halted = hart(0x08, true);
+            halted[2] = 1;
+            halted[10] = halt_flags;
+            replies.extend([hart(0x06, false), halted, hart(0x06, true)]);
+        }
+        if halt_flags == 1 {
+            let mut regs = registers();
+            regs[6..10].copy_from_slice(&(2u32 << 6).to_le_bytes());
+            regs[12..16].copy_from_slice(&NEXT.to_le_bytes());
+            replies.push(regs);
+            replies.extend(scan());
+        }
+        let (transport, frames) = Scripted::recording(replies);
+        let mut session = Session::new(Box::new(transport));
+        session.init().unwrap();
+        session.configure_transport(1, 10_000_000).unwrap();
+        let (mut engine, events) = engine(session);
+        grant(&engine);
+        for addr in [PC, NEXT] {
+            engine
+                .handle_set_breakpoint(probex_proto::BreakpointKind::Hardware, addr)
+                .unwrap();
+        }
+        engine.harts = vec![0, 1];
+        engine.independent_harts = independent;
+        engine.last_halted.insert(1, peer_halted);
+        frames.try_iter().for_each(drop); // Ignore setup traffic.
+        let result = engine.handle_resume();
+        if halt_flags == 1 {
+            let at = result.unwrap();
+            let EventKind::Stopped(stop) = events.try_recv().unwrap() else {
+                panic!("immediate trigger must publish Stopped, never Resumed");
+            };
+            assert_eq!(
+                (stop.hart, stop.pc, stop.at),
+                (0, Some(u64::from(NEXT)), at)
+            );
+            assert_eq!(stop.reason, StopReason::TriggerHit);
+            assert_eq!(engine.stop_snapshot().unwrap().stop.unwrap().event, stop);
+        } else {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("all-stop unconfirmed"));
+            assert!(engine.stop_history.get(0).is_none());
+        }
+        assert!(events.try_recv().is_err());
+        assert!(engine.last_halted[&0]);
+        assert_eq!(engine.last_halted[&1], !independent && halt_flags == 1);
+        let mut selected = 0;
+        let mut controls = Vec::new();
+        for frame in frames.try_iter() {
+            match frame[0] {
+                0x06 => selected = u32::from_le_bytes(frame[1..5].try_into().unwrap()),
+                0x08..=0x0a => controls.push((selected, frame[0])),
+                _ => {}
+            }
+        }
+        assert_eq!(selected, 0, "command hart must be restored even on error");
+        let mut expected = Vec::new();
+        if peer_halted {
+            expected.push((1, 0x09)); // Resume peer.
+        }
+        expected.push((0, 0x0a)); // Single step, never a second resume.
+        if !independent {
+            expected.push((1, 0x08)); // Halt peer.
+        }
+        assert_eq!(controls, expected);
     }
+}
+
+#[test]
+fn published_watchpoint_stop_uses_hit_evidence_and_refuses_incomplete_scans() {
     for readable in [true, false] {
         let mut stopped_registers = vec![0x1c, 0, 3, 0];
         for value in [2u32 << 6, 0x1000, 77] {
@@ -2555,4 +2683,103 @@ fn cortex_plan_rejects_mismatched_payloads_and_observes_cancellation_during_vali
         assert!(error.contains(expected), "{error}");
     }
     assert_eq!(sent.try_iter().count(), 0);
+}
+
+#[test]
+fn apv2_step_returns_the_same_stop_without_aliasing_apsel() {
+    let mut reply = vec![14, 0, 10, 0, 0, 15];
+    for word in [1u32, 0x410fd211, 3, 0x30003, 1, 15, 0]
+        .into_iter()
+        .chain(0..17)
+    {
+        reply.extend(word.to_le_bytes());
+    }
+    let (mut engine, _) = engine(opened(vec![vec![14, 0, 1, 2, 4, 10, 254, 15, 0, 0], reply]));
+    let issue = |engine: &mut SessionEngine| {
+        let (respond_to, rx) = std::sync::mpsc::sync_channel(1);
+        assert!(engine
+            .handle_extension(super::EngineCommand::ArmApv2 {
+                clock_hz: 1_000_000,
+                base: 0x1_0000_9000,
+                action: probex_core::Apv2Action::StepRegisters,
+                respond_to
+            })
+            .is_none());
+        rx.recv().unwrap()
+    };
+    assert!(issue(&mut engine).is_err());
+    engine.mode = super::SessionMode::ArmSwd;
+    let stop = issue(&mut engine).unwrap().unwrap();
+    assert_eq!(stop.receipt.stop_id, Some(3));
+    assert_eq!(stop.registers.unwrap()[15], 15);
+    assert!(engine.arm_stops.is_empty());
+}
+
+#[test]
+fn resume_reuses_immediate_stops_and_never_reissues_a_mutation() {
+    use probex_core::ArmRun;
+    let receipt = |action: u8, halted: bool| {
+        let mut r = vec![0; 34];
+        r[0] = 14;
+        r[2] = action;
+        r[5] = 4;
+        if action == 3 {
+            r[5] |= 3;
+            r[6] = 1;
+        }
+        if halted {
+            r[5] |= 8;
+            r[14] = 9;
+            r[20] = 2;
+            r[22] = 2;
+            r[26] = 32;
+        }
+        r
+    };
+    for op in [
+        ArmRun::ResumeWait {
+            ap: 3,
+            stop_id: 7,
+            wait_ms: 5,
+        },
+        ArmRun::Apv2ResumeWait {
+            base: 0x1_0000_4000,
+            wait_ms: 5,
+        },
+    ] {
+        for (immediate, lost) in [(true, false), (false, false), (false, true)] {
+            let mut frames = vec![
+                hello(),
+                vec![14, 0, 1, 2, 8, 10, 254, 15, 0, 0],
+                receipt(3, immediate),
+            ];
+            if !lost && !immediate {
+                frames.push(receipt(5, true));
+            }
+            let (wire, sent) = Scripted::recording(frames);
+            let mut session = Session::new(Box::new(wire));
+            session.init().unwrap();
+            let run = session.arm_run(1_000_000, op);
+            if lost {
+                assert!(run.unwrap_err().to_string().contains("resume token 1"));
+            } else {
+                let run = run.unwrap().unwrap();
+                assert_eq!(run.observation.unwrap_or(run.command).pc, Some(32));
+            }
+            let packets: Vec<_> = sent.try_iter().skip(2).collect();
+            assert_eq!(packets.len(), if immediate { 1 } else { 2 });
+            let offset = if matches!(op, ArmRun::ResumeWait { .. }) {
+                1
+            } else {
+                2
+            };
+            assert_eq!(packets[0][offset], 3);
+            if !immediate {
+                assert_eq!(packets[1][offset], 5);
+            }
+            if offset == 1 {
+                assert_eq!(&packets[0][13..17], &7u32.to_le_bytes());
+            }
+        }
+    }
 }

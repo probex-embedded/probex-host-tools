@@ -10,11 +10,21 @@ fn desktop_delivery_tracks_the_last_broker_reply_not_sampling_activity() {
     assert_eq!(status.desktop_delivery(true), "pending");
     status.events = 42;
     assert_eq!(status.desktop_delivery(true), "pending");
-    status.samples = 1;
+    status.record_sample(&json!([]), &json!({"samples":[{"seq":1}]}));
+    assert_eq!(status.samples, 1);
+    assert_eq!(status.last_sample.as_ref().unwrap()["sample"]["seq"], 1);
+    assert_eq!(status.desktop_delivery(true), "pending");
+    status.record_publication(None);
     assert_eq!(status.desktop_delivery(true), "broker_accepted");
-    status.publish_failed = true;
+    status.record_sample(&json!([]), &json!({"samples":[{"seq":2}]}));
+    status.record_publication(Some("offline".into()));
     assert_eq!(status.desktop_delivery(true), "unconfirmed");
     assert_eq!(status.desktop_delivery(false), "unavailable");
+    assert_eq!((status.samples, status.published_samples), (2, 1));
+    status.record_sample(&json!([]), &json!({"samples":[{"seq":3}]}));
+    status.record_publication(None);
+    assert_eq!(status.desktop_delivery(true), "broker_accepted");
+    assert_eq!((status.samples, status.published_samples), (3, 2));
 }
 
 fn spec() -> CpuSpec {
@@ -281,4 +291,23 @@ fn isr_interval_is_not_double_counted_into_task_time() {
     let values = payload["samples"][0]["values"].as_array().unwrap();
     assert!((values[5].as_f64().unwrap() - 33.333).abs() < 0.01);
     assert!((values[1].as_f64().unwrap() - 66.666).abs() < 0.01);
+}
+
+#[test]
+fn systemview_overflow_discards_the_broken_window_and_active_isr() {
+    let spec = spec();
+    let mut agg = Aggregator::default();
+    let mut d = SystemViewDecoder::new();
+    for event in d.feed(&[4, 1, 1, 2, 10, 2, 1, 99, 100]) {
+        agg.feed(event, &spec);
+    }
+    assert!(agg.emit(&spec, true, None).is_none());
+    for event in d.feed(&[17, 1, 4, 1, 5]) {
+        agg.feed(event, &spec);
+    }
+    let (_, payload) = agg.emit(&spec, false, None).unwrap();
+    let values = &payload["samples"][0]["values"];
+    assert_eq!(values[0], 0.0);
+    assert_eq!(values[1], 0.0);
+    assert_eq!(values[3], 100.0);
 }

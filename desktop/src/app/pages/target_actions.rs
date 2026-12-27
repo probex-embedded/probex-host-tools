@@ -542,7 +542,7 @@ fn cortex_operation(
             .as_ref()
             .is_some_and(|loader| loader.external_flash);
         let custom_bus = !form.swd_targets.trim().is_empty() || !form.jtag_ir.trim().is_empty();
-        if external || custom_bus || form.target_script()?.is_some() {
+        if external || custom_bus || form.trustzone_disabled || form.target_script()?.is_some() {
             return cortex_readback(runtime, probe, form, range, &path, work);
         }
         validate_readback_range(form, range)?;
@@ -584,6 +584,19 @@ fn cortex_operation(
         release.map_err(format_error)?;
         return Ok(format!("DPIDR {:#010X}", opened.dpidr));
     }
+    if form
+        .catalog
+        .as_ref()
+        .and_then(|catalog| catalog.devices.get(form.device))
+        .is_some_and(|device| device.banks.iter().any(|bank| bank.is_psoc6()))
+    {
+        let wire = runtime.open_cortex_wire(probe).map_err(format_error)?;
+        let mut arm = programmer::Arm::from_wire(wire, clock, form.link(), form.ap, Some(0));
+        arm.reset_psoc6(false, std::time::Duration::from_secs(3))?;
+        return Ok(l
+            .t("PSoC 6 reset and running.", "PSoC 6 已复位并运行。")
+            .into());
+    }
     let link = if form.jtag {
         Link::ArmJtag
     } else {
@@ -596,18 +609,12 @@ fn cortex_operation(
             clock,
         )
         .map_err(format_error)?;
-    let message = match action {
-        TargetAction::Reset => {
-            session
-                .write_register(AIRCR, &0x05fa_0004u32.to_le_bytes())
-                .map_err(format_error)?;
-            l.t("Target reset requested.", "已发出目标复位请求。")
-                .to_owned()
-        }
-        _ => unreachable!(),
-    };
+    session
+        .write_register(AIRCR, &0x05fa_0004u32.to_le_bytes())
+        .map_err(format_error)?;
     session.finish().map_err(format_error)?;
-    Ok(message)
+    Ok(l.t("Target reset requested.", "已发出目标复位请求。")
+        .to_owned())
 }
 
 fn cortex_erase(
@@ -619,82 +626,19 @@ fn cortex_erase(
 ) -> Result<(), String> {
     work.cancel.check()?;
     let settings = form.settings(probe.to_owned())?;
-    enum ErasePlan<'a> {
-        Sequence(
-            &'a probex_cortex::types::DfpFlashRegion,
-            Vec<programmer::dfp_flash::Sector>,
-        ),
-        Flm(&'a probex_cortex::flm::Loader, programmer::FlashPlan),
-    }
-
-    // Validate before opening the wire so rejected requests cannot run disconnect hooks.
-    let plan = if let Some(flash) = form.sequence_flash() {
-        let sectors =
-            programmer::dfp_flash::plan(flash, &[], &[range.unwrap_or(flash.region)], &settings)?;
-        ErasePlan::Sequence(flash, sectors)
-    } else {
-        let loader = form
-            .loader
-            .as_ref()
-            .ok_or("Select a Flashloader to erase the target")?;
-        let bank = form
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.devices.get(form.device))
-            .and_then(|device| device.banks.get(form.bank))
-            .ok_or("Select a Flash bank")?;
-        let range = range.map_or_else(|| programmer::flm_geometry(loader, bank, &settings), Ok)?;
-        ErasePlan::Flm(
-            loader,
-            programmer::plan(loader, bank, &[], &[range], &settings)?,
-        )
+    let binding = form.selected_binding(&settings)?;
+    let range = match (range, &binding.method) {
+        (Some(range), _) => range,
+        (None, CortexProgram::Sequence(flash)) => flash.region,
+        (None, CortexProgram::Flm(loader, bank)) => {
+            programmer::flm_geometry(loader, bank, &settings)?
+        }
     };
+    let bindings = [binding];
+    let plan = programmer::batch::prepare(&bindings, &[], &[range], &settings)?;
     work.cancel.check()?;
-    let memory_ap = form
-        .loader
-        .as_ref()
-        .and_then(|loader| loader.fixed)
-        .map(|fixed| fixed.memory_ap);
     let wire = runtime.open_cortex_wire(probe).map_err(format_error)?;
-    work.cancel.check()?;
-    let mut arm = programmer::Arm::from_wire(
-        wire,
-        settings.clock_hz,
-        settings.link,
-        settings.ap,
-        memory_ap,
-    );
-    arm.set_cancel_check(|| work.cancel.check());
-    arm.set_dfp_inputs(settings.dfp_inputs.clone());
-    let script = settings.script.as_ref();
-    let mut globals = None;
-    let mut report = |event| work.report(event);
-    let result = arm
-        .attach(script, &mut globals, &mut report)
-        .and_then(|dpidr| match plan {
-            ErasePlan::Sequence(flash, sectors) => programmer::dfp_flash::program_attached(
-                &mut arm,
-                flash,
-                &[],
-                &sectors,
-                &settings,
-                &mut globals,
-                &mut report,
-            ),
-            ErasePlan::Flm(loader, plan) => arm.program_attached_flm(
-                loader,
-                &plan,
-                &[],
-                &settings,
-                dpidr,
-                programmer::FlashHooks {
-                    script,
-                    globals: &mut globals,
-                    report: &mut report,
-                },
-            ),
-        });
-    arm.disconnect(script, &mut globals, &mut report, result)
+    plan.program(wire, |event| work.report(event), || work.cancel.check())
 }
 
 fn session_readback(

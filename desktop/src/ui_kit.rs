@@ -13,7 +13,7 @@ pub use chrome::{handle_window_drag, window_controls};
 pub use helpers::{clock_range, clock_selector, copy_button, selected_clock};
 pub use tokens::{SemanticPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM};
 
-pub const CONTROL_HEIGHT: f32 = 29.;
+pub const CONTROL_HEIGHT: f32 = 25.;
 
 pub fn fit_window_to_display(ctx: &egui::Context, previous: &mut Option<(egui::Vec2, f32)>) {
     let monitor = ctx.input(|input| {
@@ -117,19 +117,19 @@ pub fn configure(ctx: &egui::Context, visuals: egui::Visuals) {
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;
     style.text_styles = [
-        (TextStyle::Small, FontId::proportional(11.5)),
-        (TextStyle::Body, FontId::proportional(13.)),
-        (TextStyle::Button, FontId::proportional(13.)),
-        (TextStyle::Heading, FontId::proportional(20.)),
-        (TextStyle::Monospace, FontId::monospace(12.5)),
+        (TextStyle::Small, FontId::proportional(11.)),
+        (TextStyle::Body, FontId::proportional(12.5)),
+        (TextStyle::Button, FontId::proportional(12.5)),
+        (TextStyle::Heading, FontId::proportional(15.)),
+        (TextStyle::Monospace, FontId::monospace(12.)),
     ]
     .into();
-    style.spacing.item_spacing = vec2(10., 8.);
-    style.spacing.button_padding = vec2(11., 5.);
-    style.spacing.interact_size = vec2(48., CONTROL_HEIGHT);
-    style.spacing.menu_margin = Margin::same(6);
-    style.spacing.combo_width = 168.;
-    style.spacing.slider_width = 132.;
+    style.spacing.item_spacing = vec2(8., 6.);
+    style.spacing.button_padding = vec2(9., 4.);
+    style.spacing.interact_size = vec2(44., CONTROL_HEIGHT);
+    style.spacing.menu_margin = Margin::same(5);
+    style.spacing.combo_width = 160.;
+    style.spacing.slider_width = 128.;
     ctx.set_style(style);
 }
 
@@ -145,15 +145,6 @@ pub fn align_controls(ctx: &egui::Context) {
     }
 }
 
-fn card_shadow(dark: bool) -> egui::Shadow {
-    egui::Shadow {
-        offset: [0, 2],
-        blur: 8,
-        spread: 0,
-        color: Color32::from_black_alpha(if dark { 42 } else { 15 }),
-    }
-}
-
 fn card_inner<T>(
     ui: &mut Ui,
     title: &str,
@@ -164,7 +155,6 @@ fn card_inner<T>(
     let mut natural_bottom = 0_f32;
     let frame = Frame::new()
         .fill(visuals.window_fill)
-        .shadow(card_shadow(visuals.dark_mode))
         .corner_radius(CornerRadius::same(RADIUS_MD))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -173,30 +163,29 @@ fn card_inner<T>(
             if !title.is_empty() {
                 let header = Frame::new()
                     .fill(visuals.faint_bg_color)
-                    .corner_radius(CornerRadius {
-                        nw: RADIUS_MD,
-                        ne: RADIUS_MD,
-                        sw: 0,
-                        se: 0,
-                    })
-                    .inner_margin(Margin::symmetric(13, 7))
+                    .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(title).size(13.5).strong());
+                        ui.label(
+                            RichText::new(title)
+                                .size(11.5)
+                                .strong()
+                                .color(visuals.strong_text_color()),
+                        );
                     });
                 let rect = header.response.rect;
                 ui.painter()
                     .hline(rect.x_range(), rect.bottom(), visuals.window_stroke);
             }
             Frame::new()
-                .inner_margin(Margin::symmetric(13, 9))
+                .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing = spacing;
                     let value = draw(ui);
-                    natural_bottom = ui.min_rect().bottom() + 9.0;
+                    natural_bottom = ui.min_rect().bottom() + 8.0;
                     if let Some(target) = target_bottom.filter(|&target| target > natural_bottom) {
-                        ui.expand_to_include_y(target - 9.0);
+                        ui.expand_to_include_y(target - 8.0);
                     }
                     value
                 })
@@ -275,19 +264,18 @@ pub fn metric_tile(
     let visuals = ui.visuals().clone();
     let frame = Frame::new()
         .fill(visuals.window_fill)
-        .shadow(card_shadow(visuals.dark_mode))
-        .corner_radius(CornerRadius::same(RADIUS_MD))
-        .inner_margin(Margin::symmetric(12, 8))
+        .corner_radius(CornerRadius::same(RADIUS_SM))
+        .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(46.);
-            ui.spacing_mut().item_spacing.y = 3.;
+            ui.set_min_height(38.);
+            ui.spacing_mut().item_spacing.y = 2.;
             ui.spacing_mut().interact_size.y = 0.;
             ui.horizontal(|ui| {
                 ui.add(
                     egui::Label::new(
                         RichText::new(label)
-                            .small()
+                            .size(10.)
                             .strong()
                             .color(visuals.weak_text_color()),
                     )
@@ -298,8 +286,7 @@ pub fn metric_tile(
                         ui.add(
                             egui::Label::new(
                                 RichText::new(detail)
-                                    .small()
-                                    .strong()
+                                    .size(10.5)
                                     .color(tokens::soft_tint_text(accent, visuals.dark_mode)),
                             )
                             .truncate(),
@@ -308,14 +295,14 @@ pub fn metric_tile(
                 }
             });
             let headline_h = ui
-                .fonts(|f| f.row_height(&FontId::proportional(17.)))
+                .fonts(|f| f.row_height(&FontId::proportional(14.)))
                 .ceil();
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), headline_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     let mut main = RichText::new(value)
-                        .size(17.)
+                        .size(13.5)
                         .strong()
                         .color(visuals.strong_text_color());
                     if monospace {
@@ -326,65 +313,68 @@ pub fn metric_tile(
             );
             if let Some(fraction) = bar {
                 let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 3.5), Sense::hover());
+                    ui.allocate_exact_size(vec2(ui.available_width(), 2.5), Sense::hover());
                 let painter = ui.painter();
-                painter.rect_filled(rect, 2., visuals.faint_bg_color);
+                painter.rect_filled(rect, 1., visuals.faint_bg_color);
                 let fill_w = (rect.width() * fraction.clamp(0., 1.)).max(2.);
                 painter.rect_filled(
                     Rect::from_min_size(rect.min, vec2(fill_w, rect.height())),
-                    2.,
+                    1.,
                     accent,
                 );
             } else {
-                ui.allocate_exact_size(vec2(ui.available_width().max(1.), 3.5), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width().max(1.), 2.5), Sense::hover());
             }
         });
-    let rect = frame.response.rect;
     ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(RADIUS_MD),
+        frame.response.rect,
+        CornerRadius::same(RADIUS_SM),
         visuals.window_stroke,
         StrokeKind::Inside,
     );
-    ui.painter().rect_filled(
-        Rect::from_min_size(
-            rect.left_top() + vec2(1., 7.),
-            vec2(3., (rect.height() - 14.).max(8.)),
-        ),
-        1.5,
-        accent,
-    );
 }
 
-pub fn page_title(ui: &mut Ui, title: &str, description: &str) {
-    ui.label(RichText::new(title).heading().strong());
-    if !description.is_empty() {
+pub fn page_title(ui: &mut Ui, title: &str, _description: &str) {
+    let visuals = ui.visuals().clone();
+    let header = ui.horizontal(|ui| {
+        ui.set_min_height(CONTROL_HEIGHT);
         ui.label(
-            RichText::new(description)
-                .small()
-                .color(ui.visuals().weak_text_color()),
+            RichText::new(title)
+                .size(13.5)
+                .strong()
+                .color(visuals.strong_text_color()),
         );
-    }
-    ui.add_space(6.);
+    });
+    let rect = header.response.rect;
+    ui.painter().hline(
+        rect.left()..=ui.max_rect().right(),
+        rect.bottom() + 4.,
+        visuals.window_stroke,
+    );
+    ui.add_space(8.);
 }
 
-pub fn page_header(ui: &mut Ui, title: &str, description: &str, actions: impl FnOnce(&mut Ui)) {
-    ui.horizontal_wrapped(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(title).heading().strong());
-            if !description.is_empty() {
-                ui.label(
-                    RichText::new(description)
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
-                );
-            }
-        });
+pub fn page_header(ui: &mut Ui, title: &str, _description: &str, actions: impl FnOnce(&mut Ui)) {
+    let visuals = ui.visuals().clone();
+    let header = ui.horizontal_wrapped(|ui| {
+        ui.set_min_height(CONTROL_HEIGHT);
+        ui.label(
+            RichText::new(title)
+                .size(13.5)
+                .strong()
+                .color(visuals.strong_text_color()),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             actions(ui);
         });
     });
-    ui.add_space(6.);
+    let rect = header.response.rect;
+    ui.painter().hline(
+        rect.left()..=ui.max_rect().right(),
+        rect.bottom() + 4.,
+        visuals.window_stroke,
+    );
+    ui.add_space(8.);
 }
 
 pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) -> bool {
@@ -430,17 +420,17 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, options: &[(
 
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
     let visuals = ui.visuals();
-    let fill = tokens::soft_tint_fill(visuals.window_fill, color, visuals.dark_mode);
-    let stroke = tokens::soft_tint_stroke(visuals.window_fill, color, visuals.dark_mode);
-    let fg = tokens::soft_tint_text(color, visuals.dark_mode);
+    let fill = visuals.faint_bg_color;
+    let stroke = visuals.window_stroke;
+    let fg = visuals.strong_text_color();
     let frame = Frame::new()
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(8, 3));
+        .corner_radius(CornerRadius::same(RADIUS_SM))
+        .inner_margin(Margin::symmetric(7, 2));
     // A Frame learns its size after painting. Reserve the entire pill before
     // placing it so horizontal_wrapped moves it to the next row as one widget.
-    let icon_size = 9.;
+    let icon_size = 7.;
     let gap = 5.;
     let decoration = frame.total_margin().sum() + vec2(icon_size + gap, 0.);
     // A zero-width auto-sized toolbar slot grows to its content.
@@ -450,7 +440,7 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
     } else {
         f32::INFINITY
     };
-    let label = egui::WidgetText::from(RichText::new(text).small().strong().color(fg)).into_galley(
+    let label = egui::WidgetText::from(RichText::new(text).small().color(fg)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         max_text,
@@ -463,9 +453,7 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
             ui.spacing_mut().interact_size.y = 0.;
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(icon_size, icon_size), Sense::hover());
-                let painter = ui.painter();
-                painter.circle_filled(rect.center(), 4.5, color.linear_multiply(0.24));
-                painter.circle_filled(rect.center(), 2.8, color);
+                ui.painter().circle_filled(rect.center(), 2.8, color);
                 ui.label(label);
             });
         });
@@ -534,24 +522,39 @@ pub fn row_content(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
 
 pub fn kv_pair(ui: &mut Ui, label: &str, value: impl ToString) {
     let strong = ui.visuals().strong_text_color();
+    let line = egui::Stroke::new(
+        1_f32,
+        ui.visuals().window_stroke.color.linear_multiply(0.45),
+    );
     let text = value.to_string();
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 0.;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(label)
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let response =
-                    ui.add(egui::Label::new(RichText::new(&text).small().color(strong)).truncate());
-                if !text.is_empty() && text != "—" {
-                    response.on_hover_text(&text);
-                }
-            });
-        });
-    });
+    let rect = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = 0.;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(label)
+                        .small()
+                        .color(ui.visuals().weak_text_color()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(&text).small().monospace().color(strong))
+                            .truncate(),
+                    );
+                    if !text.is_empty() && text != "—" {
+                        response.on_hover_text(&text);
+                    }
+                });
+            })
+            .response
+            .rect
+        })
+        .inner;
+    ui.painter().hline(
+        rect.left()..=ui.max_rect().right(),
+        rect.bottom() + 2.,
+        line,
+    );
 }
 
 pub fn status(ui: &mut Ui, text: &str, color: Color32) {
@@ -569,11 +572,11 @@ pub fn success_button(ui: &Ui, text: &str) -> Button<'static> {
 }
 
 pub fn warning_button(ui: &Ui, text: &str) -> Button<'static> {
-    tokens::semantic_button(text, SemanticPalette::from_visuals(ui.visuals()).warning)
+    soft_warning_button(ui, text)
 }
 
 pub fn danger_button(ui: &Ui, text: &str) -> Button<'static> {
-    tokens::semantic_button(text, SemanticPalette::from_visuals(ui.visuals()).danger)
+    soft_danger_button(ui, text)
 }
 
 pub fn soft_warning_button(ui: &Ui, text: &str) -> Button<'static> {
@@ -612,7 +615,7 @@ fn columns_inner(
         draw(1, None, ui);
         return None;
     }
-    let gap = ui.spacing().item_spacing.x;
+    let gap = 8.;
     let room = (available - gap).max(0.);
     let left = (room * left_fraction).round();
     let right = (room - left).max(0.);

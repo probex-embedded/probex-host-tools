@@ -38,6 +38,7 @@ pub(crate) enum Page {
     Inspector,
     Debugger,
     Programmer,
+    DfpPacks,
     Gdb,
     Rtt,
     Settings,
@@ -54,6 +55,7 @@ impl Page {
             Self::Inspector => Icon::Inspector,
             Self::Debugger => Icon::Probe,
             Self::Programmer => Icon::Programmer,
+            Self::DfpPacks => Icon::DfpPacks,
             Self::Gdb => Icon::Gdb,
             Self::Rtt => Icon::Console,
             Self::Settings => Icon::Settings,
@@ -69,6 +71,7 @@ impl Page {
             Self::Inspector => l.t("Inspector", "在线检视"),
             Self::Debugger => l.t("Debugger", "调试器"),
             Self::Programmer => l.t("Programmer", "烧录器"),
+            Self::DfpPacks => l.t("DFP Packs", "DFP 设备包"),
             Self::Gdb => l.t("GDB Server", "GDB 服务器"),
             Self::Rtt => l.t("Consoles", "控制台"),
             Self::Settings => l.t("Settings", "设置"),
@@ -137,11 +140,14 @@ pub(crate) enum Message {
 
 #[derive(Clone, Default)]
 pub(crate) struct CortexForm {
+    pub(crate) trustzone_disabled: bool,
     pub(crate) source: String,
     pub(crate) catalog: Option<Arc<Catalog>>,
     pub(crate) device: usize,
     pub(crate) bank: usize,
     pub(crate) dfp_sequence: Option<usize>,
+    pub(crate) auto_banks: bool,
+    pub(crate) pack_board: Option<usize>,
     pub(crate) loader: Option<Loader>,
     pub(crate) firmware: String,
     pub(crate) address: String,
@@ -164,6 +170,11 @@ pub(crate) struct CortexForm {
 }
 
 impl CortexForm {
+    pub(crate) fn security_state(&self) -> Option<programmer::CortexSecurityState> {
+        self.trustzone_disabled
+            .then_some(programmer::CortexSecurityState::Disabled)
+    }
+
     pub(crate) fn sequence_flash(&self) -> Option<&probex_cortex::catalog::DfpFlashRegion> {
         self.catalog
             .as_ref()?
@@ -176,6 +187,7 @@ impl CortexForm {
     pub(crate) fn select_sequence(&mut self, index: usize) {
         // The previous FLM can carry a fixed memory AP that must not leak into DFP erase.
         self.loader = None;
+        self.auto_banks = false;
         self.dfp_sequence = Some(index);
         if let Some(region) = self.sequence_flash() {
             self.address = format!("{:#010x}", region.region.start);
@@ -367,6 +379,7 @@ impl CortexForm {
         }
         self.device = device;
         self.bank = bank.unwrap_or(0);
+        self.auto_banks = false;
         self.dfp_sequence = None;
         self.prepared = None;
         self.loader = None;
@@ -389,8 +402,13 @@ impl CortexForm {
                 .code_flash()
                 .map(|_| format!("{:#010x}", RiscvCodeFlash::BASE))
                 .unwrap_or_default();
-            self.ram_start.clear();
-            self.ram_size.clear();
+            if let Some(ram) = d.ram_regions.first().filter(|_| !d.dfp_flash.is_empty()) {
+                self.ram_start = format!("{:#010x}", ram.start);
+                self.ram_size = format!("{:#x}", ram.size);
+            } else {
+                self.ram_start.clear();
+                self.ram_size.clear();
+            }
             if !d.dfp_flash.is_empty() {
                 self.select_sequence(0);
             }
@@ -419,7 +437,7 @@ impl CortexForm {
         let device = &catalog.devices[self.device];
         let core = device.core.clone();
         Ok(programmer::Settings {
-            security_state: None,
+            security_state: self.security_state(),
             debugger,
             core,
             clock_hz: self.clock_hz,
@@ -505,6 +523,7 @@ pub(crate) struct App {
     pub(crate) direct_watch: super::pages::live_view_setup::DirectWatch,
     pub(crate) target_actions: super::pages::target_actions::TargetActions,
     pub(crate) workbench: super::pages::programmer_inspect::ProgrammerWorkbench,
+    pub(crate) dfp_inspector: super::pages::dfp_packs::DfpInspectorState,
     pub(crate) voltage_confirmation: Option<(String, VoltagePreset)>,
     pub(crate) error: Option<String>,
     pub(crate) note: String,

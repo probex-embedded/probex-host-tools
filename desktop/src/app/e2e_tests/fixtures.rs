@@ -238,7 +238,7 @@ pub(super) fn assert_columns_bottom_aligned(
         .iter()
         .filter_map(|cs| match &cs.shape {
             egui::Shape::Rect(r)
-                if r.stroke.width > 0. && r.rect.width() > 260. && r.rect.left() >= 172. =>
+                if r.stroke.width > 0. && r.rect.width() > 260. && r.rect.left() >= 154. =>
             {
                 Some(r.rect)
             }
@@ -290,6 +290,29 @@ fn native_groups_wrap_full_profiles_in_both_languages() {
                     .iter()
                     .any(|(t, _, _)| t.contains(native_operation_label(l, *op))));
             }
+        }
+    }
+}
+
+#[test]
+fn debugger_distinguishes_unsupported_vtref_from_missing_signal() {
+    let ctx = test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.page = Page::Debugger;
+    let probe = full_probe_info();
+    app.selected = probe.id.clone();
+    app.devices = vec![probe];
+    app.prefs.language = Language::English;
+    for supported in [false, true] {
+        let mut hw = full_hardware();
+        hw.voltage = None;
+        hw.electrical.as_mut().unwrap().supports_measurement = supported;
+        app.hardware = Some(hw);
+        let texts = text_shapes(&render_settled(&mut app, &ctx, [1220., 790.]));
+        assert_eq!(texts.iter().any(|(t, _, _)| t == "No signal"), supported);
+        if !supported {
+            assert!(texts.iter().any(|(t, _, _)| t == "Unsupported"));
         }
     }
 }

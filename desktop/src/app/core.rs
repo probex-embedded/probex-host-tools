@@ -27,12 +27,8 @@ impl App {
             })
             .filter(|path| path.is_file())
             .map_or_else(|| "probex-mcp".into(), |path| path.display().to_string());
-        let mut catalog = Catalog::bundled();
-        for path in &prefs.device_packs {
-            if let Ok(pack) = Catalog::open(path) {
-                catalog.install(pack);
-            }
-        }
+        let (store, pack_error) = Self::load_saved_packs(&prefs.device_packs);
+        let catalog = store.catalog;
         let boards = Boards::bundled();
         let rtt_is_generic = matches!(prefs.rtt_target, Some(RttTargetChoice::Generic));
         let shared_target = prefs
@@ -117,6 +113,7 @@ impl App {
             preset: VoltagePreset::Auto,
             target_actions: Default::default(),
             workbench: Default::default(),
+            dfp_inspector: Default::default(),
             direct_watch: Default::default(),
             voltage_confirmation: None,
             bootloader_confirmation: None,
@@ -127,7 +124,7 @@ impl App {
             toast: None,
             gdb_event_filter: String::new(),
             cortex: CortexForm {
-                catalog: Some(Arc::new(catalog)),
+                catalog: Some(catalog),
                 clock_hz: 1_000_000,
                 cpu_hz: "0".into(),
                 stack: 1024,
@@ -175,7 +172,7 @@ impl App {
         if !cjk {
             app.prefs.language = Language::English;
         }
-        app.error = app.apply_program_target().err();
+        app.error = app.apply_program_target().err().or(pack_error);
         app.apply_gdb_target();
         app.apply_rtt_target();
         app.restore_target_workspace();
@@ -532,6 +529,7 @@ impl App {
                                     self.transfer = Some(Transfer {
                                         task_id: self.gdb_task,
                                         running: true,
+                                        started: Some(Instant::now()),
                                         step: "Program".into(),
                                         events: vec![message.clone()],
                                         ..Default::default()
@@ -541,17 +539,16 @@ impl App {
                                     if let Some(job) = self
                                         .transfer
                                         .as_mut()
-                                        .filter(|job| job.task_id == self.gdb_task)
+                                        .filter(|job| job.running && job.task_id == self.gdb_task)
                                     {
-                                        job.running = false;
-                                        job.outcome = Some(if category.ends_with("done") {
+                                        if category == "flash-loader-done" {
                                             job.done = 1;
                                             job.total = 1;
                                             job.events.push(message.clone());
-                                            Ok(())
+                                            job.finish(Ok(()));
                                         } else {
-                                            Err(message.clone())
-                                        });
+                                            job.finish(Err(message.clone()));
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -569,9 +566,7 @@ impl App {
                         .as_mut()
                         .filter(|job| job.running && task_id.is_some() && job.task_id == task_id)
                     {
-                        job.running = false;
-                        job.outcome =
-                            Some(Err("GDB server stopped during flash programming".into()));
+                        job.finish(Err("GDB server stopped during flash programming".into()));
                     }
                     self.finish_task(task_id, result.as_ref().map(|_| ()).map_err(Clone::clone));
                     if let Err(e) = result {
@@ -611,9 +606,7 @@ impl App {
     pub(crate) fn complete_transfer(&mut self, result: Result<(), String>) {
         let task_result = result.clone();
         let task_id = self.transfer.as_mut().and_then(|job| {
-            job.running = false;
-            job.elapsed = job.started.map(|started| started.elapsed());
-            job.outcome = Some(result);
+            job.finish(result);
             self.workbench.record_transfer(job, &task_result);
             job.task_id.take()
         });

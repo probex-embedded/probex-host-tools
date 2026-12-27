@@ -35,6 +35,7 @@ pub enum Invocation {
     Uf2Update(PathBuf),
     Devices,
     Connect,
+    Swo(crate::swo::Swo),
     Gpio(crate::gpio::Gpio),
     Status,
     CoreInfo,
@@ -112,6 +113,7 @@ impl Invocation {
                 | Self::EnterUf2
                 | Self::Uf2Update(_)
                 | Self::Devices
+                | Self::Swo(_)
                 | Self::Gpio(_)
         )
     }
@@ -155,6 +157,7 @@ pub fn run(
         | Invocation::EnterUf2
         | Invocation::Uf2Update(_)
         | Invocation::Devices
+        | Invocation::Swo(_)
         | Invocation::Gpio(_)
         | Invocation::Connect => {}
         Invocation::ScanBatch(_) if !target.raw => {
@@ -219,6 +222,10 @@ pub fn run(
         }
         Invocation::Devices => crate::connect::devices(),
         Invocation::Connect => commands::connect(target, held),
+        Invocation::Swo(_) if held.is_some() => {
+            Err(Failure::usage("SWO capture requires an idle probe"))
+        }
+        Invocation::Swo(action) => crate::swo::run(&target.make_client()?, &target.probe, action),
         Invocation::Gpio(_) if held.is_some() => Err(Failure::usage(
             "run GPIO from a control-only command while this shell holds a debug session",
         )),

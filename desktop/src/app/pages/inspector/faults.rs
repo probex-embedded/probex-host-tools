@@ -11,7 +11,6 @@ pub(in super::super) use crate::fault_decode::{
 #[derive(Default)]
 pub(super) struct FaultState {
     pub arch: FaultArch,
-    pub user_chose_arch: bool,
     pub cfsr: String,
     pub hfsr: String,
     pub dfsr: String,
@@ -30,7 +29,6 @@ pub(super) struct FaultState {
 impl FaultState {
     pub(super) fn apply_live(&mut self, snapshot: FaultSnapshot) {
         self.last_live = Some(snapshot);
-        self.user_chose_arch = false;
         match snapshot {
             FaultSnapshot::CortexM(regs) => {
                 self.arch = FaultArch::CortexM;
@@ -114,37 +112,50 @@ impl FaultState {
 }
 
 impl App {
+    fn target_fault_arch(&self) -> Option<FaultArch> {
+        let links = self.gdb_links();
+        let link = self
+            .gdb_link
+            .filter(|link| links.contains(link))
+            .or_else(|| links.into_iter().next())?;
+        Some(if link.is_arm() {
+            FaultArch::CortexM
+        } else {
+            FaultArch::Riscv
+        })
+    }
+
     pub(super) fn faults_panel(&mut self, ui: &mut egui::Ui) {
         let l = self.prefs.language;
-        if !self.inspector.faults.user_chose_arch {
-            if let Some(link) = self.gdb_link {
-                self.inspector.faults.arch = if link.is_arm() {
-                    FaultArch::CortexM
-                } else {
-                    FaultArch::Riscv
-                };
-            }
+        let detected_arch = self.target_fault_arch();
+        if let Some(arch) = detected_arch {
+            self.inspector.faults.arch = arch;
         }
         let idle = self.inspector_idle();
         let live_link = self.gdb_link;
         let mut request = None;
+        let palette = kit::SemanticPalette::from_visuals(ui.visuals());
 
         kit::card(
             ui,
             l.t("Core fault readout", "内核故障读取与离线解码"),
             |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let prev = self.inspector.faults.arch;
-                    kit::segmented(
-                        ui,
-                        &mut self.inspector.faults.arch,
-                        &[
-                            (FaultArch::CortexM, "Arm Cortex-M (SCB)"),
-                            (FaultArch::Riscv, "RISC-V (CSR)"),
-                        ],
-                    );
-                    if self.inspector.faults.arch != prev {
-                        self.inspector.faults.user_chose_arch = true;
+                    if let Some(target_arch) = detected_arch {
+                        let label = match target_arch {
+                            FaultArch::CortexM => "Arm Cortex-M (SCB)",
+                            FaultArch::Riscv => "RISC-V (CSR)",
+                        };
+                        kit::badge(ui, label, palette.primary);
+                    } else {
+                        kit::segmented(
+                            ui,
+                            &mut self.inspector.faults.arch,
+                            &[
+                                (FaultArch::CortexM, "Arm Cortex-M (SCB)"),
+                                (FaultArch::Riscv, "RISC-V (CSR)"),
+                            ],
+                        );
                     }
                     if self.inspector.faults.arch == FaultArch::Riscv {
                         ui.checkbox(&mut self.inspector.faults.rv64, "RV64");
@@ -167,6 +178,20 @@ impl App {
                         });
                     }
                 });
+                if detected_arch.is_none() {
+                    let note = if self.gdb_target.target().is_some() {
+                        l.t(
+                            "Current target has no supported live fault profile; offline decoding mode is active.",
+                            "当前目标暂无受支持的在线故障读取档案，已切换为离线解码模式。",
+                        )
+                    } else {
+                        l.t(
+                            "No target selected — choose an architecture for offline hex decoding.",
+                            "未选择目标芯片，可手动切换架构进行离线十六进制解码。",
+                        )
+                    };
+                    ui.weak(note);
+                }
                 ui.weak(match self.inspector.faults.arch {
                 FaultArch::CortexM => l.t(
                     "Reads SCB CFSR..AFSR (0xE000ED28..0xE000ED3F) non-intrusively via MEM-AP, or paste hex values below for offline decoding.",

@@ -97,11 +97,23 @@ impl App {
                     .logarithmic(true)
                     .suffix(" ms"),
             );
+            if let Some(recording) = &self.direct_watch.recording {
+                recording.set_window_ms(self.direct_watch.window_ms);
+            }
             export = ui
                 .add_enabled(
-                    !self.async_ops.in_flight(Operation::WatchExport),
+                    self.direct_watch.recording.is_some()
+                        && !self.async_ops.in_flight(Operation::WatchExport),
                     egui::Button::new(l.t("Export CSV…", "导出 CSV…")),
                 )
+                .on_hover_text(format!(
+                    "{} {}",
+                    self.direct_watch.recording.as_ref().map_or(0, |r| r.count),
+                    l.t(
+                        "rows, including raw bytes and probe timestamps.",
+                        "行，包含原始字节和探针时间戳。",
+                    )
+                ))
                 .clicked();
         });
         if let Some(path) = export
@@ -112,13 +124,15 @@ impl App {
             })
             .flatten()
         {
-            let samples = self.direct_watch.samples.clone();
+            let Some(recording) = self.direct_watch.recording.clone() else {
+                return;
+            };
             let variables = self.direct_watch.recorded.clone();
             self.run_async(
                 Operation::WatchExport,
                 move || {
-                    let content = capture_csv(&variables, &samples);
-                    std::fs::write(path, content).map_err(format_error)
+                    let file = std::fs::File::create(path).map_err(format_error)?;
+                    recording.csv(&variables, file).map_err(format_error)
                 },
                 |app, result| {
                     if let Err(error) = result {

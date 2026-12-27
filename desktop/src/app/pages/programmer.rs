@@ -3,6 +3,19 @@
 use super::super::*;
 use super::programmer_map::{draw_flash_memory_map, draw_image_inspection, FlashBankGeometry};
 
+impl CortexForm {
+    pub(super) fn security_options(&mut self, ui: &mut egui::Ui, l: Language, core: &str) {
+        if programmer::CortexSecurityState::Disabled
+            .security_view_for_core(core)
+            .is_some()
+        {
+            ui.checkbox(&mut self.trustzone_disabled, l.t("TrustZone disabled on target", "目标已禁用 TrustZone"))
+                .on_hover_text(l.t("Use the disabled target's memory view for Flash, GDB and RTT. Does not change chip settings.",
+                    "烧录、回读、GDB 和 RTT 使用目标禁用 TrustZone 时的访问视图。不会修改芯片配置。"));
+        }
+    }
+}
+
 impl App {
     pub(crate) fn active_flash_geometry(&self) -> Option<FlashBankGeometry> {
         if self.program_mode == ProgrammerMode::Hpm {
@@ -275,6 +288,10 @@ impl App {
             };
             let mut selection = None;
             let current = &catalog.devices[self.cortex.device];
+            let pack_board = self
+                .program_target
+                .pack_board()
+                .map(|i| &catalog.pack_boards[i]);
             if let Some(board) = board {
                 ui.hyperlink_to(
                     l.t("Development board documentation", "开发板资料"),
@@ -285,6 +302,28 @@ impl App {
                         "Load this board's official DFP to enable programming.",
                         "载入该板的官方 DFP 后可启用烧录。",
                     ));
+                }
+            }
+            if board.is_none()
+                && pack_board.is_none()
+                && current.dfp_flash.is_empty()
+                && current
+                    .banks
+                    .iter()
+                    .filter(|b| current.auto_bank(b))
+                    .count()
+                    > 1
+            {
+                ui.checkbox(
+                    &mut self.cortex.auto_banks,
+                    l.t(
+                        "Route downloads across Flash banks",
+                        "按镜像地址自动选择多个 Flash 区域",
+                    ),
+                );
+                if self.cortex.auto_banks {
+                    ui.weak(l.t("Downloads use each bank's RAM and stack. Range operations use the selected bank.",
+                        "下载使用各区域预设的 RAM 和栈，区间操作仍使用下方选中的区域。"));
                 }
             }
             if let Some(bank) = current
@@ -316,7 +355,9 @@ impl App {
                     })
                     .show_ui(ui, |ui| {
                         for (index, item) in current.banks.iter().enumerate() {
-                            if board.is_some_and(|board| !board.allows(item)) {
+                            if board.is_some_and(|board| !board.allows(item))
+                                || pack_board.is_some_and(|b| !current.board_allows_bank(b, index))
+                            {
                                 continue;
                             }
                             if ui
@@ -338,7 +379,10 @@ impl App {
             let mut choose_sequence = None;
             let mut choose_loader = false;
             let device = &self.cortex.catalog.as_ref().unwrap().devices[self.cortex.device];
-            if board.is_none() && !device.dfp_flash.is_empty() && self.cortex.code_flash().is_none()
+            if self.program_target.pack_board().is_none()
+                && board.is_none()
+                && !device.dfp_flash.is_empty()
+                && self.cortex.code_flash().is_none()
             {
                 let label = |region: &probex_cortex::catalog::DfpFlashRegion| {
                     format!("{} · {:#010x}", region.name, region.region.start)
@@ -482,6 +526,8 @@ impl App {
                         });
             }
 
+            self.cortex.security_options(ui, l, &device.core);
+
             // Documentation & local DFP quick links
             let has_links = device.source_url.is_some() || device.pack_url.is_some();
             if has_links {
@@ -505,7 +551,7 @@ impl App {
                             {
                                 self.load_cortex_pack(
                                     &path,
-                                    Some((&model, &core, processor.as_deref())),
+                                    Some((&model, &core, processor.as_deref(), device.ap)),
                                 );
                             }
                         }

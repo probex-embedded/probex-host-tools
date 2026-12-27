@@ -2119,7 +2119,8 @@ fn rpc_probe_selector(
 ) -> Result<Option<String>, DaemonError> {
     let direct = matches!(
         operation,
-        "spi_capabilities"
+        "swo_capabilities"
+            | "spi_capabilities"
             | "spi_execute"
             | "spi_execute_into"
             | "set_status_led_brightness"
@@ -2211,13 +2212,14 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "arm_rtt_scan"
         | "arm_rtt_channels"
         | "arm_rtt_read"
+        | "swo_capabilities"
         | "spi_capabilities"
         | "gpio_capabilities"
         | "status_led_brightness"
         | "status_led_state"
         | "probe_tunnels" => Operation::ProbeStatus,
         "stop_trigger_candidates" | "observe_stop_now" => Operation::CachedSnapshot,
-        "sample_regions" => Operation::ResumeStepOrStrictCapture,
+        "sample_regions" | "watch_burst" => Operation::ResumeStepOrStrictCapture,
         "arm_periodic_dump" | "arm_periodic_dump_with_options" | "arm_periodic_dump_with_rtt" => {
             Operation::ResumeStepOrStrictCapture
         }
@@ -2228,6 +2230,9 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "arm_dap_batch"
         | "arm_mem_read"
         | "arm_mem_write"
+        | "arm_run"
+        | "arm_apv2_debug"
+        | "arm_apv2"
         | "arm_native_command"
         | "arm_native_capture"
         | "arm_core_registers_batch"
@@ -2287,6 +2292,7 @@ fn rpc_mutates(operation: &str) -> bool {
             | "arm_rtt_scan"
             | "arm_rtt_channels"
             | "arm_rtt_read"
+            | "swo_capabilities"
             | "spi_capabilities"
             | "gpio_capabilities"
             | "status_led_brightness"
@@ -3254,6 +3260,15 @@ mod tests {
                 error: DaemonError::PolicyDenied { code, .. }
             } if code == "voltage_limit"
         ));
+    }
+
+    #[test]
+    fn swo_capabilities_are_read_only() {
+        assert_eq!(
+            rpc_operation("swo_capabilities"),
+            Some(Operation::ProbeStatus)
+        );
+        assert!(!rpc_mutates("swo_capabilities"));
     }
 
     #[test]

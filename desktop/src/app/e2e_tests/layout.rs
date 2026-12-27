@@ -127,9 +127,9 @@ fn debugger_right_column_has_no_overflow_overlap_or_truncation() {
                         .filter_map(|cs| match &cs.shape {
                             egui::Shape::Rect(r)
                                 if r.stroke.width > 0.
-                                    && r.rect.left() >= 172.
+                                    && r.rect.left() >= 154.
                                     && r.rect.top() >= 80.
-                                    && (200. ..=260.).contains(&r.rect.width())
+                                    && (200. ..=270.).contains(&r.rect.width())
                                     && r.rect.height() < 90. =>
                             {
                                 Some(r.rect.bottom())

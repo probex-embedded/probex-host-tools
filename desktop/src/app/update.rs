@@ -44,8 +44,8 @@ impl App {
         if radius != 0 {
             kit::resize_window(ctx);
         }
-        self.navigation(ctx, radius);
         self.connection_header(ctx);
+        self.navigation(ctx, radius);
         self.status_feedback(ctx);
         self.file_watch_notice(ctx);
         self.mission_drawer(ctx, radius);
@@ -54,6 +54,7 @@ impl App {
         if ctx.available_rect().right() >= ctx.screen_rect().right() {
             bottom_corners.se = radius;
         }
+        self.status_bar(ctx, std::mem::take(&mut bottom_corners));
         if self.page == Page::Programmer && self.program_target.target().is_some() {
             self.programmer_actions(ctx, std::mem::take(&mut bottom_corners));
         }
@@ -63,7 +64,7 @@ impl App {
         let frame = egui::Frame::new()
             .fill(ctx.style().visuals.panel_fill)
             .corner_radius(bottom_corners)
-            .inner_margin(egui::Margin::symmetric(16, 11));
+            .inner_margin(egui::Margin::symmetric(16, 8));
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             let compact = ui.available_width() < 620.;
             egui::ScrollArea::new([compact, true])
@@ -78,7 +79,11 @@ impl App {
                     if !self.target_ready()
                         && !matches!(
                             self.page,
-                            Page::MissionControl | Page::View | Page::Rtt | Page::Inspector
+                            Page::MissionControl
+                                | Page::View
+                                | Page::Rtt
+                                | Page::Inspector
+                                | Page::DfpPacks
                         )
                     {
                         self.target_empty(ui);
@@ -90,6 +95,7 @@ impl App {
                         Page::Inspector => self.inspector(ui),
                         Page::Debugger => self.debugger(ui),
                         Page::Programmer => self.programmer(ui),
+                        Page::DfpPacks => self.dfp_packs(ui),
                         Page::Gdb => self.gdb(ui),
                         Page::Rtt => self.console_ui(ui),
                         Page::Settings => self.settings(ui),

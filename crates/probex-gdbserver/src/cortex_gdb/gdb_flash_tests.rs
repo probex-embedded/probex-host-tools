@@ -22,6 +22,38 @@ const CPUID: u32 = 0xe000_ed00;
 const TEST_ERASE: u32 = 0x4000_1000;
 
 #[test]
+fn ram_is_visible_without_splitting_flash_or_overriding_rom() {
+    let range = |start, size| Range::new(start, size).unwrap();
+    let map = flash::memory_map(
+        &[range(0x1000, 0x2000)],
+        &[range(0, 0x2800), range(0x2000, 0x2000)],
+        &[(range(0x2000, 0x1000), 0x400)],
+    );
+    let doc = roxmltree::Document::parse(&map).unwrap();
+    let regions: Vec<_> = doc
+        .root_element()
+        .children()
+        .filter(|e| e.is_element())
+        .map(|e| {
+            (
+                e.attribute("type").unwrap(),
+                e.attribute("start").unwrap(),
+                e.attribute("length").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        regions,
+        [
+            ("ram", "0x0", "0x1000"),
+            ("rom", "0x1000", "0x1000"),
+            ("flash", "0x2000", "0x1000"),
+            ("ram", "0x3000", "0x1000"),
+        ]
+    );
+}
+
+#[test]
 fn gd32_main_flash_gdb_map_advertises_both_erase_granularities() {
     let catalog = Catalog::bundled();
     for (name, bank1_length) in [
@@ -52,7 +84,7 @@ fn gd32_main_flash_gdb_map_advertises_both_erase_granularities() {
         };
         let profile =
             flash::Profile::new(FlashMethod::Flm(loader, bank.clone()), &settings).unwrap();
-        let map = profile.memory_map(&device.flash_regions);
+        let map = profile.memory_map(&device.flash_regions, &device.ram_regions);
         assert!(map.contains(
             "start=\"0x8000000\" length=\"0x80000\"><property name=\"blocksize\">0x800</property>"
         ));
@@ -84,7 +116,7 @@ fn gd32_f20_f4_gdb_map_keeps_each_bank_mode_and_sector_size() {
         settings.stack_bytes = probex_cortex::programmer::default_stack(&loader, bank.ram);
         let profile =
             flash::Profile::new(FlashMethod::Flm(loader, bank.clone()), &settings).unwrap();
-        let map = profile.memory_map(&device.flash_regions);
+        let map = profile.memory_map(&device.flash_regions, &device.ram_regions);
         assert!(map.contains(&format!("start=\"{boundary:#x}\" length=\"{length:#x}\"><property name=\"blocksize\">{second:#x}</property>")));
         flash::Transaction::default()
             .erase(
@@ -214,7 +246,17 @@ impl TunnelTransport for Debugger {
             }
             (3, 0x0e) if self.1.is_some() => {
                 if req[1] == 0 {
-                    response.extend([1, 2, 8, 10, 0xfe, 3, 0, 0]);
+                    response.extend([1, 2, 8, 10, 0xfe, 7, 0, 0]);
+                } else if req[1] == 10 {
+                    let token = u32::from_le_bytes(req[9..13].try_into().unwrap());
+                    self.1.as_ref().unwrap().lock().unwrap().push((10, token));
+                    response.extend([10, 0, 0, 15]);
+                    for word in [token, mem.cpuid, 1, 0x30003, 1, 15, 0]
+                        .into_iter()
+                        .chain(0..17)
+                    {
+                        response.extend(word.to_le_bytes());
+                    }
                 } else {
                     response.resize(34, 0);
                     response[2] = req[1];
@@ -1164,7 +1206,7 @@ fn gdb_load_runs_dfp_programming_sequences_and_readback() {
         probex_cortex::programmer::batch::Binding::new(FlashMethod::Sequence(region), config)
     };
     let three = [0x1000, 0x1010, 0x1020].map(|start| make_region(start, &failing));
-    let target = Target::from_bindings(failing, None, Some(three.into()), vec![]).unwrap();
+    let target = Target::from_bindings(failing, None, Some(three.into()), vec![], None).unwrap();
     let memory = Arc::new(Mutex::new(TargetMemory {
         bytes: mem.bytes.clone(),
         regs: mem.regs,
@@ -1198,19 +1240,22 @@ fn gdb_load_runs_dfp_programming_sequences_and_readback() {
     }
     let config = settings("Cortex-M4", None, script);
     let regions = [0x1000, 0x1010].map(|start| make_region(start, &config));
-    let multi = Target::from_bindings(config, None, Some(regions.into()), vec![]).unwrap();
+    let multi = Target::from_bindings(config, None, Some(regions.into()), vec![], None).unwrap();
     let profile = multi.flash.as_ref().unwrap();
     let mut staged = super::flash::Transaction::default();
-    staged
-        .erase(profile, Range::new(0x1010, 16).unwrap())
-        .unwrap();
-    staged.write(profile, b"101f:").unwrap();
-    staged.write(profile, b"100f:ab").unwrap();
-    assert!(staged.validate_coverage().is_err());
-    staged
-        .erase(profile, Range::new(0x1000, 16).unwrap())
-        .unwrap();
-    staged.validate_coverage().unwrap();
+    for complete in [false, true] {
+        staged
+            .erase(profile, Range::new(0x1010, 16).unwrap())
+            .unwrap();
+        staged.write(profile, 0x101f, vec![]).unwrap();
+        staged.write(profile, 0x100f, b"ab".to_vec()).unwrap();
+        if complete {
+            staged
+                .erase(profile, Range::new(0x1000, 16).unwrap())
+                .unwrap();
+        }
+        assert_eq!(staged.finish().is_ok(), complete);
+    }
     let second = TargetMemory {
         bytes: mem.bytes.clone(),
         regs: mem.regs,
@@ -1488,6 +1533,8 @@ fn rsp_reports_owned_dwt_hits_and_replays_the_cached_stop() {
     let target = Target::new(settings("Cortex-M4", None, ""), None, None, vec![]).unwrap();
     for (cmd, run, function, expected) in [
         ("Z2,2000,4", "c", 6u32, "T05watch:2000;"),
+        ("Z3,2000,4", "vCont;c", 5, "T05rwatch:2000;"),
+        ("Z4,2000,4", "vCont;c:1", 7, "T05awatch:2000;"),
         ("Z3,2000,4", "s", 5, "T05rwatch:2000;"),
         ("Z4,2000,4", "vCont;s:1", 7, "T05awatch:2000;"),
         ("Z4,2000,4", "s", 5, "S05"),
@@ -1517,9 +1564,7 @@ fn rsp_reports_owned_dwt_hits_and_replays_the_cached_stop() {
                 .get_mut()
                 .extend(rsp::encode(command.as_bytes()));
         }
-        if run != "c" {
-            client.commands.get_mut().extend(rsp::encode(b"?"));
-        }
+        client.commands.get_mut().extend(rsp::encode(b"?"));
         target.serve_arm(arm, &mut client, |_| {}, |_| {}).unwrap();
         let packet = rsp::encode(expected.as_bytes());
         assert_eq!(
@@ -1528,7 +1573,7 @@ fn rsp_reports_owned_dwt_hits_and_replays_the_cached_stop() {
                 .windows(packet.len())
                 .filter(|p| *p == packet)
                 .count(),
-            if run == "c" { 1 } else { 2 },
+            2,
             "{cmd} {run} {:?}",
             client.replies
         );
@@ -1595,7 +1640,7 @@ fn gdb_transaction_erases_across_two_banks_and_restores_work_ram() {
     mem.store(0, &[0xa5; 0x800]);
     mem.store(ram.start, &vec![0x5a; ram.size as usize]);
     let mem = Arc::new(Mutex::new(mem));
-    let target = Target::from_bindings(config, None, Some(bindings.into()), vec![]).unwrap();
+    let target = Target::from_bindings(config, None, Some(bindings.into()), vec![], None).unwrap();
     transaction(&target, mem.clone(), 0x200, 0x200);
     let mem = mem.lock().unwrap();
     assert_eq!(mem.data(ram.start, ram.size), vec![0x5a; ram.size as usize]);
@@ -1883,4 +1928,118 @@ fn stm32h7rs_xspi_read_attached_flm_initializes_and_restores_work_ram() {
         .map(|a| target.bytes[&a])
         .collect();
     assert_eq!(restored, vec![0x5a; ram.size as usize]);
+}
+
+#[test]
+fn native_step_replays_snapshot_without_stepping_again() {
+    let target = Target::new(settings("Cortex-M4", None, ""), None, None, vec![]).unwrap();
+    for run in ["s", "vCont;s", "vCont;s:1"] {
+        let log = PointLog::default();
+        let mem = TargetMemory {
+            bytes: BTreeMap::new(),
+            regs: [0; 128],
+            loader: None,
+            cpuid: 0x410f_c240,
+            erases: vec![],
+            checks: vec![],
+        };
+        let mut session = Session::new(Box::new(Debugger(
+            Arc::new(Mutex::new(mem)),
+            Some(log.clone()),
+        )));
+        session.init().unwrap();
+        let arm = Arm::from_session(session, 10_000_000, ArmLink::Swd, 0, None);
+        let mut client = Client::default();
+        for command in [run, "?"] {
+            client
+                .commands
+                .get_mut()
+                .extend(rsp::encode(command.as_bytes()));
+        }
+        target.serve_arm(arm, &mut client, |_| {}, |_| {}).unwrap();
+        let expected = expedite_registers(std::array::from_fn(|i| i as u32));
+        let packet = rsp::encode(expected.as_bytes());
+        assert_eq!(
+            client
+                .replies
+                .windows(packet.len())
+                .filter(|p| *p == packet)
+                .count(),
+            2,
+            "{run} {:?}",
+            client.replies
+        );
+        assert!(matches!(log.lock().unwrap().as_slice(), [(10, token)] if *token != 0));
+    }
+}
+
+#[test]
+#[ignore = "requires PROBEX_TCP_HIL connected to an idle SWD target"]
+fn swd_monitor_hil() {
+    use probex_core::{ArmDapBatchOp, ArmDapBatchTransport, SwdCheck};
+    let endpoint = std::env::var("PROBEX_TCP_HIL").unwrap();
+    assert!(endpoint.starts_with("tcp://"));
+    let hz = 20_000_000;
+    let client =
+        probex_runtime::RuntimeClient::open_with_policy(probex_proto::DaemonPolicy::Disabled)
+            .unwrap();
+    let mut session = client.open_cortex_wire(&endpoint).unwrap();
+    let id = session.arm_swd_probe(hz).unwrap().dpidr;
+    let caps = session.arm_dfp_capabilities().unwrap().unwrap();
+    assert!(caps.max_operations >= 64);
+    let mut config = settings("Cortex-M33", None, "");
+    config.clock_hz = hz;
+    let target = Target::new(config, None, None, vec![]).unwrap();
+    let cmd = format!("qRcmd,{}", hex_bytes("swd-check 513".bytes()));
+    let ops = vec![
+        ArmDapBatchOp::Transfer {
+            ap: false,
+            read: true,
+            offset: 0,
+            value: 0
+        };
+        513
+    ];
+    for round in 0..12 {
+        for pos in 0..3 {
+            let width = [16, 64, 0][(pos + round) % 3];
+            let start = Instant::now();
+            let report = if width != 0 {
+                let mut items = Vec::new();
+                for chunk in ops.chunks(width) {
+                    let reply = session
+                        .arm_execute_dap_batch(caps, ArmDapBatchTransport::Swd, hz, chunk)
+                        .unwrap();
+                    assert!(reply.failure.is_none());
+                    items.extend(reply.completed);
+                }
+                SwdCheck::new(513)
+                    .unwrap()
+                    .report(&items, ops.len().div_ceil(width))
+                    .unwrap()
+            } else {
+                let mut arm = Arm::from_wire(Box::new(session.as_mut()), hz, ArmLink::Swd, 0, None);
+                let mut remote = Remote {
+                    target: &target,
+                    arm: &mut arm,
+                    dpidr: id,
+                    script: None,
+                    globals: &mut None,
+                    report: &mut |_| {},
+                    flash_event: &mut |_| {},
+                    staged: Default::default(),
+                    breakpoints: Default::default(),
+                    fpb_owned: false,
+                    watch_error: false,
+                    software: Default::default(),
+                    hit: None,
+                };
+                String::from_utf8(unhex(&remote.command(&cmd).unwrap().unwrap()).unwrap()).unwrap()
+            };
+            let elapsed = start.elapsed().as_micros();
+            assert!(report.starts_with(&format!("DPIDR={id:#010x} samples=513 ")));
+            println!("GDB {round} {width} {elapsed} {}", report.trim());
+        }
+    }
+    session.release_transport().unwrap();
 }

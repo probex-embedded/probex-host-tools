@@ -76,7 +76,7 @@ Desktop 生成的 stdio 配置使用当前选中的探针。内嵌 HTTP 服务�
 | `probex_register_batch` | 单批次按顺序组合读写 GPR / CSR / ARM Core / ARM DAP 寄存器 |
 | `probex_memory_read` | 多路径内存读取（Auto / SBA / Progbuf / Abstract / Code / Flash / Exact / 离散多地址 / ARM MEM-AP）与文件导出 |
 | `probex_memory_write` | 多路径内存写入，支持 Hex、Base64、UTF-8 文本或直接写入本地文件 |
-| `probex_breakpoints` | 管理 RISC-V 与原生 Cortex-M 的硬件断点、软件/Flash 断点及数据观察点（删除时传安装返回的 `point_id`） |
+| `probex_breakpoints` | 管理 RISC-V 与原生 Cortex-M 的硬件断点、软件/Flash 断点及数据观察点（删除时传安装返回的 `point_id`） RISC-V 默认使用硬件断点。显式指定 `kind=auto` 时，仅在硬件槽位耗尽且地址属于会话板卡声明的 XPI 窗口时才会改写 NOR。返回的 `kind` 表示实际安装的类型。 |
 | `probex_flash` | HPMicro XPI 与 Cortex-M Flash 几何查询、读取、校验、擦除和可分块取消的烧录；支持烧录后捕获 RTT |
 | `probex_rtt` | RISC-V 与 Arm SEGGER RTT 扫描、通道查询、读取、发送与有界 `wait_for_pattern` |
 | `probex_symbols_load` | 按会话/核心绑定 ELF 与 SVD，缓存 `_SEGGER_RTT`，并与 `probexd` 同步符号上下文 |
@@ -95,6 +95,8 @@ Desktop 生成的 stdio 配置使用当前选中的探针。内嵌 HTTP 服务�
 | `probex_riscv_dmi` | 底层 RISC-V DMI 寄存器读写、DM 信息读取、目标初始化与 WCH Direct 寄存器访问 |
 | `probex_spi` | 查询探针 SPI 能力，执行 DMA 收发、跨步骤保持片选 CS#、分段多线 Flash 操作及控制配置引脚 |
 | `probex_gpio` | 枚举单引脚 GPIO 实例，独立租用并读取电平或执行定时高低电平序列 |
+
+`probex_cpu_monitor` 的 `systemview` 仅在流起始处识别格式。前缀有歧义时，SEGGER 数据请选择 `systemview_variable`，16 字节测试记录请选择 `systemview_fixed`。`samples` 统计聚合窗口数，无守护进程时仍可读取 `last_sample`。`published_samples` 统计代理确认数，`publish_error` 记录最近一次发布的错误。
 
 ---
 

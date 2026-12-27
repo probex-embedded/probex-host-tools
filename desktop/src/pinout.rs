@@ -15,6 +15,8 @@ mod esp32c6;
 mod hpm_evk;
 #[path = "pinout_hslink.rs"]
 mod hslink;
+#[path = "pinout_pico1.rs"]
+mod pico1;
 
 // The ESP firmware advertises logical GPIO through P5, separate from 0x12.
 pub const ESP32C6_GPIO_TUNNEL: u8 = 0x80;
@@ -29,6 +31,7 @@ pub struct Capabilities<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Board {
+    Pico1,
     Esp32C6,
     Lite,
     Evk,
@@ -62,6 +65,7 @@ enum Location {
     J3(u8),
     P1(u8),
     P5(u8),
+    Pico(u8),
     Other(&'static str),
 }
 
@@ -82,6 +86,7 @@ impl Location {
             Self::J5(n) => format!("J5 · {n}"),
             Self::J3(n) => format!("J3 · {n}"),
             Self::P1(n) => format!("P1 · {n}"),
+            Self::Pico(n) => format!("#{n}"),
             Self::P5(n) => format!("P5 · {n}"),
             Self::Other(label) => label.to_owned(),
         }
@@ -107,7 +112,10 @@ impl Mode {
 
 impl Board {
     pub fn from_firmware(build: &FirmwareBuildInfo) -> Option<Self> {
+        // Older backends report the new RP2040 profile as "unknown".
         match build.profile_name {
+            "pico1" => Some(Self::Pico1),
+            "unknown" if build.profile_id == 8 => Some(Self::Pico1),
             "esp32c6-wifi" => Some(Self::Esp32C6),
             "hpm5301evklite" => Some(Self::Lite),
             "hpm5300evk" => Some(Self::Evk),
@@ -121,6 +129,7 @@ impl Board {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Pico1 => "Raspberry Pi Pico 1 (RP2040)",
             Self::Esp32C6 => probex_runtime::ESP32C6_BOARD_NAME,
             Self::Lite => "HPM5301EVK Lite",
             Self::Evk => "HPM5300EVK",
@@ -157,7 +166,10 @@ impl Board {
             (Power, self == Self::Pro),
             (
                 Controls,
-                matches!(self, Self::Lite | Self::Pro | Self::AkaLink | Self::Esp32C6),
+                matches!(
+                    self,
+                    Self::Lite | Self::Pro | Self::AkaLink | Self::Esp32C6 | Self::Pico1
+                ),
             ),
         ]
         .into_iter()
@@ -207,6 +219,9 @@ impl Board {
     }
 
     fn pins(self, mode: Mode, l: Language, hardware_version: Option<&str>) -> Vec<Pin> {
+        if self == Self::Pico1 {
+            return pico1::pins(mode);
+        }
         if self == Self::Esp32C6 {
             return esp32c6::pins(mode);
         }
@@ -227,7 +242,7 @@ impl Board {
                 Self::Lite => J5(number),
                 Self::Evk => J2(number),
                 Self::Pro => J1(number),
-                Self::Plus | Self::AkaLink | Self::Esp32C6 => unreachable!(),
+                Self::Plus | Self::AkaLink | Self::Esp32C6 | Self::Pico1 => unreachable!(),
                 Self::Onboard => Other(onboard_net),
             },
         };
@@ -254,7 +269,7 @@ impl Board {
                     Self::Lite => ("PB15", "PB14", J3(8), J3(10)),
                     Self::Evk => ("PB15", "PB14", P1(7), P1(33)),
                     Self::Pro => ("PA08", "PA09", J1(18), J1(20)),
-                    Self::Plus | Self::AkaLink | Self::Esp32C6 => unreachable!(),
+                    Self::Plus | Self::AkaLink | Self::Esp32C6 | Self::Pico1 => unreachable!(),
                     Self::Onboard => ("PA08", "PA09", Other("MCU_RX"), Other("MCU_TX")),
                 };
                 vec![pin("TXD →", tx, tx_loc), pin("RXD ←", rx, rx_loc)]
@@ -407,6 +422,8 @@ pub fn show(
                 ui.heading(RichText::new(format!("{} · {title}", probex_runtime::PROBEX_WIFI_PRODUCT)).strong());
                 ui.label(board.name());
                 ui.add_space(6.);
+            } else if board == Board::Pico1 {
+                kit::page_title(ui, &format!("{} · {title}", board.name()), "");
             } else {
                 kit::page_title(ui, title, board.name());
             }
@@ -424,7 +441,8 @@ pub fn show(
             if *mode == Mode::Spi && !hardware.spi.is_some_and(|caps| caps.has_config_gpio()) {
                 pins.retain(|pin| !matches!(pin.signal, "CFG RESET# →" | "CDONE ←"));
             }
-            let max_height = if board == Board::Esp32C6 {
+            let compact = matches!(board, Board::Esp32C6 | Board::Pico1);
+            let max_height = if compact {
                 // Leave room for the close button even when the tabs wrap.
                 screen.height() - (ui.cursor().top() - ui.min_rect().top()) - 120.
             } else {
@@ -436,6 +454,7 @@ pub fn show(
                     kit::columns(ui, 0.57, 690., |index, ui| {
                         if index == 0 {
                             match board {
+                                Board::Pico1 => pico1::draw(ui, &pins, max_height),
                                 Board::Esp32C6 => esp32c6::draw(ui, l, &pins, max_height),
                                 Board::Lite => draw_lite(ui, l, &pins),
                                 Board::AkaLink => akalink::draw(ui, l, &pins),
@@ -454,7 +473,7 @@ pub fn show(
                         }
                         ui.add_space(3.);
                         let max_col = ((ui.available_width() - 24.) * 0.45).max(80.);
-                        let min_col = if board == Board::Esp32C6 {
+                        let min_col = if compact {
                             ((ui.available_width() - 30.) / 3.).clamp(64., 120.)
                         } else {
                             64.
@@ -469,13 +488,15 @@ pub fn show(
                                 for title in [
                                     l.t("Signal", "信号"),
                                     l.t("MCU pad", "MCU 引脚"),
-                                    if board == Board::Onboard {
+                                    if board == Board::Pico1 {
+                                        l.t("Header pin", "排针脚号")
+                                    } else if board == Board::Onboard {
                                         l.t("Board net", "板内网络")
                                     } else {
                                         l.t("Connector · Pin", "接头 · 脚号")
                                     },
                                 ] {
-                                    if board == Board::Esp32C6 {
+                                    if compact {
                                         ui.small(title);
                                     } else {
                                         kit::caption(ui, title);
@@ -484,7 +505,9 @@ pub fn show(
                                 ui.end_row();
                                 for pin in &pins {
                                     let mut signal = RichText::new(pin.signal).strong();
-                                    if board == Board::Esp32C6 {
+                                    if board == Board::Pico1 {
+                                        signal = signal.color(pico1::signal_color(pin, ui.visuals().dark_mode));
+                                    } else if board == Board::Esp32C6 {
                                         signal = signal.color(esp32c6::signal_color(pin, ui.visuals().dark_mode));
                                     }
                                     ui.add(egui::Label::new(signal).selectable(true));
@@ -493,7 +516,9 @@ pub fn show(
                                     ui.end_row();
                                 }
                             });
-                        if board == Board::Esp32C6 {
+                        if board == Board::Pico1 {
+                            pico1::notes(ui, l, *mode);
+                        } else if board == Board::Esp32C6 {
                             esp32c6::notes(ui, l, *mode);
                         } else if let Some(note) = board.note(*mode, l) {
                             ui.add_space(5.);

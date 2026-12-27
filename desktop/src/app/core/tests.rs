@@ -251,6 +251,31 @@ fn window_close_is_cancelled_until_the_transfer_finishes() {
 }
 
 #[test]
+fn gdb_flash_elapsed_is_final_even_when_both_events_arrive_in_one_frame() {
+    let mut app = build_app(&egui::Context::default(), empty_usb());
+    app.gdb_task = Some(7);
+    for end in ["flash-loader-done", "flash-loader-failed"] {
+        for category in ["flash-loader-start", end] {
+            app.tx
+                .send(Message::Gdb(Event::Activity {
+                    level: "info".into(),
+                    category: category.into(),
+                    message: category.into(),
+                    hart: 0,
+                }))
+                .unwrap();
+        }
+        app.poll();
+        let job = app.transfer.as_ref().unwrap();
+        assert!(!job.running && job.elapsed.is_some());
+        assert_eq!(
+            job.outcome.as_ref().unwrap().is_ok(),
+            end == "flash-loader-done"
+        );
+    }
+}
+
+#[test]
 fn flash_cleanup_failure_keeps_last_sample_and_never_becomes_a_success() {
     use crate::shared::prefs::Language;
     use probex_core::FlashPhase;

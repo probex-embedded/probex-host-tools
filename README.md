@@ -93,7 +93,7 @@ probex-cli --probe tcp://192.168.11.30:7799 probe-info
 - **Target Coverage**:
   - **MCUs / SoCs**: HPMicro, STM32, NXP (i.MX RT / MCX / LPC / Kinetis), Renesas RA, GD32 / GD32VF, WCH CH32 (`wch-sdi` / `wch-rvswd`; see [WCH core families](docs/WCH-cores.md)), Nordic nRF, Infineon PSoC 6, ArteryTek, NSING, XHSC, and more—plus external CMSIS-Pack / `.flm` / J-Link XML import.
   - **External Memory & FPGAs**: Generic SPI NOR Flash (JEDEC / SFDP) and AMD/Xilinx, Gowin, Lattice, Efinix, Anlogic, Intel/Altera, GateMate, and ForgeFPGA boards.
-- **[Device, Flash and breakpoint support](docs/flash-support.md)** covers 7,192 device or processor records with loadable algorithms and 8,085 bank bindings. GDB Flash software breakpoints are opt-in.
+- **[Device, Flash and breakpoint support](docs/flash-support.md)** covers 7,193 device or processor records with loadable algorithms and 8,086 bank bindings. GDB Flash software breakpoints are opt-in.
 - **HPM XPI NOR Flashloader ([`flashloader/`](flashloader/))**:
   - Overview & 3-Layer Architecture: [English](flashloader/README.md) · [简体中文](flashloader/README.zh-CN.md)
   - Unified Loader Function Table & Build: [English](flashloader/unified/README.md) · [简体中文](flashloader/unified/README.zh-CN.md)
@@ -175,3 +175,12 @@ Detailed technical notes live in [Developer & Hardware Reference Notes](docs/DEV
 ## License
 
 Original ProbeX code uses [BSD-3-Clause](LICENSE). Third-party code, patches, and programming algorithms retain their respective terms. See [third-party notices](THIRD_PARTY.md).
+
+### SWD link check
+
+With the Cortex-M feature and a batch-capable probe, run
+`probex-cli --daemon off --probe tcp://HOST:7799 --transport swd --clock-hz 20000000 swd-check 513`
+or use `monitor swd-check 513` in a stopped Cortex-M SWD GDB session.
+The check verifies 1–4096 DPIDR samples (default 256) and reports the packet count
+and elapsed microseconds. Native TCP can pipeline independent reads. This check
+does not benchmark memory writes or flash programming.

@@ -165,12 +165,17 @@ struct Args {
     processor: Option<String>,
 
     #[cfg(feature = "cortex-m")]
+    /// Cortex-M model, e.g. Cortex-M4, when a part has multiple profiles.
+    #[arg(long)]
+    core: Option<String>,
+
+    #[cfg(feature = "cortex-m")]
     /// Vendor when the bundled Cortex-M catalog has duplicate part names.
     #[arg(long)]
     vendor: Option<String>,
 
     #[cfg(feature = "cortex-m")]
-    /// Local CMSIS device pack to use for a Cortex-M part.
+    /// Local CMSIS DFP, ProbeX pack directory or directory of packs.
     #[arg(long)]
     dfp: Option<std::path::PathBuf>,
 
@@ -183,6 +188,11 @@ struct Args {
     /// Enable Cortex-M Flash Z0 breakpoints with a new .json recovery journal.
     #[arg(long, conflicts_with_all = ["no_flash", "dfp"])]
     flash_breakpoints: Option<std::path::PathBuf>,
+
+    #[cfg(feature = "cortex-m")]
+    /// Allocate Z0 points across FPB and the selected Flash bank.
+    #[arg(long, requires = "flash_breakpoints")]
+    auto_breakpoints: bool,
 
     /// Disable built-in GDB Flash programming for this session.
     #[arg(long)]
@@ -588,10 +598,12 @@ fn run_cortex(args: Args, link: probex_cortex::programmer::ArmLink) -> Result<()
         .device
         .as_deref()
         .ok_or("Cortex-M debugging requires --device")?;
-    let profile = Profile::load(
+    let profile = Profile::load_target(
         part,
         args.vendor.as_deref(),
+        args.core.as_deref(),
         args.processor.as_deref(),
+        args.ap,
         args.dfp.as_deref(),
     )?;
     let custom = args.script.as_deref().map(Script::load).transpose()?;
@@ -609,6 +621,7 @@ fn run_cortex(args: Args, link: probex_cortex::programmer::ArmLink) -> Result<()
     let mut target = profile.gdb_target(settings, enable_flash, flash_base)?;
     if let Some(path) = args.flash_breakpoints.clone() {
         target = target.with_flash_breakpoints(device, path, flash_base)?;
+        target.auto_breakpoints = args.auto_breakpoints;
     }
     let runtime = args.runtime()?;
     let server = Server::bind(Config {

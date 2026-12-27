@@ -42,7 +42,7 @@ probex-devices = { path = "../crates/probex-devices", features = ["bundled-asset
 probex-gdbserver = { path = "../crates/probex-gdbserver", default-features = false, features = ["cortex-m"] }
 probex-proto = { path = "../third_party/probex-backend/crates/probex-proto" }
 probex-transport-native = { path = "../third_party/probex-backend/crates/probex-transport-native" }
-probex-runtime = { path = "../crates/probex-runtime" }
+probex-runtime = { path = "../crates/probex-runtime", features = ["cortex-flash"] }
 probex-mcp = { path = "../crates/probex-mcp", optional = true, default-features = false }
 probex-targets = { path = "../third_party/probex-backend/crates/probex-targets" }
 probex-symbols = { path = "../third_party/probex-backend/crates/probex-symbols" }

@@ -47,6 +47,8 @@ use probex_core::{
 use probex_proto::{Attribution, EventKind, SessionId, StopEvent, StopReason, TargetState};
 
 mod attribution;
+#[cfg(feature = "cortex-points")]
+pub mod cortex_point;
 mod extensions;
 mod flash_timing;
 mod flash_tx;
@@ -310,6 +312,11 @@ pub enum EngineCommand {
         respond_to: std::sync::mpsc::SyncSender<Result<(), SessionError>>,
     },
 
+    #[cfg(feature = "cortex-points")]
+    CortexPoint {
+        op: crate::FlashPointOp,
+        respond_to: std::sync::mpsc::SyncSender<Result<Vec<u32>, SessionError>>,
+    },
     ConfigureFlash {
         manifest: String,
         respond_to: std::sync::mpsc::SyncSender<Result<(), SessionError>>,
@@ -715,6 +722,23 @@ pub enum EngineCommand {
     ArmNativeCapabilities {
         respond_to: extensions::Resp<Option<probex_core::ArmNativeCapabilities>>,
     },
+    ArmRun {
+        clock_hz: u32,
+        op: probex_core::ArmRun,
+        respond_to: extensions::Resp<Option<probex_core::ArmRunResult>>,
+    },
+    ArmApv2Debug {
+        clock_hz: u32,
+        base: u64,
+        action: crate::Apv2DebugRequest,
+        respond_to: extensions::Resp<crate::Apv2DebugReply>,
+    },
+    ArmApv2 {
+        clock_hz: u32,
+        base: u64,
+        action: probex_core::Apv2Action,
+        respond_to: extensions::Resp<Option<probex_core::Apv2Stop>>,
+    },
     ArmNativeCommand {
         clock_hz: u32,
         ap: u8,
@@ -761,6 +785,11 @@ pub enum EngineCommand {
         ops: Vec<probex_core::ArmCoreRegOp>,
         if_stop_id: Option<u32>,
         respond_to: extensions::Resp<probex_core::ArmCoreRegBatchResult>,
+    },
+    WatchBurst {
+        request: crate::watch::WatchRequest,
+        stream: Option<crate::watch::WatchSink>,
+        respond_to: extensions::Resp<Option<Vec<u8>>>,
     },
     ArmPeriodicDump {
         clock_hz: u32,
@@ -962,10 +991,13 @@ struct RttState {
 
 /// Session engine - runs on dedicated OS thread
 pub struct SessionEngine {
+    #[cfg(feature = "cortex-points")]
+    flash_point: Option<Box<dyn cortex_point::FlashPoint>>,
     session_id: SessionId,
     #[allow(dead_code)]
     client_id: String,
     mode: SessionMode,
+    watch_firmware: Option<probex_core::FirmwareBuildInfo>,
     core_session: probex_core::Session,
     command_rx: mpsc::Receiver<EngineCommand>,
     rtt: std::collections::HashMap<u32, RttState>,
@@ -1110,10 +1142,13 @@ impl SessionEngine {
 
         let harts = if harts.is_empty() { vec![hart] } else { harts };
         let mut engine = SessionEngine {
+            #[cfg(feature = "cortex-points")]
+            flash_point: None,
             session_id,
             client_id: client_id.clone(),
             mode,
             core_session,
+            watch_firmware: None,
             command_rx: rx,
             rtt: Default::default(),
             hart,
@@ -1517,6 +1552,13 @@ impl SessionEngine {
                     let result = self.handle_configure_flash(&manifest);
                     let _ = respond_to.send(result);
                 }
+                #[cfg(feature = "cortex-points")]
+                EngineCommand::CortexPoint { op, respond_to } => {
+                    let result = self
+                        .cortex_point(op)
+                        .map_err(|reason| SessionError::FlashFailed { reason });
+                    let _ = respond_to.send(result);
+                }
                 #[cfg(feature = "cortex-flash")]
                 EngineCommand::ExecuteCortexFlash {
                     plan,
@@ -1524,6 +1566,13 @@ impl SessionEngine {
                     cancel,
                     respond_to,
                 } => {
+                    #[cfg(feature = "cortex-points")]
+                    if self.flash_point.is_some() {
+                        let _ = respond_to.send(Err(SessionError::FlashFailed {
+                            reason: "Remove the Flash breakpoint before programming".into(),
+                        }));
+                        continue;
+                    }
                     let result = flash_tx::execute_cortex_plan(
                         &mut self.core_session,
                         &plan,

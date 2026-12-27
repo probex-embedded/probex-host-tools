@@ -16,8 +16,12 @@ pub(super) struct Options {
 }
 #[derive(Default)]
 pub(super) struct Session {
+    cache: std::sync::Mutex<probex_cortex::programmer::FlashStepCache>,
     pub points: BTreeSet<u32>,
+    pub auto_hw: BTreeSet<u32>,
+    pub heat: probex_cortex::cortex_points::BreakpointHeat,
     pub uncertain: bool,
+    pub rearmed: bool,
     run: Option<Journal>,
 }
 
@@ -67,6 +71,27 @@ fn io(error: std::io::Error) -> String {
     error.to_string()
 }
 impl Session {
+    pub fn displace(&self, options: &Options, arm: &mut Arm<'_>, pc: u32) -> Result<bool, String> {
+        let Some(journal) = self
+            .run
+            .as_ref()
+            .filter(|_| self.rearmed && !self.uncertain && options.uses_loader())
+        else {
+            return Ok(false);
+        };
+        verify_backup_file(
+            &options.path,
+            &backup_bytes(journal),
+            "Flash backup changed",
+        )?;
+        Ok(arm
+            .displace_flash_cached(
+                journal,
+                pc,
+                &mut *self.cache.lock().map_err(|_| "Flash cache poisoned")?,
+            )?
+            .is_some())
+    }
     pub fn active(&self) -> bool {
         self.run.is_some()
     }
@@ -171,6 +196,12 @@ fn read(arm: &mut Arm<'_>, address: u32, len: usize) -> Result<Vec<u8>, String> 
 }
 
 impl Options {
+    pub fn part(&self) -> u32 {
+        self.profile.part
+    }
+    pub fn base(&self, pc: u32) -> u32 {
+        probex_cortex::cortex_flash::sector_base(self.profile.part, pc)
+    }
     pub fn new(
         device: &probex_cortex::catalog::Device,
         ap: u8,
@@ -235,6 +266,9 @@ impl Options {
             return Err("Incompatible Flash breakpoint profile, bank or AP".into());
         }
         Ok(Self { profile, path })
+    }
+    pub fn uses_loader(&self) -> bool {
+        self.profile.part >> 30 == 1
     }
     pub fn is_stm32f103(&self) -> bool {
         self.profile.is_stm32f103()

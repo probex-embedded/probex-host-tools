@@ -6,10 +6,15 @@ use probex_runtime::RuntimeClient;
 
 mod fixtures;
 mod layout;
+mod packs;
 mod safety;
 pub(crate) mod tcp;
 
 pub(super) fn mock_app(ctx: &egui::Context) -> App {
+    mock_app_with_settings(ctx, None)
+}
+
+fn mock_app_with_settings(ctx: &egui::Context, settings: Option<PathBuf>) -> App {
     App::with_daemon(
         ctx,
         Preferences::default(),
@@ -17,7 +22,7 @@ pub(super) fn mock_app(ctx: &egui::Context) -> App {
             IpcRequest::ListProbes => IpcResponse::Probes { probes: vec![] },
             _ => IpcResponse::Ok,
         })),
-        None,
+        settings,
     )
 }
 
@@ -54,12 +59,27 @@ fn run_events(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
 }
 
 fn await_frame(app: &mut App, ctx: &egui::Context, until: impl Fn(&App) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    await_frame_with_progress(app, ctx, || 0, until);
+}
+
+fn await_frame_with_progress(
+    app: &mut App,
+    ctx: &egui::Context,
+    progress: impl Fn() -> usize,
+    until: impl Fn(&App) -> bool,
+) {
+    let mut last = progress();
+    let mut advanced = Instant::now();
     while !until(app) {
         run_events(app, ctx, Vec::new());
+        let current = progress();
+        if current > last {
+            last = current;
+            advanced = Instant::now();
+        }
         assert!(
-            Instant::now() < deadline,
-            "UI did not consume worker result"
+            advanced.elapsed() < Duration::from_secs(5),
+            "Worker or UI stalled after {last} completed items"
         );
         thread::park_timeout(Duration::from_millis(12));
     }
@@ -231,18 +251,18 @@ fn dock_rounds_only_the_exposed_custom_window_edge() {
         };
         let radius = if native { 0 } else { kit::RADIUS_LG };
         let nav = corners("main-navigation");
-        assert_eq!((nav.nw, nav.sw), (radius, radius));
-        assert_eq!(corners("devices").ne, radius);
+        assert_eq!((nav.nw, nav.sw), (0, radius));
+        let top = corners("devices");
+        assert_eq!((top.nw, top.ne), (radius, radius));
         let dock = corners("console-dock");
         assert_eq!((dock.nw, dock.ne, dock.sw), (0, 0, 0));
         if drawer {
             assert_eq!(corners("ai-mission-drawer").se, radius);
-            assert_eq!(dock.se, 0);
-        } else if page == Page::Programmer {
-            assert_eq!(corners("cortex-actions").se, radius);
+            assert_eq!(corners("instrument-status-bar").se, 0);
             assert_eq!(dock.se, 0);
         } else {
-            assert_eq!(dock.se, radius);
+            assert_eq!(corners("instrument-status-bar").se, radius);
+            assert_eq!(dock.se, 0);
         }
     }
 }
@@ -694,5 +714,25 @@ pub(crate) fn plus_wch_hil(mut runtime: RuntimeClient) {
         println!("{} {actual} Hz · {wch}", link.label());
         assert_eq!(actual, expected);
         assert_eq!(wch.chip_id, Some(0x3150_0010));
+    }
+}
+
+#[test]
+fn psoc6_kit_offers_the_builtin_gdb_loader_on_both_debug_cores() {
+    let mut app = mock_app(&egui::Context::default());
+    let kit = probex_cortex::development_boards::supported()
+        .iter()
+        .find(|board| board.name == "CY8CKIT-062S2-43012")
+        .unwrap();
+    let catalog = app.cortex.catalog.as_ref().unwrap();
+    for ap in [1, 2] {
+        let index = catalog
+            .devices
+            .iter()
+            .position(|d| kit.matches(d) && d.ap == ap && d.banks.iter().any(|b| b.is_psoc6()))
+            .unwrap();
+        app.gdb_target.select_board_device(kit, index);
+        assert_eq!(app.gdb_device().unwrap().1.ap, ap);
+        assert!(app.gdb_flash_choices(Link::ArmSwd) == [GdbFlashChoice::Flm(0)]);
     }
 }

@@ -2,6 +2,7 @@
 
 //! PXD1 full-duplex local IPC framing.
 
+use probex_proto::{IpcRequest, IpcResponse};
 use std::io::{self, Read, Write};
 
 pub const PXD1_MAGIC: [u8; 4] = *b"PXD1";
@@ -143,6 +144,42 @@ pub struct Frame {
 }
 
 impl Frame {
+    // Only the new watch operation opts into a binary reply. Existing clients
+    // still expect the data field inline on every other operation.
+    pub(super) fn response(
+        id: u32,
+        request: &IpcRequest,
+        mut response: IpcResponse,
+    ) -> io::Result<Self> {
+        let binary = match (request, &mut response) {
+            (IpcRequest::DaemonRpc { operation, .. }, IpcResponse::Data { data })
+                if operation == "watch_burst" =>
+            {
+                std::mem::take(data)
+            }
+            _ => Vec::new(),
+        };
+        Self::new(
+            MessageKind::Response,
+            id,
+            serde_json::to_vec(&response)?,
+            binary,
+        )
+    }
+
+    pub(super) fn into_response(self) -> io::Result<IpcResponse> {
+        let response = serde_json::from_slice(&self.json)?;
+        if self.binary.is_empty() {
+            return Ok(response);
+        }
+        match response {
+            IpcResponse::Data { data } if data.is_empty() => {
+                Ok(IpcResponse::Data { data: self.binary })
+            }
+            _ => Err(invalid_data("unexpected binary response payload")),
+        }
+    }
+
     pub fn new(kind: MessageKind, req_id: u32, json: Vec<u8>, binary: Vec<u8>) -> io::Result<Self> {
         Ok(Self {
             header: FrameHeader::new(kind, req_id, json.len(), binary.len())?,
@@ -197,6 +234,28 @@ fn invalid_input(message: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_burst_uses_binary_payload_without_changing_existing_replies() {
+        let request = |op: &str| IpcRequest::DaemonRpc {
+            operation: op.into(),
+            payload: serde_json::Value::Null,
+        };
+        for (op, n) in [("watch_burst", 1_200_000), ("other", 16)] {
+            let data = vec![255; n];
+            let frame = Frame::response(23, &request(op), IpcResponse::Data { data: data.clone() })
+                .unwrap();
+            assert_eq!(frame.binary.is_empty(), op != "watch_burst");
+            assert!(frame.json.len() < 128);
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, &frame).unwrap();
+            let restored = read_frame(&mut bytes.as_slice())
+                .unwrap()
+                .into_response()
+                .unwrap();
+            assert!(matches!(restored,IpcResponse::Data{data:out} if out==data));
+        }
+    }
 
     #[test]
     fn pxd1_header_is_exactly_twenty_little_endian_bytes() {

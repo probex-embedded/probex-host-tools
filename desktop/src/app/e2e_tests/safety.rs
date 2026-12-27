@@ -252,3 +252,67 @@ fn retained_flash_owner_allows_next_clock_and_local_image_check_not_target_io() 
     let checked = draw(&mut app, vec![]);
     assert!(checked.iter().any(|(s, _, _)| s == "Valid"), "{checked:?}");
 }
+
+#[test]
+fn fault_inspector_adapts_to_selected_target_architecture() {
+    let ctx = fixtures::test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.page = Page::Inspector;
+    app.inspector
+        .test_show_faults(crate::fault_decode::FaultSnapshot::CortexM(
+            crate::fault_decode::CortexMFaults::default(),
+        ));
+
+    let labels = |app: &mut App| -> Vec<String> {
+        let shapes = fixtures::render_settled(app, &ctx, [1180., 760.]);
+        fixtures::text_shapes(&shapes)
+            .into_iter()
+            .map(|(text, _, _)| text)
+            .collect()
+    };
+
+    // 1. No target selected: offline mode offers both architectures.
+    app.sync_target_selection(None).unwrap();
+    let offline = labels(&mut app);
+    assert!(offline.iter().any(|s| s == "Arm Cortex-M (SCB)"));
+    assert!(offline.iter().any(|s| s == "RISC-V (CSR)"));
+
+    // 2. Arm Cortex-M target selected: only Cortex-M (SCB) is shown.
+    let cortex_idx = app
+        .cortex
+        .catalog
+        .as_ref()
+        .unwrap()
+        .devices
+        .iter()
+        .position(|part| part.name.starts_with("STM32"))
+        .unwrap();
+    app.gdb_target.select_device(cortex_idx);
+    let sel = app.gdb_target.selection().unwrap();
+    app.sync_target_selection(Some(sel)).unwrap();
+    let arm_labels = labels(&mut app);
+    assert!(arm_labels.iter().any(|s| s == "Arm Cortex-M (SCB)"));
+    assert!(arm_labels.iter().any(|s| s == "CFSR"));
+    assert!(!arm_labels.iter().any(|s| s == "RISC-V (CSR)"));
+    assert!(!arm_labels.iter().any(|s| s == "mcause"));
+
+    // 3. RISC-V target selected: only RISC-V (CSR) is shown.
+    let riscv_idx = app
+        .cortex
+        .catalog
+        .as_ref()
+        .unwrap()
+        .devices
+        .iter()
+        .position(|part| part.name.starts_with("CH32X315"))
+        .unwrap();
+    app.gdb_target.select_device(riscv_idx);
+    let sel = app.gdb_target.selection().unwrap();
+    app.sync_target_selection(Some(sel)).unwrap();
+    let rv_labels = labels(&mut app);
+    assert!(rv_labels.iter().any(|s| s == "RISC-V (CSR)"));
+    assert!(rv_labels.iter().any(|s| s == "mcause"));
+    assert!(!rv_labels.iter().any(|s| s == "Arm Cortex-M (SCB)"));
+    assert!(!rv_labels.iter().any(|s| s == "CFSR"));
+}

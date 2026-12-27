@@ -50,7 +50,7 @@ impl App {
     pub(crate) fn restore_watch_workspace(&mut self, workspace: WatchWorkspace) {
         self.direct_watch.reset_target();
         if let Some(rate) = workspace.hz {
-            self.direct_watch.hz = rate.clamp(4, 5000);
+            self.direct_watch.hz = rate.clamp(4, Method::Firmware.max_hz());
         }
         self.direct_watch.method = workspace.method;
         self.direct_watch.architecture = workspace.riscv;

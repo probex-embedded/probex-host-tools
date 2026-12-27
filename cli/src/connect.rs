@@ -28,9 +28,8 @@ fn resolve_device(boards: &Boards, device: &str) -> Result<String, Failure> {
 }
 
 fn wires(boards: &Boards, device: Option<&str>, raw: bool) -> Vec<Wire> {
-    Wire::value_variants()
-        .iter()
-        .copied()
+    Wire::RISCV
+        .into_iter()
         .filter(|wire| {
             (!raw || matches!(wire, Wire::Jtag | Wire::Cjtag))
                 && device.is_none_or(|name| {
@@ -427,6 +426,13 @@ mod tests {
             serial: Some(format!("PROBE-{address}")),
             firmware: None,
         }
+    }
+
+    #[test]
+    fn riscv_interface_names_remain_unambiguous_with_cortex_enabled() {
+        let options = wires(&Boards::bundled(), Some("hpm5100evk"), false);
+        assert_eq!(options, [Wire::Jtag, Wire::Cjtag]);
+        assert_eq!(wire_names(&options), "jtag, cjtag");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use super::{refused, ArmSession};
 use crate::{commands::Rtt, dispatch, output, watch::Watch, Failure};
 
 pub(super) struct SessionFeatures {
+    flash: std::collections::BTreeSet<u32>,
     points: BTreeMap<(bool, u32), Point>,
     control_addr: Option<u32>,
 }
@@ -23,6 +24,7 @@ struct Point {
 impl SessionFeatures {
     pub(super) fn new(control_addr: Option<u32>) -> Self {
         Self {
+            flash: Default::default(),
             points: BTreeMap::new(),
             control_addr,
         }
@@ -67,7 +69,9 @@ impl ArmSession {
         description: String,
     ) -> Result<(), Failure> {
         let key = (watch, address);
-        if self.features.points.contains_key(&key) {
+        if self.features.points.contains_key(&key)
+            || !watch && self.features.flash.contains(&address)
+        {
             return Err(Failure::usage(format!(
                 "session already owns a {description} at {address:#010x}"
             )));
@@ -75,8 +79,8 @@ impl ArmSession {
 
         let receipt = self.point(operation)?;
         // A partial install can return an owned, dirty point for cleanup.
-        if receipt.token != 0 && receipt.detail != 0 {
-            let slot = receipt.detail >> 8;
+        if receipt.token != 0 && receipt.point_slot().is_some() {
+            let slot = (receipt.detail >> 8) & 255;
             self.features.points.insert(
                 key,
                 Point {
@@ -100,6 +104,45 @@ impl ArmSession {
         Ok(())
     }
 
+    pub(super) fn install_flash_point(
+        &mut self,
+        device: &str,
+        address: u32,
+        automatic: bool,
+    ) -> Result<(), Failure> {
+        if self.features.points.contains_key(&(false, address)) {
+            return Err(Failure::usage("Address already has a hardware point"));
+        }
+        if self.features.flash.contains(&address) {
+            return Ok(());
+        }
+        let place = if automatic {
+            probex_cortex_points::automatic
+        } else {
+            probex_cortex_points::install
+        };
+        self.client
+            .cortex_flash_point(
+                self.id,
+                place(
+                    self.hz,
+                    address,
+                    probex_cortex_points::binding(device, address).map_err(Failure::usage)?,
+                ),
+            )
+            .map_err(refused)?;
+        self.features.flash.insert(address);
+        crate::outln!(
+            "{} breakpoint at {address:#010x}",
+            if automatic {
+                "automatic"
+            } else {
+                "Flash software"
+            }
+        );
+        Ok(())
+    }
+
     pub(super) fn install_breakpoint(&mut self, address: u32) -> Result<(), Failure> {
         if address & 1 != 0 {
             return Err(Failure::usage(
@@ -115,6 +158,14 @@ impl ArmSession {
     }
 
     pub(super) fn remove_point(&mut self, watch: bool, address: u32) -> Result<(), Failure> {
+        if !watch && self.features.flash.contains(&address) {
+            self.client
+                .cortex_flash_point(self.id, probex_runtime::FlashPointOp::Clear(address))
+                .map_err(refused)?;
+            self.features.flash.remove(&address);
+            crate::outln!("cleared breakpoint at {address:#010x}");
+            return Ok(());
+        }
         let kind = if watch { "watchpoint" } else { "breakpoint" };
         let point = self
             .features
@@ -132,6 +183,12 @@ impl ArmSession {
     }
 
     pub(super) fn remove_points(&mut self) -> Result<(), Failure> {
+        if !self.features.flash.is_empty() {
+            self.client
+                .cortex_flash_point(self.id, probex_runtime::FlashPointOp::ClearAll)
+                .map_err(refused)?;
+            self.features.flash.clear();
+        }
         let points: Vec<_> = self.features.points.keys().copied().collect();
         let mut failures = Vec::new();
         for (watch, address) in points {
@@ -153,7 +210,22 @@ impl ArmSession {
             .iter()
             .filter(|((is_watch, _), _)| *is_watch == watch)
             .peekable();
-        if points.peek().is_none() {
+        let hw = if !watch && !self.features.flash.is_empty() {
+            self.client
+                .cortex_flash_point(self.id, probex_runtime::FlashPointOp::Hardware)
+                .ok()
+        } else {
+            None
+        };
+        for address in self.features.flash.iter().filter(|_| !watch) {
+            let placement = match &hw {
+                Some(h) if h.contains(address) => "automatic hardware",
+                Some(_) => "Flash software",
+                None => "unknown",
+            };
+            crate::outln!("{address:#010x} {placement} breakpoint");
+        }
+        if points.peek().is_none() && (watch || self.features.flash.is_empty()) {
             crate::outln!(
                 "no session {}",
                 if watch { "watchpoints" } else { "breakpoints" }

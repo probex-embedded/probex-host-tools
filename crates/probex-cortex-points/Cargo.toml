@@ -1,0 +1,15 @@
+[package]
+name = "probex-cortex-points"
+version = "0.2.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+probex-core = { path = "../../third_party/probex-backend/crates/probex-core" }
+probex-cortex = { path = "../../third_party/probex-backend/crates/probex-cortex", features = ["bundled-catalog"] }
+probex-runtime = { path = "../probex-runtime", features = ["cortex-points"] }
+
+[lints]
+workspace = true

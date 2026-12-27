@@ -18,6 +18,7 @@ mod periodic;
 mod scan_batch;
 mod session;
 mod shell;
+mod swo;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod uf2;
 mod watch;
@@ -83,6 +84,12 @@ struct Cli {
     ap: Option<u8>,
 
     #[cfg(feature = "cortex-m")]
+    /// Use the memory view of a Cortex-M target with TrustZone already disabled.
+    /// Does not change the target's security configuration.
+    #[arg(long, global = true)]
+    trustzone_disabled: bool,
+
+    #[cfg(feature = "cortex-m")]
     /// Instruction-register bits of downstream TAPs put in BYPASS for Arm JTAG.
     /// Defaults to the catalog value (5 for STM32F1) or 0.
     #[arg(long, global = true)]
@@ -99,12 +106,17 @@ struct Cli {
     processor: Option<String>,
 
     #[cfg(feature = "cortex-m")]
+    /// Cortex-M model, e.g. Cortex-M4, when a part has multiple profiles.
+    #[arg(long, global = true)]
+    core: Option<String>,
+
+    #[cfg(feature = "cortex-m")]
     /// Vendor when the bundled Cortex-M catalog has duplicate part names.
     #[arg(long, global = true)]
     vendor: Option<String>,
 
     #[cfg(feature = "cortex-m")]
-    /// Local CMSIS device pack to use for a Cortex-M part.
+    /// Local CMSIS DFP, ProbeX pack directory or directory of packs.
     #[arg(long, global = true)]
     dfp: Option<PathBuf>,
 
@@ -145,6 +157,8 @@ impl Cli {
             Some(Command::Devices) => "devices",
             Some(Command::Connect) => "connect",
             Some(Command::Status) => "status",
+            #[cfg(feature = "cortex-m")]
+            Some(Command::SwdCheck { .. }) => "swd-check",
             Some(Command::CoreInfo) => "core-info",
             Some(Command::Read { .. }) => "read",
             Some(Command::PrimitiveRead { .. }) => "primitive-read",
@@ -167,6 +181,7 @@ impl Cli {
             Some(Command::Watch { .. }) => "watch",
             Some(Command::Flash { .. }) => "flash",
             Some(Command::Rtt { .. }) => "rtt",
+            Some(Command::Swo { .. }) => "swo",
             Some(Command::Gpio { .. }) => "gpio",
             Some(Command::Dev { .. }) => "dev",
             Some(Command::Shell) => "shell",
@@ -203,6 +218,9 @@ enum Wire {
 }
 
 impl Wire {
+    // Cortex-M commands use a separate dispatch path.
+    const RISCV: [Self; 4] = [Self::Jtag, Self::Cjtag, Self::WchSdi, Self::WchRvswd];
+
     fn transport(self) -> TransportType {
         match self {
             #[cfg(feature = "cortex-m")]
@@ -272,6 +290,12 @@ enum Command {
     Status,
     /// Show the selected hart's debug capabilities and probe firmware operations.
     CoreInfo,
+    /// Verify repeated DPIDR reads without halting or powering up the core (--transport swd).
+    #[cfg(feature = "cortex-m")]
+    SwdCheck {
+        #[arg(default_value_t = 256, value_parser = clap::value_parser!(u16).range(1..=4096))]
+        count: u16,
+    },
     /// Read target memory at a hexadecimal address.
     Read {
         /// Hex address, with or without `0x`.
@@ -292,7 +316,7 @@ enum Command {
     PeriodicDump(periodic::Options),
     /// Measure read and write throughput over scratch RAM.
     #[command(
-        after_help = "Use a dedicated RAM range. This command temporarily overwrites it while the selected hart is halted."
+        after_help = "Use a dedicated RAM range. The selected core is halted during the test. Other cores and DMA must not use this range. Cortex-M requires --method auto (MEM-AP)."
     )]
     RamSpeed {
         /// Word-aligned scratch RAM address in hex.
@@ -354,9 +378,9 @@ enum Command {
     },
     /// Reset the target, by mechanism.
     Reset {
-        /// One of `ndm`, `hart`, `tap`, `soft` (`CONTRACTS.md` §3.5).
-        #[arg(long, default_value = "ndm")]
-        kind: String,
+        /// RISC-V: ndm (default), hart, tap or soft. Built-in PSoC 6: soft (SYSRESETREQ).
+        #[arg(long)]
+        kind: Option<String>,
         /// Leave the target stopped afterwards.
         #[arg(long)]
         halt: bool,
@@ -364,6 +388,12 @@ enum Command {
     /// Set a breakpoint. Use shell or run to keep it across commands.
     Break {
         addr: String,
+        /// Allow Flash patching when reserving the last comparator for expensive instructions.
+        #[arg(long,conflicts_with_all=["flash","hw"])]
+        auto: bool,
+        /// Patch a Cortex-M Flash sector with BKPT until unbreak or disconnect.
+        #[arg(long, conflicts_with = "hw")]
+        flash: bool,
         /// A debug-module trigger rather than an `ebreak` patch.
         #[arg(long)]
         hw: bool,
@@ -405,6 +435,11 @@ enum Command {
     Rtt {
         #[command(subcommand)]
         action: Rtt,
+    },
+    /// Capture an already configured SWO UART/NRZ source with an idle probe.
+    Swo {
+        #[command(subcommand)]
+        action: swo::Swo,
     },
     /// Inspect and use the probe's numbered GPIO/PIN instances.
     Gpio {
@@ -704,6 +739,11 @@ fn run(cli: &Cli) -> Result<(), Failure> {
             }
             return cortex::run(cli, link);
         }
+        if cli.trustzone_disabled {
+            return Err(Failure::usage(
+                "--trustzone-disabled requires --transport swd or arm-jtag",
+            ));
+        }
         if cli.rtt_control_addr.is_some() {
             return Err(Failure::usage(
                 "--rtt-control-addr requires --transport swd or arm-jtag",
@@ -733,9 +773,14 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
         Command::Uf2Update { image } => Invocation::Uf2Update(image.clone()),
         Command::Devices => Invocation::Devices,
         Command::Connect => Invocation::Connect,
+        Command::Swo { action } => Invocation::Swo(action.clone()),
         Command::Gpio { action } => Invocation::Gpio(action.clone()),
         Command::Status => Invocation::Status,
         Command::CoreInfo => Invocation::CoreInfo,
+        #[cfg(feature = "cortex-m")]
+        Command::SwdCheck { .. } => {
+            return Err(Failure::usage("swd-check requires --transport swd"))
+        }
         Command::Read { addr, len } => Invocation::Read {
             addr: dispatch::address(addr)?,
             len: *len,
@@ -811,10 +856,13 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
             opts: opts.clone(),
         },
         Command::Reset { kind, halt } => Invocation::Reset {
-            kind: dispatch::reset_kind(kind)?,
+            kind: dispatch::reset_kind(kind.as_deref().unwrap_or("ndm"))?,
             halt: *halt,
         },
-        Command::Break { addr, hw } => Invocation::Break {
+        Command::Break { flash: true, .. } | Command::Break { auto: true, .. } => {
+            return Err(Failure::usage("--flash requires a catalog device over SWD"))
+        }
+        Command::Break { addr, hw, .. } => Invocation::Break {
             addr: dispatch::address(addr)?,
             hardware: *hw,
         },
@@ -881,6 +929,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn flash_breakpoint_requires_explicit_selection() {
+        Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--auto"]).unwrap();
+        for flag in ["--hw", "--flash"] {
+            assert!(
+                Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--auto", flag]).is_err()
+            );
+        }
+        let args = Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--flash"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Some(Command::Break { flash: true, .. })
+        ));
+        assert!(
+            Cli::try_parse_from(["probex-cli", "break", "0x10200004", "--flash", "--hw"]).is_err()
+        );
+    }
+
+    #[test]
     fn uf2_update_takes_an_image_without_a_target() {
         let args = Cli::try_parse_from([
             "probex-cli",
@@ -905,6 +971,31 @@ mod tests {
         let op = to_invocation(args.command.as_ref().unwrap()).unwrap();
         assert!(!op.uses_target());
         assert!(matches!(op, Invocation::EnterUf2));
+    }
+
+    #[cfg(feature = "cortex-m")]
+    #[test]
+    fn disabled_view_is_opt_in_and_arm_only() {
+        let args = [
+            "probex-cli",
+            "--transport",
+            "swd",
+            "read",
+            "0x02000000",
+            "4",
+        ];
+        assert!(!Cli::try_parse_from(args).unwrap().trustzone_disabled);
+        let cli = Cli::try_parse_from(args.into_iter().chain(["--trustzone-disabled"])).unwrap();
+        assert!(cli.trustzone_disabled);
+        let wrong_link = Cli::try_parse_from([
+            "probex-cli",
+            "--transport",
+            "jtag",
+            "--trustzone-disabled",
+            "status",
+        ])
+        .unwrap();
+        assert_eq!(run(&wrong_link).unwrap_err().exit, Exit::Usage);
     }
 
     #[test]

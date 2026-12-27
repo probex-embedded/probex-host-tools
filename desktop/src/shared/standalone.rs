@@ -14,7 +14,7 @@ use std::{
 use eframe::egui::{self, Color32};
 
 use super::{
-    prefs::{add_cjk_font, apply_chrome_visuals, chrome_palette, Language, Theme},
+    prefs::{add_cjk_font, Language, Theme},
     probe_host::{PollUpdate, ProbeHost},
     transfer_ui::Transfer,
 };
@@ -186,14 +186,18 @@ impl<T: StandaloneTool> StandaloneShell<T> {
 
     fn render_header_bar(&mut self, ui: &mut egui::Ui) {
         let l = self.tool.language();
-        let theme = self.tool.theme();
-        let (chrome, text, muted, accent) = chrome_palette(theme);
+        let v = ui.visuals().clone();
+        let (chrome, text, muted, accent) = (
+            v.panel_fill,
+            v.strong_text_color(),
+            v.weak_text_color(),
+            v.hyperlink_color,
+        );
         let frame = egui::Frame::NONE
             .fill(chrome)
-            .inner_margin(egui::Margin::symmetric(14, 8))
+            .inner_margin(egui::Margin::symmetric(10, 5))
             .stroke(egui::Stroke::NONE);
         frame.show(ui, |ui| {
-            apply_chrome_visuals(ui, chrome, text, muted, accent);
             let maximized = ui.ctx().input(|i| i.viewport().maximized == Some(true));
             if !self.tool.use_native_decorations() {
                 let drag = ui.interact(
@@ -204,46 +208,32 @@ impl<T: StandaloneTool> StandaloneShell<T> {
                 kit::handle_window_drag(ui, &drag, maximized);
             }
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.;
+                ui.spacing_mut().item_spacing.x = 8.;
                 let (badge_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(26., 26.), egui::Sense::hover());
-                let painter = ui.painter();
-                painter.rect_filled(
-                    badge_rect,
-                    egui::CornerRadius::same(kit::RADIUS_SM),
-                    accent.linear_multiply(0.18),
-                );
-                painter.rect_stroke(
-                    badge_rect,
-                    egui::CornerRadius::same(kit::RADIUS_SM),
-                    egui::Stroke::new(1_f32, accent.linear_multiply(0.55)),
-                    egui::StrokeKind::Inside,
-                );
+                    ui.allocate_exact_size(egui::vec2(20., 20.), egui::Sense::hover());
                 self.tool
                     .icon()
-                    .paint(painter, badge_rect.shrink(5.5), accent);
+                    .paint(ui.painter(), badge_rect.shrink(2.), text);
 
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    ui.label(
-                        egui::RichText::new(self.tool.window_title(l))
-                            .strong()
-                            .size(13.5)
-                            .color(text),
-                    );
-                    ui.label(
-                        egui::RichText::new(self.tool.tool_tag())
-                            .size(10.)
-                            .color(muted),
-                    );
-                });
+                ui.label(
+                    egui::RichText::new(self.tool.window_title(l))
+                        .strong()
+                        .size(12.5)
+                        .color(text),
+                );
+                ui.label(
+                    egui::RichText::new(self.tool.tool_tag())
+                        .monospace()
+                        .size(10.5)
+                        .color(muted),
+                );
 
                 if ui.available_width() >= 480. {
                     self.tool.render_header_tabs(ui, l);
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.;
+                    ui.spacing_mut().item_spacing.x = 5.;
                     if !self.tool.use_native_decorations() {
                         kit::window_controls(
                             ui,
@@ -300,7 +290,7 @@ impl<T: StandaloneTool> StandaloneShell<T> {
             });
         });
         let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 1.));
-        ui.painter().rect_filled(rect, 0., ctx_hairline(theme));
+        ui.painter().rect_filled(rect, 0., v.window_stroke.color);
         ui.allocate_space(egui::vec2(ui.available_width(), 1.));
     }
 
@@ -440,11 +430,6 @@ impl<T: StandaloneTool> StandaloneShell<T> {
         };
         kit::badge(ui, &label, color);
     }
-}
-
-fn ctx_hairline(theme: Theme) -> Color32 {
-    let (chrome, text, _, _) = chrome_palette(theme);
-    chrome.lerp_to_gamma(text, 0.14)
 }
 
 fn icon_pill_button(

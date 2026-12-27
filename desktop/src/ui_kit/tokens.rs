@@ -2,9 +2,9 @@
 
 use super::*;
 
-pub const RADIUS_SM: u8 = 5;
-pub const RADIUS_MD: u8 = 8;
-pub const RADIUS_LG: u8 = 12;
+pub const RADIUS_SM: u8 = 2;
+pub const RADIUS_MD: u8 = 2;
+pub const RADIUS_LG: u8 = 6;
 
 #[derive(Clone, Copy)]
 pub struct SemanticPalette {
@@ -19,16 +19,16 @@ impl SemanticPalette {
         if visuals.dark_mode {
             Self {
                 primary: visuals.hyperlink_color,
-                success: Color32::from_rgb(82, 211, 153),
-                warning: Color32::from_rgb(252, 192, 83),
-                danger: Color32::from_rgb(255, 128, 138),
+                success: Color32::from_rgb(78, 196, 122),
+                warning: Color32::from_rgb(226, 166, 62),
+                danger: Color32::from_rgb(232, 108, 108),
             }
         } else {
             Self {
                 primary: visuals.hyperlink_color,
-                success: Color32::from_rgb(20, 112, 74),
-                warning: Color32::from_rgb(137, 80, 10),
-                danger: Color32::from_rgb(158, 34, 48),
+                success: Color32::from_rgb(24, 118, 60),
+                warning: Color32::from_rgb(154, 92, 10),
+                danger: Color32::from_rgb(164, 34, 34),
             }
         }
     }
@@ -55,21 +55,21 @@ fn blend_srgb(base: Color32, tint: Color32, weight: f32) -> Color32 {
 }
 
 pub(super) fn soft_tint_fill(surface: Color32, accent: Color32, dark: bool) -> Color32 {
-    blend_srgb(surface, accent, if dark { 0.14 } else { 0.09 })
+    blend_srgb(surface, accent, if dark { 0.11 } else { 0.06 })
 }
 
 pub(super) fn soft_tint_stroke(surface: Color32, accent: Color32, dark: bool) -> Stroke {
     Stroke::new(
         1_f32,
-        blend_srgb(surface, accent, if dark { 0.42 } else { 0.34 }),
+        blend_srgb(surface, accent, if dark { 0.34 } else { 0.28 }),
     )
 }
 
 pub(super) fn soft_tint_text(accent: Color32, dark: bool) -> Color32 {
     if dark {
-        blend_srgb(accent, Color32::WHITE, 0.14)
+        blend_srgb(accent, Color32::WHITE, 0.16)
     } else {
-        blend_srgb(accent, Color32::BLACK, 0.20)
+        blend_srgb(accent, Color32::BLACK, 0.22)
     }
 }
 

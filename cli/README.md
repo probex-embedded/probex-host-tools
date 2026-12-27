@@ -70,6 +70,7 @@ Global options can appear either before or after the subcommand:
 | `--clock-hz <HZ>` | From configuration | Decimal Hz, `auto` or `0`. Nonzero WCH values must match an advertised rate. |
 | `--hart <N>` | `0` | Zero-based hart index on multi-hart RISC-V targets |
 | `--ap <N>` | Profile or `0` | Cortex-M MEM-AP index |
+| `--trustzone-disabled` | Off | Select the memory view of a Cortex-M target with TrustZone already disabled. Leaves chip settings unchanged. |
 | `--bypass-ir-bits <N>` | Catalog default (STM32F1 `5`), fallback `0` | With `--transport arm-jtag`, total instruction-register bits of the downstream TAPs placed in BYPASS |
 | `--processor <NAME>` | None | Processor name in a multi-core Cortex-M profile, or a core hint for `core-info` without `--device` (e.g. `Cortex-M42`) |
 | `--vendor <NAME>` | None | Vendor filter when the bundled Cortex-M catalog has duplicate part names |
@@ -144,6 +145,9 @@ Pass `--transport swd` (or `--transport arm-jtag` on JTAG-capable parts) to insp
 probex-cli --probe PXLITE-FB71D740 --transport swd --clock-hz 1000000 core-info
 probex-cli --probe PXLITE-FB71D740 --transport swd --clock-hz 100000 --ap 1 core-info
 probex-cli --probe PXLITE-FB71D740 --transport arm-jtag --bypass-ir-bits 18 --clock-hz 20000000 --ap 2 core-info
+
+# Built-in PSoC 6 system reset, add --halt to stop the selected core
+probex-cli --probe PXLITE-FB71D740 --transport swd --device CY8CKIT-062S2-43012 --clock-hz 10000000 --ap 1 reset
 
 # Validate image and Flash layout without erasing or writing
 probex-cli --probe PXLITE-FB71D740 --transport swd --device STM32F030C6 flash app.hex --dry-run
@@ -302,11 +306,19 @@ probex-cli --non-interactive --probe "$PROBEX_SERIAL" --device hpm5100evk \
   ram-speed "$SCRATCH_RAM_ADDR" 4096 --method sba --runs 3
 ```
 
-- Choose `--method auto` to use the same firmware selection as ordinary memory reads and writes. To force a supported path, specify `sba`, `progbuf` or `abstract`. The option is required.
+For Cortex-M, use a CLI built with the `cortex-m` feature. Select `swd` or `arm-jtag` and use `--method auto` for MEM-AP. Use `--ap` to select the core's access port.
+
+```sh
+probex-cli --non-interactive --probe "$PROBE" --transport swd --ap 0 --clock-hz 10000000 \
+  ram-speed "$SCRATCH_RAM_ADDR" 4096 --method auto --runs 3
+```
+
+- `--method` is required. On RISC-V, `auto` follows ordinary memory access routing. You can also force a supported path with `sba`, `progbuf` or `abstract`.
 - On WCH, `auto` can still use the program buffer. Aligned RAM transfers use 4-byte accesses in auto mode. Forced `progbuf` uses 1-byte accesses when the probe does not advertise word access. This can affect throughput.
 - **Alignment & size**: Word-aligned hex address (`% 4 == 0`) and `256`–`65536` bytes in multiples of `4`.
 - `--runs`: Passes per direction (`1`–`20`, default `1`).
-- **Safety behavior**: Halts the target hart, backs up the scratch range, verifies test writes, and restores and re-checks the original RAM contents (returning a nonzero exit code if restoration verification fails). Reported `B/s` numbers exclude backup and restore time. Always target a dedicated scratch RAM region.
+- Reserve the entire range for this test. The CLI halts the selected core only. Other cores and DMA must leave the buffer untouched. The CLI saves the bytes, times each direction, verifies every read, then restores and checks the original bytes. Rates in B/s exclude backup and restoration.
+- A previously halted core stays halted. If restoration cannot be verified, the command fails and does not resume the core. On Cortex-M, Ctrl+C requests cancellation between passes and triggers cleanup. With `--json`, read `data.read_bytes_per_second`, `data.write_bytes_per_second`, `data.verified` and `data.restored`.
 
 ---
 

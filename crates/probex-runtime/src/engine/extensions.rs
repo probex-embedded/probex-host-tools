@@ -13,6 +13,56 @@ use probex_core::{
 };
 
 impl SessionEngine {
+    fn control_arm(
+        &mut self,
+        hz: u32,
+        ap: u8,
+        op: probex_core::ArmNativeOp,
+    ) -> Result<probex_core::ArmNativeReceipt, SessionError> {
+        #[cfg(feature = "cortex-points")]
+        if self.flash_point.is_some() {
+            return self.flash_control(hz, ap, op);
+        }
+        Ok(self.core_session.arm_native_command(hz, ap, op)?)
+    }
+    #[cfg(feature = "cortex-points")]
+    fn point_control(
+        &mut self,
+        hz: u32,
+        steps: Option<u32>,
+    ) -> Result<ArmCoreStatus, SessionError> {
+        use probex_core::{ArmNativeOp as Op, FirmwareStatus};
+        let op = if steps.is_some() {
+            Op::Step {
+                stop_id: 0,
+                wait_ms: 0,
+            }
+        } else {
+            Op::Resume {
+                stop_id: 0,
+                wait_ms: 0,
+            }
+        };
+        let mut remaining = steps.unwrap_or(1);
+        loop {
+            let r = self.flash_control(hz, 0, op)?;
+            let status = r
+                .core
+                .filter(|_| r.status == FirmwareStatus::Ok && r.cleanup == FirmwareStatus::Ok)
+                .ok_or_else(|| SessionError::FlashFailed {
+                    reason: "Flash point control failed".into(),
+                })?;
+            // A displaced instruction returns a verified snapshot. No
+            // hardware step was issued to set DFSR.HALTED in that case.
+            let simulated =
+                r.action == 1 && r.command_accepted && status.halted && status.dfsr & 31 == 0;
+            if remaining <= 1 || (!simulated && status.dfsr & 31 != 1) {
+                return Ok(status);
+            }
+            remaining -= 1;
+        }
+    }
+
     fn capture_arm_fault(
         &mut self,
         clock_hz: u32,
@@ -66,10 +116,10 @@ impl SessionEngine {
         use probex_core::{ArmNativeOp, ArmPointKind, FirmwareStatus};
         use probex_proto::BreakpointKind;
         self.check_arm_reset(ap, receipt.core.as_ref());
-        // A failed install with nonzero detail still owns a comparator.
+        // Only a returned point kind establishes ownership. MATCHED bits also occur on conflicts.
         match op {
             ArmNativeOp::Install { kind, address, .. }
-                if receipt.detail != 0 && receipt.token != 0 =>
+                if receipt.point_slot().is_some() && receipt.token != 0 =>
             {
                 let kind = match kind {
                     ArmPointKind::Execute => BreakpointKind::Hardware,
@@ -91,7 +141,7 @@ impl SessionEngine {
             ArmNativeOp::Remove { point_id }
                 if receipt.status == FirmwareStatus::Ok
                     || receipt.status == FirmwareStatus::Unavailable
-                        && receipt.detail == 0
+                        && receipt.point_slot().is_none()
                         && receipt.cleanup == FirmwareStatus::Ok =>
             {
                 self.arm_points.remove(&(ap, point_id));
@@ -446,16 +496,107 @@ impl SessionEngine {
                 let _ = respond_to.send(res);
                 None
             }
+            EngineCommand::ArmRun {
+                clock_hz,
+                op,
+                respond_to,
+            } => {
+                use probex_core::ArmRun;
+                // Keep resume and the optional wait on the same engine turn.
+                let result = if matches!(
+                    self.mode,
+                    super::SessionMode::ArmSwd | super::SessionMode::ArmJtag
+                ) {
+                    self.core_session.arm_run(clock_hz, op)
+                } else {
+                    Err(probex_core::ProberError::InvalidState {
+                        reason: "ARM session required".into(),
+                    })
+                };
+                if let (
+                    Ok(Some(run)),
+                    ArmRun::ResumeWait { ap, .. } | ArmRun::StepRegisters { ap, .. },
+                ) = (&result, op)
+                {
+                    self.observe_arm(ap, &run.command);
+                    if let Some(receipt) = &run.observation {
+                        self.observe_arm(ap, receipt)
+                    }
+                }
+                let _ = respond_to.send(result.map_err(SessionError::from));
+                None
+            }
+            EngineCommand::ArmApv2Debug {
+                clock_hz,
+                base,
+                action,
+                respond_to,
+            } => {
+                use crate::{Apv2DebugReply as Reply, Apv2DebugRequest as Request};
+                use probex_core::ProberError;
+                let result = if !matches!(
+                    self.mode,
+                    super::SessionMode::ArmSwd | super::SessionMode::ArmJtag
+                ) {
+                    Err(ProberError::InvalidState {
+                        reason: "APv2 requires an ARM session".into(),
+                    })
+                } else {
+                    match action {
+                        Request::Registers(ops) => self
+                            .core_session
+                            .arm_apv2_registers_batch(clock_hz, base, &ops)
+                            .and_then(|batch| {
+                                batch.ok_or_else(|| ProberError::InvalidState {
+                                    reason: "APv2 register batch unavailable".into(),
+                                })
+                            })
+                            .map(Reply::Registers),
+                        Request::Point(op) => self
+                            .core_session
+                            .arm_apv2_point(clock_hz, base, op)
+                            .map(Reply::Receipt),
+                        Request::Result(token) => self
+                            .core_session
+                            .arm_apv2_result(base, token)
+                            .map(Reply::Receipt),
+                    }
+                };
+                let _ = respond_to.send(result.map_err(SessionError::from));
+                None
+            }
+            EngineCommand::ArmApv2 {
+                clock_hz,
+                base,
+                action,
+                respond_to,
+            } => {
+                if !matches!(
+                    self.mode,
+                    super::SessionMode::ArmSwd | super::SessionMode::ArmJtag
+                ) {
+                    let _ = respond_to.send(Err(SessionError::from(
+                        probex_core::ProberError::InvalidState {
+                            reason: "APv2 requires an ARM session".into(),
+                        },
+                    )));
+                    return None;
+                }
+                // ADIv6 addresses must never alias entries in the APSEL stop ledger.
+                let result = self
+                    .core_session
+                    .try_apv2_core(clock_hz, base, action)
+                    .map_err(SessionError::from);
+                let _ = respond_to.send(result);
+                None
+            }
             EngineCommand::ArmNativeCommand {
                 clock_hz,
                 ap,
                 op,
                 respond_to,
             } => {
-                let res = self
-                    .core_session
-                    .arm_native_command(clock_hz, ap, op)
-                    .map_err(SessionError::from);
+                let res = self.control_arm(clock_hz, ap, op);
                 if let Ok(receipt) = &res {
                     self.track_arm_point(ap, op, receipt);
                     self.observe_arm(ap, receipt);
@@ -473,35 +614,31 @@ impl SessionEngine {
             } => {
                 // Keep the stop and its reads on this engine turn. No queued
                 // resume or register write may intervene between them.
-                let result = self
-                    .core_session
-                    .arm_native_command(clock_hz, ap, op)
-                    .map(|receipt| {
-                        self.track_arm_point(ap, op, &receipt);
-                        self.observe_arm(ap, &receipt);
-                        let registers = crate::debug::capture_arm_stop(&receipt, after, |ops| {
-                            self.core_session
-                                .arm_core_registers_batch(clock_hz, ap, ops)
-                        });
-                        let context = registers.map(|result| {
-                            result.and_then(|registers| {
-                                let fault = if fault
-                                    && receipt.cpuid.is_some_and(|id| {
-                                        matches!(
-                                            (id >> 4) & 0xfff,
-                                            0xc23 | 0xc24 | 0xc27 | 0xd21 | 0xd22 | 0xd23
-                                        )
-                                    }) {
-                                    Some(self.capture_arm_fault(clock_hz, ap, receipt.stop_id)?)
-                                } else {
-                                    None
-                                };
-                                Ok(crate::ArmStopContext { registers, fault })
-                            })
-                        });
-                        (receipt, context)
-                    })
-                    .map_err(SessionError::from);
+                let result = self.control_arm(clock_hz, ap, op).map(|receipt| {
+                    self.track_arm_point(ap, op, &receipt);
+                    self.observe_arm(ap, &receipt);
+                    let registers = crate::debug::capture_arm_stop(&receipt, after, |ops| {
+                        self.core_session
+                            .arm_core_registers_batch(clock_hz, ap, ops)
+                    });
+                    let context = registers.map(|result| {
+                        result.and_then(|registers| {
+                            let fault = if fault
+                                && receipt.cpuid.is_some_and(|id| {
+                                    matches!(
+                                        (id >> 4) & 0xfff,
+                                        0xc23 | 0xc24 | 0xc27 | 0xd21 | 0xd22 | 0xd23
+                                    )
+                                }) {
+                                Some(self.capture_arm_fault(clock_hz, ap, receipt.stop_id)?)
+                            } else {
+                                None
+                            };
+                            Ok(crate::ArmStopContext { registers, fault })
+                        })
+                    });
+                    (receipt, context)
+                });
                 let _ = respond_to.send(result);
                 None
             }
@@ -548,6 +685,13 @@ impl SessionEngine {
                 ap,
                 respond_to,
             } => {
+                #[cfg(feature = "cortex-points")]
+                if self.flash_point.is_some() && ap == 0 {
+                    let res = self.point_control(clock_hz, None);
+                    self.check_arm_reset(ap, res.as_ref().ok());
+                    let _ = respond_to.send(res);
+                    return None;
+                }
                 let res = self
                     .core_session
                     .arm_core_resume(clock_hz, ap)
@@ -562,6 +706,13 @@ impl SessionEngine {
                 steps,
                 respond_to,
             } => {
+                #[cfg(feature = "cortex-points")]
+                if self.flash_point.is_some() && ap == 0 {
+                    let res = self.point_control(clock_hz, Some(steps));
+                    self.check_arm_reset(ap, res.as_ref().ok());
+                    let _ = respond_to.send(res);
+                    return None;
+                }
                 let res = self
                     .core_session
                     .arm_core_step(clock_hz, ap, steps)
@@ -594,6 +745,20 @@ impl SessionEngine {
                     self.core_session.arm_core_registers_batch(clock_hz, ap, &ops)
                 })().map_err(SessionError::from);
                 let _ = respond_to.send(res);
+                None
+            }
+            EngineCommand::WatchBurst {
+                request,
+                stream,
+                respond_to,
+            } => {
+                let result = request.capture(
+                    self.mode,
+                    &mut self.core_session,
+                    &mut self.watch_firmware,
+                    stream,
+                );
+                let _ = respond_to.send(result);
                 None
             }
             EngineCommand::ArmPeriodicDump {

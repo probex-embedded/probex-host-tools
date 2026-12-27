@@ -130,13 +130,9 @@ where
             let cancel = request_inflight.lock().unwrap().get(&request_id).cloned();
             let response =
                 request_service.dispatch_cancellable(role, client_id, &request, &bulk, cancel);
-            if write_json_frame_locked(
-                &request_writer,
-                MessageKind::Response,
-                request_id,
-                &response,
-            )
-            .is_err()
+            if Frame::response(request_id, &request, response)
+                .and_then(|frame| write_frame_locked(&request_writer, &frame))
+                .is_err()
             {
                 break;
             }

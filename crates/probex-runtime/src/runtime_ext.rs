@@ -163,14 +163,25 @@ fn daemon_probe_status(
         &[],
     )?;
     let value = response_json(response)?;
-    let mut probe = optional_field(&value, "probe")?;
-    let firmware = firmware_from_json(value.get("firmware"))?;
+    let mut probe: Option<ProbeInfo> = optional_field(&value, "probe")?;
+    let capabilities: ProbeCapabilities = required_json(&value, "capabilities")
+        .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?;
+    let identity = probe.as_ref().and_then(|p| {
+        probex_core::SharedProfile::from_usb(p.serial.as_deref(), p.product.as_deref())
+    });
+    let clocks = capabilities
+        .arm_swd
+        .as_ref()
+        .zip(capabilities.wch_rvswd.as_ref())
+        .and_then(|(swd, rv)| {
+            probex_core::SharedProfile::from_clocks(&swd.frequencies_hz, &rv.clocks_hz)
+        });
+    let firmware = firmware_from_json(value.get("firmware"), identity, clocks)?;
     let board_name = identify_tcp_probe(probe.as_mut(), firmware.as_ref().map(|f| f.profile_id));
     Ok(ProbeStatus {
         probe,
         board_name,
-        capabilities: required_json(&value, "capabilities")
-            .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?,
+        capabilities,
         max_wire_payload: required_json(&value, "max_wire_payload")
             .and_then(|value| serde_json::from_value(value).map_err(serialization_error))?,
         firmware,
@@ -233,6 +244,8 @@ fn electrical_status_from_json(
 #[cfg(unix)]
 fn firmware_from_json(
     value: Option<&serde_json::Value>,
+    identity: Option<probex_core::SharedProfile>,
+    clocks: Option<probex_core::SharedProfile>,
 ) -> Result<Option<FirmwareBuildInfo>, ClientError> {
     #[derive(serde::Deserialize)]
     struct Firmware {
@@ -247,7 +260,16 @@ fn firmware_from_json(
         return Ok(None);
     };
     let firmware: Firmware = serde_json::from_value(value.clone()).map_err(serialization_error)?;
-    let profile_name = FirmwareBuildInfo::profile_name_for(firmware.profile_id);
+    // Old daemons unconditionally labelled ID 7 as Ethernet. Prefer USB
+    // descriptors, then an explicit disambiguation, then transport clocks.
+    use probex_core::SharedProfile;
+    let reported = match value["profile_name"].as_str() {
+        Some("pico2") => Some(SharedProfile::Pico2),
+        Some("akalink_pro") => Some(SharedProfile::AkaLinkPro),
+        _ => None,
+    };
+    let profile_name =
+        FirmwareBuildInfo::resolve_profile(firmware.profile_id, identity.or(reported).or(clocks));
     Ok(Some(FirmwareBuildInfo {
         format: firmware.format,
         profile_id: firmware.profile_id,
@@ -257,6 +279,29 @@ fn firmware_from_json(
         build_utc: firmware.build_utc,
         hardware_version: firmware.hardware_version,
     }))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn daemon_keeps_resolved_profiles_and_accepts_legacy_replies() {
+    use probex_core::SharedProfile::*;
+    let mut value = serde_json::json!({
+        "format": 1, "profile_id": 7, "version": "0.5.6", "git_sha": "", "build_utc": ""
+    });
+    let read = |v: &serde_json::Value, identity, clocks| {
+        firmware_from_json(Some(v), identity, clocks)
+            .unwrap()
+            .unwrap()
+            .profile_name
+    };
+    assert_eq!(read(&value, None, None), "hpm5e00evk");
+    value["profile_name"] = "hpm5e00evk".into();
+    assert_eq!(read(&value, None, Some(AkaLinkPro)), "akalink_pro");
+    value["profile_name"] = "pico2".into();
+    assert_eq!(read(&value, None, None), "pico2");
+    assert_eq!(read(&value, Some(Ethernet), Some(Pico2)), "hpm5e00evk");
+    value["profile_id"] = 8.into();
+    assert_eq!(read(&value, None, None), "pico1");
 }
 
 fn raw_opened_from_response(response: IpcResponse) -> Result<RawSessionOpened, ClientError> {
@@ -631,6 +676,25 @@ fn engine_command_payload(
         EngineCommand::NativeCatalog { .. } => json!({"session":session}),
         EngineCommand::ArmPoints { ap, .. } => json!({"session":session,"ap":ap}),
         EngineCommand::ArmNativeCapabilities { .. } => json!({"session": session}),
+        EngineCommand::ArmRun { clock_hz, op, .. } => {
+            json!({"session":session,"clock_hz":clock_hz,"op":op})
+        }
+        EngineCommand::ArmApv2Debug {
+            clock_hz,
+            base,
+            action,
+            ..
+        } => json!({
+            "session":session, "clock_hz":clock_hz, "base":base, "action":action,
+        }),
+        EngineCommand::ArmApv2 {
+            clock_hz,
+            base,
+            action,
+            ..
+        } => json!({
+            "session":session, "clock_hz":clock_hz, "base":base, "action":action,
+        }),
         EngineCommand::ArmNativeCommand {
             clock_hz, ap, op, ..
         } => json!({
@@ -858,6 +922,16 @@ impl LiveRuntime {
 }
 
 impl RuntimeClient {
+    #[cfg(feature = "cortex-points")]
+    pub fn cortex_flash_point(
+        &self,
+        session: SessionId,
+        op: crate::FlashPointOp,
+    ) -> Result<Vec<u32>, ClientError> {
+        self.call_session(session, "cortex_flash_point", |respond_to| {
+            EngineCommand::CortexPoint { op, respond_to }
+        })
+    }
     #[cfg(feature = "cortex-flash")]
     pub fn execute_cortex_plan(
         &self,
@@ -1154,6 +1228,24 @@ impl RuntimeClient {
         }
         let rt = map_live(self, "open_gpio_control")?;
         map_err(rt.open_one_shot_control(probe))
+    }
+
+    /// Query SWO explicitly. Older probes need no extra request during discovery.
+    pub fn swo_capabilities(
+        &self,
+        probe: &str,
+    ) -> Result<Option<probex_core::SwoReply>, ClientError> {
+        #[cfg(unix)]
+        if let ClientBackend::Daemon(client) = &self.backend {
+            return daemon_rpc(
+                client,
+                "swo_capabilities",
+                serde_json::json!({"probe":probe}),
+            );
+        }
+        let mut session =
+            map_err(map_live(self, "swo_capabilities")?.open_one_shot_control(probe))?;
+        map_err(session.arm_swo_capabilities().map_err(SessionError::from))
     }
 
     pub fn spi_capabilities(&self, probe: &str) -> Result<Vec<SpiCapabilities>, ClientError> {
@@ -1879,6 +1971,48 @@ impl RuntimeClient {
         })
     }
 
+    /// Use the MEM-AP view of a TrustZone-disabled target on a live session.
+    /// No extra attach or halt. Restore CSW even when the operation fails.
+    #[cfg(feature = "cortex-flash")]
+    pub fn with_trustzone_disabled_view<T>(
+        &self,
+        session: SessionId,
+        clock: u32,
+        ap: u8,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, String> {
+        let register = |offset, write: Option<u32>| {
+            let op = ArmDapBatchOp::Register {
+                ap: Some(ap),
+                offset,
+                read: write.is_none(),
+                value: write.unwrap_or_default(),
+                ignore_fault: false,
+            };
+            let batch = self
+                .arm_dap_batch(session, clock, vec![op], None)
+                .map_err(|e| e.to_string())?
+                .ok_or("Probe does not support AP register access")?;
+            if let Some(err) = batch.failure {
+                return Err(format!("MEM-AP register {offset:#x}: {err:?}"));
+            }
+            batch
+                .completed
+                .first()
+                .map(|item| item.value as u32)
+                .ok_or_else(|| "No MEM-AP response".to_owned())
+        };
+        let control = probex_cortex::ApViewControl::from_idr(register(0xfc, None)?)?;
+        let csw = register(0, None)?;
+        let selected = control.select(csw, probex_cortex::SecurityView::Secure);
+        if csw == selected {
+            return Ok(run());
+        }
+        let result = register(0, Some(selected)).map(|_| run());
+        register(0, Some(csw))?;
+        result
+    }
+
     pub fn arm_mem_read(
         &self,
         session: SessionId,
@@ -1960,6 +2094,51 @@ impl RuntimeClient {
     ) -> Result<Option<ArmNativeCapabilities>, ClientError> {
         self.call_session(session, "arm_native_capabilities", |respond_to| {
             EngineCommand::ArmNativeCapabilities { respond_to }
+        })
+    }
+
+    pub fn arm_run(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        op: probex_core::ArmRun,
+    ) -> Result<Option<probex_core::ArmRunResult>, ClientError> {
+        self.call_session(session, "arm_run", |respond_to| EngineCommand::ArmRun {
+            clock_hz,
+            op,
+            respond_to,
+        })
+    }
+
+    pub fn arm_apv2_debug(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        base: u64,
+        action: crate::Apv2DebugRequest,
+    ) -> Result<crate::Apv2DebugReply, ClientError> {
+        self.call_session(session, "arm_apv2_debug", |respond_to| {
+            EngineCommand::ArmApv2Debug {
+                clock_hz,
+                base,
+                action,
+                respond_to,
+            }
+        })
+    }
+
+    pub fn arm_apv2(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        base: u64,
+        action: probex_core::Apv2Action,
+    ) -> Result<Option<probex_core::Apv2Stop>, ClientError> {
+        self.call_session(session, "arm_apv2", |respond_to| EngineCommand::ArmApv2 {
+            clock_hz,
+            base,
+            action,
+            respond_to,
         })
     }
 
@@ -2645,6 +2824,29 @@ struct RpcArmNresetArgs {
 }
 
 #[derive(serde::Deserialize)]
+struct RpcArmRunArgs {
+    session: SessionId,
+    clock_hz: u32,
+    op: probex_core::ArmRun,
+}
+
+#[derive(serde::Deserialize)]
+struct RpcArmApv2DebugArgs {
+    session: SessionId,
+    clock_hz: u32,
+    base: u64,
+    action: crate::Apv2DebugRequest,
+}
+
+#[derive(serde::Deserialize)]
+struct RpcArmApv2Args {
+    session: SessionId,
+    clock_hz: u32,
+    base: u64,
+    action: probex_core::Apv2Action,
+}
+
+#[derive(serde::Deserialize)]
 struct RpcArmNativeCommandArgs {
     session: SessionId,
     clock_hz: u32,
@@ -2877,6 +3079,12 @@ impl LiveRuntime {
                 )
                 .map_err(|error| ClientError::Daemon(DaemonError::from(error)))?;
                 serde_json::to_value(value).map_err(serialization_error)
+            }
+            "swo_capabilities" => {
+                let args: RpcProbeArgs = parse_rpc_args(payload)?;
+                let mut session = map_err(self.open_one_shot_control(&args.probe))?;
+                let caps = map_err(session.arm_swo_capabilities().map_err(SessionError::from))?;
+                serde_json::to_value(caps).map_err(serialization_error)
             }
             "spi_capabilities" => {
                 let args: RpcProbeArgs = parse_rpc_args(payload)?;
@@ -3191,6 +3399,38 @@ impl LiveRuntime {
                 let args: RpcSessionArgs = parse_rpc_args(payload)?;
                 run_session!(args.session, ArmNativeCapabilities {})
             }
+            "arm_run" => {
+                let args: RpcArmRunArgs = parse_rpc_args(payload)?;
+                run_session!(
+                    args.session,
+                    ArmRun {
+                        clock_hz: args.clock_hz,
+                        op: args.op,
+                    }
+                )
+            }
+            "arm_apv2_debug" => {
+                let args: RpcArmApv2DebugArgs = parse_rpc_args(payload)?;
+                run_session!(
+                    args.session,
+                    ArmApv2Debug {
+                        clock_hz: args.clock_hz,
+                        base: args.base,
+                        action: args.action,
+                    }
+                )
+            }
+            "arm_apv2" => {
+                let args: RpcArmApv2Args = parse_rpc_args(payload)?;
+                run_session!(
+                    args.session,
+                    ArmApv2 {
+                        clock_hz: args.clock_hz,
+                        base: args.base,
+                        action: args.action,
+                    }
+                )
+            }
             "arm_native_command" => {
                 let args: RpcArmNativeCommandArgs = parse_rpc_args(payload)?;
                 run_session!(
@@ -3369,4 +3609,17 @@ impl LiveRuntime {
             })),
         }
     }
+}
+
+/// ADIv6 transactions use the complete MEM-AP address, never the APSEL stop ledger.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum Apv2DebugRequest {
+    Registers(Vec<ArmCoreRegOp>),
+    Point(ArmNativeOp),
+    Result(u32),
+}
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub enum Apv2DebugReply {
+    Registers(ArmCoreRegBatchResult),
+    Receipt(ArmNativeReceipt),
 }

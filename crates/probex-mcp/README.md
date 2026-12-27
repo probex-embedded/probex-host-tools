@@ -76,7 +76,7 @@ Desktop’s generated stdio configuration uses the selected probe. Its embedded 
 | `probex_register_batch` | Ordered batched reads and writes across GPR, CSR, ARM Core, and ARM DAP registers |
 | `probex_memory_read` | Multi-path memory reads (`auto`, `sba`, `progbuf`, `abstract`, `code`, `flash`, `exact`, scattered SBA reads, ARM MEM-AP) + file export |
 | `probex_memory_write` | Multi-path memory writes from hex, Base64, UTF-8, or local file |
-| `probex_breakpoints` | Manage hardware breakpoints and data watchpoints on RISC-V and native Cortex-M (clear using the returned `point_id`; RISC-V also supports software and Flash breakpoints) |
+| `probex_breakpoints` | Manage hardware breakpoints and data watchpoints on RISC-V and native Cortex-M (clear using the returned `point_id`; RISC-V also supports software and Flash breakpoints) RISC-V defaults to hardware. Explicit `kind=auto` may patch NOR only after hardware slots run out in a session with a matching board XPI window. The result reports the installed `kind`. |
 | `probex_flash` | HPMicro XPI and Cortex-M `geometry`, `sfdp`, `read`, `checksums`, `verify_blank`, `erase_*`, and chunked `program` with cancellation and optional post-flash RTT capture |
 | `probex_rtt` | RISC-V and Arm SEGGER RTT `scan`, `channels`, `read`, `write`, and bounded `wait_for_pattern` |
 | `probex_symbols_load` | Bind per-core ELF/SVD context, cache `_SEGGER_RTT`, and synchronize symbol context with `probexd` |
@@ -95,6 +95,8 @@ Desktop’s generated stdio configuration uses the selected probe. Its embedded 
 | `probex_riscv_dmi` | Low-level RISC-V `dmi_read`/`dmi_write`, `dm_info`, `target_setup`, and WCH Direct register access |
 | `probex_spi` | Query SPI capabilities, run DMA transfers, hold CS# across steps, perform phased multi-lane flash commands, or toggle config pins |
 | `probex_gpio` | Enumerate single-pin GPIO instances, open leases, and read levels or execute timed pin sequences |
+
+For `probex_cpu_monitor`, `systemview` detects framing once at stream start. For ambiguous prefixes, choose `systemview_variable` for SEGGER streams or `systemview_fixed` for 16-byte bench records. `samples` counts aggregated windows. `last_sample` remains available without a daemon. `published_samples` counts broker acknowledgements and `publish_error` describes the last publication failure.
 
 ---
 

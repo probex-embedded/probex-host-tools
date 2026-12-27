@@ -152,6 +152,7 @@ impl App {
             held,
             Presentation {
                 chinese: l == Language::Chinese,
+                trustzone_disabled: self.cortex.trustzone_disabled,
                 dock_height,
             },
             || {

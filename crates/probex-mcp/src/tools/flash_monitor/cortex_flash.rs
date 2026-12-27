@@ -23,25 +23,39 @@ pub(super) fn handle_cortex_flash(
 ) -> Result<Value, ToolError> {
     let image_path = parse::req_str(args, "file_path")?;
     let pack_path = parse::opt_str(args, "dfp")
-        .map(|path| paths::validate_artifact(ctx, path, 512 * 1024 * 1024, "DFP pack"))
+        .map(|path| {
+            let dir = std::path::Path::new(path);
+            if !dir.is_dir() {
+                return paths::validate_artifact(ctx, path, 512 * 1024 * 1024, "DFP pack");
+            }
+            let dir = dir
+                .canonicalize()
+                .map_err(|e| ToolError::invalid_params(e.to_string()))?;
+            paths::ensure_allowed_path(ctx, &dir)?;
+            Ok(dir)
+        })
         .transpose()?;
     let explicit_device = parse::opt_str(args, "device");
     let explicit_board = parse::opt_str(args, "board");
     let (part, flash_board) = resolve_cortex_part(explicit_device, explicit_board, session_board)?;
-    let mut profile = probex_cortex::profile::Profile::load(
+    let explicit_ap = parse::opt_u8(args, "ap")?;
+    let mut profile = probex_cortex::profile::Profile::load_target(
         &part,
         parse::opt_str(args, "vendor"),
+        parse::opt_str(args, "core"),
         parse::opt_str(args, "processor"),
+        explicit_ap,
         pack_path.as_deref(),
     )
     .map_err(|error| ToolError::invalid_params(format!("Cortex-M profile: {error}")))?;
+    let part = profile.device().name.clone();
     let mut flash_board_applied = false;
     if let Some(board_name) = flash_board.as_deref() {
         let has_board_bank = profile.device().banks.iter().any(|bank| {
             bank.board_name()
                 .is_some_and(|name| name.eq_ignore_ascii_case(board_name))
         });
-        if has_board_bank {
+        if has_board_bank || (pack_path.is_some() && explicit_board.is_some()) {
             profile = profile.with_flash_board(board_name);
             flash_board_applied = true;
         }
@@ -54,9 +68,6 @@ pub(super) fn handle_cortex_flash(
         _ => probex_cortex::programmer::ArmLink::Swd,
     };
     let clock_hz = parse::opt_u32(args, "clock_hz")?.unwrap_or(session_clock);
-    // Let the device profile supply its default AP (e.g. PSoC 6 CM0+ -> AP1, CM4 -> AP2)
-    // unless the caller explicitly overrides `ap`.
-    let explicit_ap = parse::opt_u8(args, "ap")?;
     let mut settings = profile
         .settings(probe.into(), clock_hz, link, explicit_ap, None)
         .map_err(ToolError::invalid_params)?;

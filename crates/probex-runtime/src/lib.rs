@@ -19,6 +19,7 @@ mod rtt;
 mod runtime;
 mod runtime_ext;
 mod target;
+pub mod watch;
 
 pub use debug::{
     is_watchpoint, ArmStopContext, CoreControl, CoreControlCapabilities, CoreControlResult,
@@ -47,6 +48,10 @@ pub use rtt::{
 pub use runtime::{kind_byte_of, transport_from_kind, RuntimeClient};
 pub use runtime_ext::device::{JtagPort, PeripheralPort, RiscvFlashSession, SpiPort};
 pub use runtime_ext::{
-    ArmJtagOpened, ArmSwdOpened, ProbeInspection, ProbeStatus, RawSessionOpened,
+    Apv2DebugReply, Apv2DebugRequest, ArmJtagOpened, ArmSwdOpened, ProbeInspection, ProbeStatus,
+    RawSessionOpened,
 };
 pub use target::{TargetLink, TargetSession};
+
+#[cfg(feature = "cortex-points")]
+pub use engine::cortex_point::{FlashPoint, FlashPointOp};

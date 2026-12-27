@@ -415,6 +415,11 @@ pub fn output_schema(name: &str) -> Option<Value> {
                 "malformed_records": { "type": "integer" },
                 "ignored_bytes": { "type": "integer" },
                 "buffered_bytes": { "type": "integer" },
+                "overflow_notifications": { "type": "integer", "description": "SystemView overflow packets observed during capture." },
+                "target_drop_count": { "type": ["integer","null"], "description": "Raw counter in the latest SystemView overflow packet. Can include loss before attach." },
+                "published_samples": { "type": "integer", "description": "Samples acknowledged by the broker." },
+                "publish_error": { "type": ["string", "null"] },
+                "last_sample": { "type": ["object", "null"], "description": "Latest aggregated CPU sample and its ordered signal definitions, when available." },
                 "last_stats": { "type": ["object", "null"] },
                 "last_error": { "type": ["string", "null"] }
             }

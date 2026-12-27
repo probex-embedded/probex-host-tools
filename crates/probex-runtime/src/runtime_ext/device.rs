@@ -31,6 +31,37 @@ impl RuntimeClient {
         Ok(Box::new(self.device_session(probe)?))
     }
 
+    /// Stream to a new local file under one probe lease. A zero duration
+    /// runs until the observer returns false. Failed traces may be partial.
+    pub fn record_swo(
+        &self,
+        probe: &str,
+        baud: u32,
+        duration_ms: u64,
+        path: &std::path::Path,
+        mut observe: impl FnMut(&[u8]) -> bool,
+    ) -> Result<Option<probex_core::SwoReport>, ClientError> {
+        use std::io::Write;
+        let mut session = self.device_session(probe)?;
+        let mut output = None;
+        let mut started = None;
+        map_err(
+            session
+                .stream_swo(baud, |chunk| {
+                    let start = started.get_or_insert_with(std::time::Instant::now);
+                    let file = match &mut output {
+                        Some(file) => file,
+                        None => output.insert(std::fs::File::create_new(path)?),
+                    };
+                    file.write_all(chunk)?;
+                    Ok(observe(chunk)
+                        && (duration_ms == 0
+                            || start.elapsed() < std::time::Duration::from_millis(duration_ms)))
+                })
+                .map_err(SessionError::from),
+        )
+    }
+
     pub fn open_riscv_flash(
         &self,
         probe: &str,

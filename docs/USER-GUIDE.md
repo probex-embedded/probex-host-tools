@@ -299,7 +299,18 @@ probex-cli --daemon off --probe any swo capabilities
 probex-cli --daemon off --probe any swo capture --baud 2000000 --itm-port 0 --output trace.swo
 ```
 
-Use a specific probe ID when more than one probe is connected. With an older daemon, select direct mode as shown. Unsupported firmware reports `supported: false`. The receiver leaves target registers alone. The default (0 ms) runs until Ctrl-C or manual stop. Use `--duration-ms 60000` for one minute. Raw data streams to a new file. Check free disk space. A gap, framing error, DMA fault or write error may leave a partial file.
+Use a specific probe ID when more than one probe is connected. With an older daemon, select direct mode as shown. Unsupported firmware reports `supported: false`. Passive capture leaves target registers alone. The default (0 ms) runs until Ctrl-C or manual stop. Use `--duration-ms 60000` for one minute. Raw data streams to a new file. Check free disk space. A gap, framing error, DMA fault or write error may leave a partial file.
+
+Both interfaces check CAPS. If RATES is advertised, only the continuous interval and listed discrete rates are accepted. A legacy ceiling alone does not guarantee a rate. START is issued once. Actual receiver baud must be within 2% of the request.
+
+**Optional temporary setup** supports STM32F103ZE only. ID and flash size cannot prove the package. Verify the part and PB3 availability, connect SWD AP0 and SWO, then enter the actual trace clock (up to 72 MHz). In the desktop enable temporary setup, preview and confirm PB3. The CLI capture below explicitly authorizes writes. Replace the example clock.
+
+```sh
+probex-cli --daemon off swo preview --baud 2000000 --trace-clock-hz 72000000
+probex-cli --daemon off swo capture --baud 2000000 --trace-clock-hz 72000000 --configure-stm32f103ze --confirm-pb3 --itm-port 0 --output itm.swo
+```
+
+Preview does not write target registers. With TRCENA clear the TPIU snapshot is deferred until START passes validation. Setup uses ITM port 0 without halting or changing RCC, AFIO or the ITM lock. Firmware must emit stimulus. Stop or Ctrl-C for conditional restoration. A shared trace gate may remain enabled. Reset, disconnection, conflicting writes or forced exit can prevent recovery. Check the target before retrying.
 
 ---
 

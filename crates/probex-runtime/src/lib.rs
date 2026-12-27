@@ -46,6 +46,7 @@ pub use rtt::{
     CoreKey, RttBridge, RttReadResult, RttReadStatus, RttRing, RttRingKey, RttRingStatus,
 };
 pub use runtime::{kind_byte_of, transport_from_kind, RuntimeClient};
+pub use runtime_ext::device::swo::{SwoDiscovery, SwoPreview};
 pub use runtime_ext::device::{JtagPort, PeripheralPort, RiscvFlashSession, SpiPort};
 pub use runtime_ext::{
     Apv2DebugReply, Apv2DebugRequest, ArmJtagOpened, ArmSwdOpened, ProbeInspection, ProbeStatus,

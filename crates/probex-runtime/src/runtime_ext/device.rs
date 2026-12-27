@@ -3,6 +3,8 @@
 //! Stateful device operations that need one uninterrupted claim across callbacks.
 //! Keep the transport private. A daemon claim owns its lease until the port drops.
 
+pub mod swo;
+
 use probex_core::{
     CortexWire, ElectricalCapabilities, ElectricalStatus, FlashLoader, FlashPhase, JtagTunnelInfo,
     ProberError, Session, TunnelTransport,

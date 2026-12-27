@@ -2120,6 +2120,7 @@ fn rpc_probe_selector(
     let direct = matches!(
         operation,
         "swo_capabilities"
+            | "swo_discovery"
             | "spi_capabilities"
             | "spi_execute"
             | "spi_execute_into"
@@ -2213,6 +2214,7 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "arm_rtt_channels"
         | "arm_rtt_read"
         | "swo_capabilities"
+        | "swo_discovery"
         | "spi_capabilities"
         | "gpio_capabilities"
         | "status_led_brightness"
@@ -2293,6 +2295,7 @@ fn rpc_mutates(operation: &str) -> bool {
             | "arm_rtt_channels"
             | "arm_rtt_read"
             | "swo_capabilities"
+            | "swo_discovery"
             | "spi_capabilities"
             | "gpio_capabilities"
             | "status_led_brightness"
@@ -3269,6 +3272,11 @@ mod tests {
             Some(Operation::ProbeStatus)
         );
         assert!(!rpc_mutates("swo_capabilities"));
+        assert!(!rpc_mutates("swo_discovery"));
+        assert_eq!(
+            rpc_operation("swo_discovery"),
+            rpc_operation("swo_capabilities")
+        );
     }
 
     #[test]

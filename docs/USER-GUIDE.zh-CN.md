@@ -290,6 +290,17 @@ probex-cli --non-interactive --device hpm5100evk rtt status 0
 probex-cli --non-interactive --device hpm5100evk rtt read 0 --bytes 128
 ```
 
+#### 3. 用空闲探针采集 SWO
+
+接好 SWO 和地线，先配置目标引脚复用、跟踪时钟、ITM 和未格式化的 NRZ 输出。关闭探针 CDC 串口并结束其他会话。进入 **调试器 → 探针运维 → SWO / ITM**，检测支持，填写与目标一致的波特率，开始采集时选择新文件。界面实时预览 ITM 端口 0 最近 4096 字节，点**停止采集**收齐尾包。
+
+```bash
+probex-cli --daemon off --probe any swo capabilities
+probex-cli --daemon off --probe any swo capture --baud 2000000 --itm-port 0 --output trace.swo
+```
+
+连接多个探针时将 `any` 换成具体探针 ID。旧版守护进程可用示例中的直连模式。旧固件不支持时返回 `supported: false`。接收过程不修改目标寄存器。默认持续采集到 Ctrl-C 或手动停止（0 ms）。定时采集可指定 `--duration-ms 60000` 录制一分钟。原始数据持续写入新文件，请留意磁盘空间。遇到丢包、帧错误、DMA 或写入错误时文件可能不完整。
+
 ---
 
 ### 场景 D：命令行手调、CI 自动化与硬件测量（`probex-cli`）

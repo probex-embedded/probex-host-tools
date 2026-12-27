@@ -18,6 +18,7 @@ mod periodic;
 mod scan_batch;
 mod session;
 mod shell;
+mod swo;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod uf2;
 mod watch;
@@ -180,6 +181,7 @@ impl Cli {
             Some(Command::Watch { .. }) => "watch",
             Some(Command::Flash { .. }) => "flash",
             Some(Command::Rtt { .. }) => "rtt",
+            Some(Command::Swo { .. }) => "swo",
             Some(Command::Gpio { .. }) => "gpio",
             Some(Command::Dev { .. }) => "dev",
             Some(Command::Shell) => "shell",
@@ -433,6 +435,11 @@ enum Command {
     Rtt {
         #[command(subcommand)]
         action: Rtt,
+    },
+    /// Capture an already configured SWO UART/NRZ source with an idle probe.
+    Swo {
+        #[command(subcommand)]
+        action: swo::Swo,
     },
     /// Inspect and use the probe's numbered GPIO/PIN instances.
     Gpio {
@@ -766,6 +773,7 @@ fn to_invocation(command: &Command) -> Result<Invocation, Failure> {
         Command::Uf2Update { image } => Invocation::Uf2Update(image.clone()),
         Command::Devices => Invocation::Devices,
         Command::Connect => Invocation::Connect,
+        Command::Swo { action } => Invocation::Swo(action.clone()),
         Command::Gpio { action } => Invocation::Gpio(action.clone()),
         Command::Status => Invocation::Status,
         Command::CoreInfo => Invocation::CoreInfo,

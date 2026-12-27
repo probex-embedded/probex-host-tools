@@ -2119,7 +2119,8 @@ fn rpc_probe_selector(
 ) -> Result<Option<String>, DaemonError> {
     let direct = matches!(
         operation,
-        "spi_capabilities"
+        "swo_capabilities"
+            | "spi_capabilities"
             | "spi_execute"
             | "spi_execute_into"
             | "set_status_led_brightness"
@@ -2211,6 +2212,7 @@ fn rpc_operation(operation: &str) -> Option<Operation> {
         | "arm_rtt_scan"
         | "arm_rtt_channels"
         | "arm_rtt_read"
+        | "swo_capabilities"
         | "spi_capabilities"
         | "gpio_capabilities"
         | "status_led_brightness"
@@ -2290,6 +2292,7 @@ fn rpc_mutates(operation: &str) -> bool {
             | "arm_rtt_scan"
             | "arm_rtt_channels"
             | "arm_rtt_read"
+            | "swo_capabilities"
             | "spi_capabilities"
             | "gpio_capabilities"
             | "status_led_brightness"
@@ -3257,6 +3260,15 @@ mod tests {
                 error: DaemonError::PolicyDenied { code, .. }
             } if code == "voltage_limit"
         ));
+    }
+
+    #[test]
+    fn swo_capabilities_are_read_only() {
+        assert_eq!(
+            rpc_operation("swo_capabilities"),
+            Some(Operation::ProbeStatus)
+        );
+        assert!(!rpc_mutates("swo_capabilities"));
     }
 
     #[test]

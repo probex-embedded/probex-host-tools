@@ -100,6 +100,7 @@ impl App {
                     self.bootloader_confirmation = Some(self.selected.clone());
                 }
             });
+            self.swo_panel(ui, idle);
             if let Some((_, diagnostics)) = self
                 .usb_diagnostics
                 .as_ref()
@@ -227,5 +228,135 @@ impl App {
                 }
             },
         );
+    }
+}
+
+#[derive(Clone)]
+struct SwoForm {
+    baud: u32,
+    duration_ms: u64,
+    report: String,
+    stop: Option<crate::task_manager::CancelToken>,
+}
+
+impl App {
+    fn swo_panel(&mut self, ui: &mut egui::Ui, idle: bool) {
+        let l = self.prefs.language;
+        let key = egui::Id::new(("swo", &self.selected));
+        ui.collapsing("SWO / ITM", |ui| {
+            let mut form = ui
+                .data(|d| d.get_temp::<SwoForm>(key))
+                .unwrap_or_else(|| SwoForm {
+                    baud: 2_000_000,
+                    duration_ms: 0,
+                    report: String::new(),
+                    stop: None,
+                });
+            ui.small(l.t(
+                "0 ms = until stopped. Close CDC. The target must already output unformatted NRZ on SWO.",
+                "0 ms 持续采集至手动停止。请关闭 CDC 串口，目标需已从 SWO 输出未格式化的 NRZ 信号。",
+            ));
+            let mut request = None;
+            ui.horizontal_wrapped(|ui| {
+                let ready = idle
+                    && !self.selected.is_empty()
+                    && !self.async_ops.in_flight(Operation::ProbeMaintenance);
+                ui.add_enabled(
+                    ready,
+                    egui::DragValue::new(&mut form.baud)
+                        .range(10_000..=8_000_000)
+                        .suffix(" baud"),
+                );
+                ui.add_enabled(
+                    ready,
+                    egui::DragValue::new(&mut form.duration_ms)
+                        .range(0..=u64::MAX)
+                        .suffix(" ms"),
+                );
+                if ui
+                    .add_enabled(ready, egui::Button::new(l.t("Check support", "检测支持")))
+                    .clicked()
+                {
+                    request = Some(false);
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new(l.t("Capture", "采集")))
+                    .clicked()
+                {
+                    request = Some(true);
+                }
+                if let Some(stop) = &form.stop {
+                    if ui.add_enabled(!stop.is_cancelled(), egui::Button::new(l.t("Stop", "停止采集"))).clicked() {
+                        stop.request_cancel();
+                    }
+                }
+            });
+            let preview_key = key.with("preview");
+            if let Some(capture) = request {
+                let path = if capture {
+                    let Some(path) = rfd::FileDialog::new().set_file_name("trace.swo").save_file() else { return };
+                    if path.exists() {
+                        self.error = Some(l.t("Choose a new SWO file", "请选择新文件，避免覆盖已有数据").into());
+                        return;
+                    }
+                    Some(path)
+                } else { None };
+                let Some((task, token)) = self.begin_probe_task(TaskKind::ProbeMaintenance, "SWO", capture) else {
+                    return;
+                };
+                let probe = self.selected.clone();
+                let runtime = self.runtime.clone();
+                let ctx = ui.ctx().clone();
+                let updates = ctx.clone();
+                form.stop = capture.then(||token.clone());
+                form.report = l.t("Reading SWO…", "正在读取 SWO…").into();
+                ui.data_mut(|d| d.remove::<String>(preview_key));
+                let (baud, duration) = (form.baud, form.duration_ms);
+                self.run_async(
+                    Operation::ProbeMaintenance,
+                    move || {
+                        let Some(path) = path else {
+                            return Ok(runtime.swo_capabilities(&probe).map_err(format_error)?
+                                .map(|c| format!("Max {} baud · DMA {} bytes", c.baud, c.capacity)));
+                        };
+                        let mut decoder = probex_core::ItmDecoder::default();
+                        let mut text = Vec::new();
+                        let mut bytes = 0u64;
+                        let mut refreshed = std::time::Instant::now();
+                        let trace = runtime.record_swo(&probe, baud, duration, &path, |chunk| {
+                            bytes += chunk.len() as u64;
+                            decoder.push(0,chunk,&mut text);
+                            if text.len()>4096 { text.drain(..text.len()-4096); }
+                            if refreshed.elapsed() >= std::time::Duration::from_millis(100) {
+                                let preview = format!("{} bytes\nITM 0 · {}",bytes,String::from_utf8_lossy(&text));
+                                updates.data_mut(|d| d.insert_temp(preview_key,preview));
+                                updates.request_repaint();
+                                refreshed = std::time::Instant::now();
+                            }
+                            !token.is_cancelled()
+                        }).map_err(|e| format!("{} · {} · {}",format_error(e),path.display(),l.t("File may be incomplete","文件可能不完整")))?;
+                        Ok(trace.map(|t|format!("{} baud · {} bytes · {}\nITM 0 · {}",t.baud,t.bytes,path.display(),String::from_utf8_lossy(&text))))
+                    },
+                    move |app, result| {
+                        app.finish_task(Some(task),result.as_ref().map(|_| ()).map_err(Clone::clone));
+                        let report = match result {
+                            Ok(Some(info)) => info,
+                            Ok(None) => l.t("SWO unavailable on this firmware", "当前固件不支持 SWO").into(),
+                            Err(e) => e,
+                        };
+                        ctx.data_mut(|d| {
+                            d.remove::<String>(preview_key);
+                            d.insert_temp(key,SwoForm { baud,duration_ms: duration,report,stop: None })
+                        });
+                    },
+                );
+            }
+            if let Some(preview) = ui.data(|d|d.get_temp::<String>(preview_key)) {
+                ui.monospace(preview);
+            } else if !form.report.is_empty() {
+                ui.monospace(&form.report);
+            }
+            ui.data_mut(|d| d.insert_temp(key, form));
+        });
     }
 }

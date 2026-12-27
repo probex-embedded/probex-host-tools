@@ -290,6 +290,17 @@ probex-cli --non-interactive --device hpm5100evk rtt status 0
 probex-cli --non-interactive --device hpm5100evk rtt read 0 --bytes 128
 ```
 
+#### 3. Record SWO with an idle probe
+
+Wire SWO and ground. Configure the target's pin mux, trace clock, ITM and unformatted NRZ output first. Close the probe CDC port and end other sessions. In **Debugger → Probe maintenance → SWO / ITM**, check support, match the baud rate, and select a new file when starting capture. The live preview shows the latest 4096 bytes from ITM port 0. Click **Stop** to drain the tail.
+
+```bash
+probex-cli --daemon off --probe any swo capabilities
+probex-cli --daemon off --probe any swo capture --baud 2000000 --itm-port 0 --output trace.swo
+```
+
+Use a specific probe ID when more than one probe is connected. With an older daemon, select direct mode as shown. Unsupported firmware reports `supported: false`. The receiver leaves target registers alone. The default (0 ms) runs until Ctrl-C or manual stop. Use `--duration-ms 60000` for one minute. Raw data streams to a new file. Check free disk space. A gap, framing error, DMA fault or write error may leave a partial file.
+
 ---
 
 ### Workflow D: CLI Debugging, Automation & Hardware Measurements (`probex-cli`)

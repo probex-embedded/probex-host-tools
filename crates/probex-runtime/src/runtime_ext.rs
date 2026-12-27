@@ -1230,6 +1230,24 @@ impl RuntimeClient {
         map_err(rt.open_one_shot_control(probe))
     }
 
+    /// Query SWO explicitly. Older probes need no extra request during discovery.
+    pub fn swo_capabilities(
+        &self,
+        probe: &str,
+    ) -> Result<Option<probex_core::SwoReply>, ClientError> {
+        #[cfg(unix)]
+        if let ClientBackend::Daemon(client) = &self.backend {
+            return daemon_rpc(
+                client,
+                "swo_capabilities",
+                serde_json::json!({"probe":probe}),
+            );
+        }
+        let mut session =
+            map_err(map_live(self, "swo_capabilities")?.open_one_shot_control(probe))?;
+        map_err(session.arm_swo_capabilities().map_err(SessionError::from))
+    }
+
     pub fn spi_capabilities(&self, probe: &str) -> Result<Vec<SpiCapabilities>, ClientError> {
         #[cfg(unix)]
         if let ClientBackend::Daemon(client) = &self.backend {
@@ -3061,6 +3079,12 @@ impl LiveRuntime {
                 )
                 .map_err(|error| ClientError::Daemon(DaemonError::from(error)))?;
                 serde_json::to_value(value).map_err(serialization_error)
+            }
+            "swo_capabilities" => {
+                let args: RpcProbeArgs = parse_rpc_args(payload)?;
+                let mut session = map_err(self.open_one_shot_control(&args.probe))?;
+                let caps = map_err(session.arm_swo_capabilities().map_err(SessionError::from))?;
+                serde_json::to_value(caps).map_err(serialization_error)
             }
             "spi_capabilities" => {
                 let args: RpcProbeArgs = parse_rpc_args(payload)?;

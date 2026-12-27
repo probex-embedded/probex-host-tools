@@ -40,6 +40,13 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
     if cli.hart != 0 || cli.mode != Mode::Direct {
         return Err(Failure::usage("Cortex-M uses --ap in direct mode"));
     }
+    if let Some(Command::Swo { action }) = &cli.command {
+        if !matches!(link, ArmLink::Swd) {
+            return Err(Failure::usage("SWO requires SWD, not Arm JTAG"));
+        }
+        let client = RuntimeClient::open_with_policy(cli.daemon_policy()?)?;
+        return crate::swo::run(&client, &cli.probe, action.clone());
+    }
     if let Some(Command::SwdCheck { count }) = cli.command {
         if !matches!(link, ArmLink::Swd) {
             return Err(Failure::usage("swd-check requires --transport swd"));

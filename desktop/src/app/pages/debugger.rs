@@ -42,108 +42,40 @@ impl App {
                             target_bottom,
                             |ui| {
                         if devices.is_empty() {
-                            let accent = ui.visuals().hyperlink_color;
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(40., 40.),
-                                    egui::Sense::hover(),
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.;
+                                ui.label(
+                                    egui::RichText::new(l.t(
+                                        "No ProbeX debugger connected",
+                                        "未检测到 ProbeX 调试器",
+                                    ))
+                                    .size(13.)
+                                    .strong(),
                                 );
-                                ui.painter().rect_filled(
-                                    rect,
-                                    9.,
-                                    accent.linear_multiply(if ui.visuals().dark_mode {
-                                        0.18
-                                    } else {
-                                        0.10
-                                    }),
-                                );
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    9.,
-                                    egui::Stroke::new(1_f32, accent.linear_multiply(0.32)),
-                                    egui::StrokeKind::Inside,
-                                );
-                                kit::draw_chip(ui, rect.center(), accent);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.;
-                                    ui.label(
-                                        egui::RichText::new(l.t(
-                                            "Ready for ProbeX",
-                                            "等待接入 ProbeX 调试器",
-                                        ))
-                                        .size(15.)
-                                        .strong(),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(hint)
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(hint)
                                             .small()
                                             .color(ui.visuals().weak_text_color()),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(2.);
+                                ui.horizontal_wrapped(|ui| {
+                                    if !self.tcp_mode
+                                        && kit::primary_enabled(
+                                            ui,
+                                            !self.pending,
+                                            l.t("Refresh probes", "刷新探针"),
                                         )
-                                        .wrap(),
-                                    );
+                                        .clicked()
+                                    {
+                                        refresh = true;
+                                    }
+                                    if ui.button(l.t("Open Help", "查看帮助")).clicked() {
+                                        self.page = Page::Help;
+                                    }
                                 });
-                            });
-                            ui.add_space(4.);
-                            for (idx, step) in [
-                                if self.tcp_mode {
-                                    l.t("Use the probe IP or DHCP name, for example probex-abcdef.", "填写探针 IP 或 DHCP 主机名，例如 probex-abcdef。")
-                                } else {
-                                    l.t("Plug in your ProbeX probe and verify that target VTref is powered.", "接入 ProbeX 探针，并确认目标板 VTref 供电正常。")
-                                },
-                                l.t(
-                                    "Inspect debug protocols, clock limits and pinout on this page.",
-                                    "在本页查看调试接口、时钟上限与开发板引脚分布。",
-                                ),
-                                l.t(
-                                    "Switch to Programmer, GDB Server, Console or Inspector (Ctrl+K).",
-                                    "前往烧录器、GDB Server、控制台或在线检视（Ctrl+K 快速跳转）。",
-                                ),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                ui.scope(|ui| {
-                                    ui.spacing_mut().interact_size.y = 18.;
-                                    ui.horizontal(|ui| {
-                                        let (badge, _) = ui.allocate_exact_size(
-                                            egui::vec2(18., 18.),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(
-                                            badge.center(),
-                                            9.,
-                                            accent.linear_multiply(if ui.visuals().dark_mode {
-                                                0.22
-                                            } else {
-                                                0.12
-                                            }),
-                                        );
-                                        ui.painter().text(
-                                            badge.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            (idx + 1).to_string(),
-                                            egui::FontId::proportional(11.),
-                                            accent,
-                                        );
-                                        ui.add(egui::Label::new(step).wrap());
-                                    });
-                                });
-                            }
-                            ui.add_space(4.);
-                            ui.horizontal_wrapped(|ui| {
-                                if !self.tcp_mode && kit::primary_enabled(
-                                    ui,
-                                    !self.pending,
-                                    l.t("Refresh probes", "刷新探针"),
-                                )
-                                .clicked()
-                                {
-                                    refresh = true;
-                                }
-                                if ui.button(l.t("Open Help", "查看帮助")).clicked() {
-                                    self.page = Page::Help;
-                                }
                             });
                         } else {
                             let height = ui.text_style_height(&egui::TextStyle::Body)
@@ -396,11 +328,11 @@ impl App {
                 ),
             ];
             let cols = if ui.available_width() >= 680. { 4 } else { 2 };
-            kit::tile_grid(ui, cols, 8., tiles.len(), |index, ui| {
+            kit::tile_grid(ui, cols, 6., tiles.len(), |index, ui| {
                 let (label, value, detail, accent, mono, bar) = &tiles[index];
                 kit::metric_tile(ui, label, value, detail, *accent, *mono, *bar);
             });
-            ui.add_space(2.);
+            ui.add_space(6.);
         }
         let mut open_pinout = None;
         kit::balanced_columns(

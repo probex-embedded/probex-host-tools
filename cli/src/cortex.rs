@@ -12,7 +12,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use probex_core::{ArmCoreRegOp, ArmCoreStatus, FirmwareStatus};
+use probex_core::{Apv2Action, ArmCoreRegOp, ArmCoreStatus, ArmDapBatchOp, FirmwareStatus};
 use probex_cortex::{
     profile::{self, Profile},
     programmer::{ArmLink, CortexSecurityState, Progress},
@@ -192,6 +192,15 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
         .map(|p| p.device().core.as_str())
         .or(cli.core.as_deref());
     let core_hint = core.or(cli.processor.as_deref());
+    let route = profile
+        .as_ref()
+        .map(|p| p.device().debug_route(ap))
+        .transpose()
+        .map_err(Failure::usage)?
+        .flatten()
+        .map(|r| r.validate(matches!(link, ArmLink::Swd), !cli.trustzone_disabled))
+        .transpose()
+        .map_err(Failure::usage)?;
     let open = || {
         ArmSession::open(
             &cli.probe,
@@ -200,6 +209,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             ap,
             cli.rtt_control_addr,
             cli.daemon_policy()?,
+            route,
         )
     };
     let execute_command = |held: &mut Option<ArmSession>, command: &Command| {
@@ -402,7 +412,20 @@ fn execute(
     session: &mut ArmSession,
     command: &Command,
 ) -> Result<(), Failure> {
-    let (client, id, hz, ap) = (&session.client, session.id, session.hz, session.ap);
+    let (hz, ap) = (session.hz, session.ap);
+    if session.apv2.is_some()
+        && matches!(
+            command,
+            Command::Break { .. }
+                | Command::Unbreak { .. }
+                | Command::Breaks
+                | Command::Watch { .. }
+                | Command::Rtt { .. }
+                | Command::WaitStop { .. }
+        )
+    {
+        return Err(Failure::usage("This command requires an APSEL session"));
+    }
     match command {
         Command::Connect | Command::CoreInfo => {
             let cpuid = session.word(core_info::CPUID)?;
@@ -418,9 +441,7 @@ fn execute(
                 detailed,
                 |address| session.word(address).ok(),
                 |count| {
-                    let bytes = client
-                        .arm_mem_read(id, hz, ap, core_info::FP_COMP0, count)
-                        .ok()?;
+                    let bytes = session.read_words(core_info::FP_COMP0, count).ok()?;
                     if bytes.len() != count as usize * 4 {
                         return None;
                     }
@@ -439,14 +460,17 @@ fn execute(
                 "arm-jtag"
             });
             info["ap"] = serde_json::json!(ap);
+            if let Some(base) = session.apv2 {
+                info["apv2_base"] = serde_json::json!(base);
+            }
             info["clock_hz"] = serde_json::json!(hz);
             info["debug_port_id"] = serde_json::json!(format!("{:#010x}", session.debug_port_id));
             crate::outln!("{}", serde_json::to_string_pretty(&info).map_err(refused)?);
         }
         Command::Status => show_status(session.status()?),
-        Command::Halt(_) => show_status(client.arm_core_halt(id, hz, ap)?),
-        Command::Resume { .. } => show_status(client.arm_core_resume(id, hz, ap)?),
-        Command::Step { n, .. } => show_status(client.arm_core_step(id, hz, ap, *n)?),
+        Command::Halt(_) => show_status(session.control(Apv2Action::Halt, 1)?),
+        Command::Resume { .. } => show_status(session.control(Apv2Action::Resume, 1)?),
+        Command::Step { n, .. } => show_status(session.control(Apv2Action::Step, *n)?),
         Command::RamSpeed {
             addr, len, runs, ..
         } => {
@@ -457,9 +481,11 @@ fn execute(
             aligned(addr, *len)?;
             for offset in (0..*len).step_by(MEMORY_BATCH) {
                 let count = (*len - offset).min(MEMORY_BATCH as u32);
-                let data = client
-                    .arm_mem_read(id, hz, ap, addr + offset, count / 4)
-                    .map_err(|err| match err {
+                let data =
+                    session
+                        .read_words(addr + offset, count / 4)
+                        .map_err(|err| {
+                            match err {
                         ClientError::Daemon(DaemonError::Firmware {
                             status: probex_proto::FirmwareStatus::IoFault,
                             ..
@@ -470,7 +496,8 @@ fn execute(
                             )
                         }
                         _ => Failure::from(err),
-                    })?;
+                    }
+                        })?;
                 if data.len() != count as usize {
                     return Err(refused("short Cortex-M memory read"));
                 }
@@ -483,13 +510,7 @@ fn execute(
             let size = u32::try_from(data.len()).map_err(refused)?;
             aligned(addr, size)?;
             for (index, piece) in data.chunks(MEMORY_BATCH).enumerate() {
-                client.arm_mem_write(
-                    id,
-                    hz,
-                    ap,
-                    addr + (index * MEMORY_BATCH) as u32,
-                    piece.to_vec(),
-                )?;
+                session.write_words(addr + (index * MEMORY_BATCH) as u32, piece.to_vec())?;
             }
             crate::outln!("wrote {size} bytes at {addr:#010x}");
         }
@@ -524,7 +545,7 @@ fn execute(
                 || cli.dfp.is_some()
                 || ap != 0
                 || !matches!(link, ArmLink::Swd)
-                || client.is_daemon()
+                || session.client.is_daemon()
             {
                 return Err(Failure::usage(
                     "Flash points require --daemon off --device <device> over SWD AP0",
@@ -557,6 +578,7 @@ struct ArmSession {
     id: SessionId,
     hz: u32,
     ap: u8,
+    apv2: Option<u64>,
     debug_port_id: u32,
     features: SessionFeatures,
 }
@@ -581,6 +603,7 @@ impl ArmSession {
         ap: u8,
         rtt_control_addr: Option<u32>,
         daemon_policy: probex_proto::DaemonPolicy,
+        route: Option<probex_cortex::apv2::Route>,
     ) -> Result<Self, Failure> {
         let client = RuntimeClient::open_with_policy(daemon_policy).map_err(Failure::from)?;
         let (id, hz, debug_port_id) = match link {
@@ -593,14 +616,24 @@ impl ArmSession {
                 (opened.session, opened.clock_hz, opened.idcode)
             }
         };
-        Ok(Self {
+        let mut session = Self {
+            apv2: None,
             client,
             id,
             hz,
             ap,
             debug_port_id,
             features: SessionFeatures::new(rtt_control_addr),
-        })
+        };
+        if let Some(route) = route {
+            session.apv2 = Some(route.base);
+            route.verify(
+                Some(debug_port_id),
+                |addr| session.word(addr),
+                |e| refused(e),
+            )?;
+        }
+        Ok(session)
     }
 
     fn wait_stop(&mut self, timeout_ms: u32) -> Result<(), Failure> {
@@ -643,13 +676,109 @@ impl ArmSession {
     }
 
     fn status(&self) -> Result<ArmCoreStatus, Failure> {
-        Ok(self.client.arm_core_status(self.id, self.hz, self.ap)?)
+        self.control(Apv2Action::Status, 1)
+    }
+
+    fn control(&self, op: Apv2Action, count: u32) -> Result<ArmCoreStatus, Failure> {
+        let (c, id, hz, ap) = (&self.client, self.id, self.hz, self.ap);
+        if let Some(base) = self.apv2 {
+            let mut last = None;
+            for _ in 0..count {
+                let stop = c
+                    .arm_apv2(id, hz, base, op)?
+                    .ok_or_else(|| refused("APv2 control unavailable"))?;
+                session_features::check_receipt("APv2 control", &stop.receipt)?;
+                last = Some(stop.core);
+            }
+            return last.ok_or_else(|| Failure::usage("steps must be positive"));
+        }
+        Ok(match op {
+            Apv2Action::Status => c.arm_core_status(id, hz, ap)?,
+            Apv2Action::Halt => c.arm_core_halt(id, hz, ap)?,
+            Apv2Action::Resume => c.arm_core_resume(id, hz, ap)?,
+            Apv2Action::Step => c.arm_core_step(id, hz, ap, count)?,
+            _ => return Err(refused("Unsupported core action")),
+        })
+    }
+
+    fn read_words(&self, addr: u32, words: u32) -> Result<Vec<u8>, ClientError> {
+        match self.apv2 {
+            None => self
+                .client
+                .arm_mem_read(self.id, self.hz, self.ap, addr, words),
+            Some(base) => self.transfer(base, addr, words, None),
+        }
+    }
+    fn write_words(&self, addr: u32, data: Vec<u8>) -> Result<(), ClientError> {
+        match self.apv2 {
+            None => self
+                .client
+                .arm_mem_write(self.id, self.hz, self.ap, addr, data),
+            Some(base) => self
+                .transfer(base, addr, (data.len() / 4) as u32, Some(&data))
+                .map(|_| ()),
+        }
+    }
+    fn transfer(
+        &self,
+        base: u64,
+        addr: u32,
+        words: u32,
+        data: Option<&[u8]>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let fail = |message: String| ClientError::Daemon(DaemonError::InvalidArgument { message });
+        if words == 0
+            || addr % 4 != 0
+            || u64::from(addr) + 4 * u64::from(words) > 1 << 32
+            || data.is_some_and(|d| d.len() != words as usize * 4)
+        {
+            return Err(fail("Invalid APv2 word range".into()));
+        }
+        let mut bytes = Vec::new();
+        for first in (0..words).step_by(256) {
+            let count = (words - first).min(256);
+            let ops = (first..first + count)
+                .map(|i| {
+                    let offset = i as usize * 4;
+                    let value = data.map_or(0, |d| {
+                        u32::from_le_bytes(
+                            d[offset..offset + 4].try_into().expect("validated word"),
+                        )
+                    });
+                    ArmDapBatchOp::ExtendedMemAp {
+                        architecture: 6,
+                        ap: base,
+                        width: 32,
+                        address: u64::from(addr) + 4 * u64::from(i),
+                        read: data.is_none(),
+                        value: u64::from(value),
+                    }
+                })
+                .collect();
+            let batch = self
+                .client
+                .arm_dap_batch(self.id, self.hz, ops, None)?
+                .ok_or_else(|| fail("APv2 transfers unavailable".into()))?;
+            if batch.failure.is_some()
+                || batch.completed.len() != count as usize
+                || batch
+                    .completed
+                    .iter()
+                    .any(|op| op.status != FirmwareStatus::Ok)
+            {
+                return Err(fail(format!("Incomplete APv2 transfer after {first} prior words, current batch outcome uncertain: {:?}",batch.failure)));
+            }
+            if data.is_none() {
+                for item in batch.completed {
+                    bytes.extend_from_slice(&(item.value as u32).to_le_bytes());
+                }
+            }
+        }
+        Ok(bytes)
     }
 
     fn word(&self, addr: u32) -> Result<u32, Failure> {
-        let word = self
-            .client
-            .arm_mem_read(self.id, self.hz, self.ap, addr, 1)?;
+        let word = self.read_words(addr, 1)?;
         Ok(u32::from_le_bytes(
             word.as_slice().try_into().map_err(refused)?,
         ))
@@ -657,9 +786,21 @@ impl ArmSession {
 
     fn registers(&self, ops: Vec<ArmCoreRegOp>) -> Result<Vec<u32>, Failure> {
         let expected = ops.len();
-        let result = self
-            .client
-            .arm_core_registers_batch(self.id, self.hz, self.ap, ops)?;
+        let result = if let Some(base) = self.apv2 {
+            let probex_runtime::Apv2DebugReply::Registers(batch) = self.client.arm_apv2_debug(
+                self.id,
+                self.hz,
+                base,
+                probex_runtime::Apv2DebugRequest::Registers(ops),
+            )?
+            else {
+                return Err(refused("Unexpected APv2 register reply"));
+            };
+            batch
+        } else {
+            self.client
+                .arm_core_registers_batch(self.id, self.hz, self.ap, ops)?
+        };
         if let Some(status) = result.cleanup_status {
             return Err(refused(format!(
                 "register transaction cleanup failed: {status:?}"

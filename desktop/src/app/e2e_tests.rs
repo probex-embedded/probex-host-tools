@@ -792,3 +792,26 @@ fn reimporting_a_board_pack_updates_programmer_and_gdb_together() {
     let saved: Preferences = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
     assert_eq!(saved.device_packs, app.prefs.device_packs);
 }
+
+#[test]
+fn dfp_browser_filters_devices_without_changing_the_programming_target() {
+    let ctx = fixtures::test_ctx();
+    let mut app = mock_app(&ctx);
+    await_frame(&mut app, &ctx, |app| !app.pending);
+    app.sync_target_selection(None).unwrap();
+    app.page = Page::DfpPacks;
+    app.dfp_inspector.query = "no-such-device".into();
+    let shapes = fixtures::render_settled(&mut app, &ctx, [1180., 760.]);
+    assert!(fixtures::text_shapes(&shapes)
+        .iter()
+        .any(|(s, _, _)| s == "No devices match the current filter."));
+    app.dfp_inspector.query = "stm32".into();
+    app.dfp_inspector.selected = usize::MAX;
+    fixtures::render_settled(&mut app, &ctx, [1180., 760.]);
+    let device = &app.cortex.catalog.as_ref().unwrap().devices[app.dfp_inspector.selected];
+    assert!(
+        device.name.to_ascii_lowercase().contains("stm32")
+            || device.family.to_ascii_lowercase().contains("stm32")
+    );
+    assert!(app.program_target.target().is_none());
+}

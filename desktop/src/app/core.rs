@@ -113,6 +113,7 @@ impl App {
             preset: VoltagePreset::Auto,
             target_actions: Default::default(),
             workbench: Default::default(),
+            dfp_inspector: Default::default(),
             direct_watch: Default::default(),
             voltage_confirmation: None,
             bootloader_confirmation: None,

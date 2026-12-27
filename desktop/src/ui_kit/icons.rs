@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 pub enum Icon {
     Probe,
     Programmer,
+    DfpPacks,
     Gdb,
     Console,
     LiveView,
@@ -71,6 +72,19 @@ impl Icon {
                 painter.circle_filled(point(11.3, 11.7), 0.9 * scale, color);
                 line(&[(8.0, 2.0), (8.0, 8.2)]);
                 line(&[(5.4, 5.8), (8.0, 8.4), (10.6, 5.8)]);
+            }
+            Self::DfpPacks => {
+                line(&[
+                    (8.0, 2.2),
+                    (13.2, 4.8),
+                    (13.2, 11.2),
+                    (8.0, 13.8),
+                    (2.8, 11.2),
+                    (2.8, 4.8),
+                    (8.0, 2.2),
+                ]);
+                line(&[(2.8, 4.8), (8.0, 7.4), (13.2, 4.8)]);
+                line(&[(8.0, 7.4), (8.0, 13.8)]);
             }
             Self::Gdb => {
                 circle(8.0, 8.0, 4.5, true);
@@ -273,6 +287,7 @@ mod tests {
         let icons = [
             Icon::Probe,
             Icon::Programmer,
+            Icon::DfpPacks,
             Icon::Gdb,
             Icon::Console,
             Icon::LiveView,

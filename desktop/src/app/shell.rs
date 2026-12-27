@@ -85,7 +85,13 @@ impl App {
                     (
                         l.t("DEBUG", "核心调试"),
                         debug,
-                        &[Page::Debugger, Page::Programmer, Page::Gdb, Page::Rtt],
+                        &[
+                            Page::Debugger,
+                            Page::Programmer,
+                            Page::DfpPacks,
+                            Page::Gdb,
+                            Page::Rtt,
+                        ],
                     ),
                     (
                         l.t("OBSERVE", "观测与协同"),

@@ -79,7 +79,11 @@ impl App {
                     if !self.target_ready()
                         && !matches!(
                             self.page,
-                            Page::MissionControl | Page::View | Page::Rtt | Page::Inspector
+                            Page::MissionControl
+                                | Page::View
+                                | Page::Rtt
+                                | Page::Inspector
+                                | Page::DfpPacks
                         )
                     {
                         self.target_empty(ui);
@@ -91,6 +95,7 @@ impl App {
                         Page::Inspector => self.inspector(ui),
                         Page::Debugger => self.debugger(ui),
                         Page::Programmer => self.programmer(ui),
+                        Page::DfpPacks => self.dfp_packs(ui),
                         Page::Gdb => self.gdb(ui),
                         Page::Rtt => self.console_ui(ui),
                         Page::Settings => self.settings(ui),

@@ -61,7 +61,7 @@ fn pico_profiles_replay_full_grid_with_wrapping_ticks() {
         let batch = replay(pico2, frames, 300_000, 4).unwrap().unwrap();
         assert_eq!(batch.error, None);
         assert_eq!(batch.rows.len(), n as usize * 16);
-        for (i, row) in batch.rows.chunks_exact(16).enumerate() {
+        for (i, row) in batch.rows.as_chunks::<16>().0.iter().enumerate() {
             assert_eq!(row[..4], (i as u32).to_le_bytes());
             assert_eq!(
                 row[4..12],
@@ -109,7 +109,7 @@ fn four_lane_region_uses_whole_64_row_blocks() {
     let batch = replay(false, frames, 25000, 16).unwrap().unwrap();
     assert_eq!(batch.error, None);
     assert_eq!(batch.rows.len(), n as usize * 28);
-    for (i, row) in batch.rows.chunks_exact(28).enumerate() {
+    for (i, row) in batch.rows.as_chunks::<28>().0.iter().enumerate() {
         assert_eq!(row[4..12], (i as u64 * 5000).to_le_bytes());
         for j in 0..4 {
             assert_eq!(

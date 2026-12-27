@@ -76,7 +76,10 @@ impl CapturePlan {
     pub(super) fn supports_rate(&self, hz: u32, pico: bool) -> bool {
         hz <= 5000
             || probex_runtime::watch::period_us(hz).is_some()
-            || (pico && self.stride() == 16 && (200_000..=300_000).contains(&hz) && hz % 1000 == 0)
+            || (pico
+                && self.stride() == 16
+                && (200_000..=300_000).contains(&hz)
+                && hz.is_multiple_of(1000))
     }
 
     pub(super) fn stride(&self) -> usize {

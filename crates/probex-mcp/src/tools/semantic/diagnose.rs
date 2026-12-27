@@ -84,21 +84,14 @@ fn read_fault_register(
     name: &str,
     address: u32,
 ) {
-    match ctx
-        .client
-        .arm_mem_read(SessionId(sid), clock_hz, ap, address, 1)
-        .and_then(|bytes| {
-            little_u32(&bytes).map_err(|error| {
-                probex_proto::ClientError::Daemon(probex_proto::DaemonError::Other {
-                    message: error.message,
-                })
-            })
-        }) {
+    match crate::tools::arm_dap::read_words(ctx, SessionId(sid), clock_hz, ap, address, 1)
+        .and_then(|bytes| little_u32(&bytes))
+    {
         Ok(value) => {
             values.insert(name.into(), json!(value));
         }
         Err(error) => {
-            errors.insert(name.into(), json!(ToolError::from_client(error).message));
+            errors.insert(name.into(), json!(error.message));
         }
     }
 }
@@ -234,7 +227,8 @@ fn read_arm_stack_limits(
             )
         }
     };
-    match ctx.client.arm_core_registers_batch(
+    match crate::tools::core_mem::registers::arm_registers(
+        ctx,
         SessionId(sid),
         clock_hz,
         ap,
@@ -242,6 +236,7 @@ fn read_arm_stack_limits(
             ArmCoreRegOp::Read(msp_selector),
             ArmCoreRegOp::Read(psp_selector),
         ],
+        None,
     ) {
         Ok(result) => (
             result
@@ -284,10 +279,8 @@ fn diagnose_arm(
 ) -> Result<Value, ToolError> {
     use probex_core::{ArmCoreRegBatchResult, ArmCoreRegOp};
     let read_word = |ctx: &mut McpContext, address: u32| -> Result<u32, ToolError> {
-        let bytes = ctx
-            .client
-            .arm_mem_read(SessionId(sid), clock_hz, ap, address, 1)
-            .map_err(ToolError::from_client)?;
+        let bytes =
+            crate::tools::arm_dap::read_words(ctx, SessionId(sid), clock_hz, ap, address, 1)?;
         little_u32(&bytes)
     };
     let cpuid = match read_word(ctx, 0xE000_ED00) {
@@ -308,7 +301,8 @@ fn diagnose_arm(
     let fault_regs_present = profile.fault_regs_present;
     let mainline = profile.mainline;
     let trustzone = profile.trustzone;
-    let regs = match ctx.client.arm_core_registers_batch(
+    let regs = match crate::tools::core_mem::registers::arm_registers(
+        ctx,
         SessionId(sid),
         clock_hz,
         ap,
@@ -317,6 +311,7 @@ fn diagnose_arm(
             ArmCoreRegOp::Read(13),
             ArmCoreRegOp::Read(14),
         ],
+        None,
     ) {
         Ok(registers) => registers,
         Err(error) => {
@@ -426,9 +421,7 @@ fn diagnose_arm(
     let lazy_stacking_active = fpccr.is_some_and(|value| value & 1 != 0);
     let aligned_stack = stack_aligned(sp, 4);
     let stack_probe_failed = if aligned_stack {
-        ctx.client
-            .arm_mem_read(SessionId(sid), clock_hz, ap, sp, 1)
-            .is_err()
+        crate::tools::arm_dap::read_words(ctx, SessionId(sid), clock_hz, ap, sp, 1).is_err()
     } else {
         true
     };
@@ -557,13 +550,11 @@ fn arm_exception_frame(
     let extended = lr & (1 << 4) == 0;
     let words = if extended { 26 } else { 8 };
     let expected = usize::try_from(words * 4).unwrap_or(usize::MAX);
-    let bytes = match ctx
-        .client
-        .arm_mem_read(SessionId(sid), clock_hz, ap, sp, words)
-    {
-        Ok(bytes) if bytes.len() >= expected => bytes,
-        _ => return (None, true),
-    };
+    let bytes =
+        match crate::tools::arm_dap::read_words(ctx, SessionId(sid), clock_hz, ap, sp, words) {
+            Ok(bytes) if bytes.len() >= expected => bytes,
+            _ => return (None, true),
+        };
     let (Ok(stacked_lr), Ok(stacked_pc)) = (little_u32(&bytes[20..24]), little_u32(&bytes[24..28]))
     else {
         return (None, true);
@@ -669,6 +660,9 @@ fn rtt_tail(ctx: &mut McpContext, sid: u64, key: CoreKey, max_bytes: u64) -> Str
         CoreKey::ArmAp(ap) => ap,
         CoreKey::RiscvHart(_) => meta.arm_ap,
     };
+    if crate::tools::arm_dap::require_apsel(meta, arm_ap).is_err() {
+        return String::new();
+    }
     let bytes = match meta.arch {
         TargetArch::ArmSwd | TargetArch::ArmJtag => ctx
             .client

@@ -84,7 +84,9 @@ pub fn specs() -> Vec<ToolSpec> {
                     "ap": { "type": "integer", "default": 0 },
                     "bypass_ir_bits": { "type": "integer", "default": 0 },
                     "power_up": { "type": "boolean", "default": true },
-                    "board": { "type": "string", "description": "Board profile from probex://boards" },
+                    "board": { "type": "string", "description": "Board profile from probex://boards or a Cortex-M device descriptor for SWD APv2 (ap selects the logical debug port)" },
+                    "dfp":{"type":"string","description":"Optional CMSIS pack file for arm_swd. Requires board naming a DFP device. Pins its APv2 route for this session."},
+                    "processor":{"type":"string","description":"Processor Pname within the selected DFP"},
                     "defer_discovery": { "type": "boolean", "default": false }
                 }
             }),

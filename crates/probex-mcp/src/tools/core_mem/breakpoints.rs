@@ -59,6 +59,9 @@ pub(super) fn handle_breakpoints(ctx: &mut McpContext, args: &Value) -> Result<V
             ))
         }
     };
+    if let DebugTarget::CortexM { ap, .. } = target {
+        crate::tools::arm_dap::require_apsel(meta, ap)?;
+    }
     let arm = matches!(target, DebugTarget::CortexM { .. });
     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
     #[cfg(feature = "cortex-m-bundled")]

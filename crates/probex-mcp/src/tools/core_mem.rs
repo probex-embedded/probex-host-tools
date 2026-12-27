@@ -18,7 +18,7 @@ use crate::tools::{session_id_arg, ToolError};
 mod arm_native;
 mod breakpoints;
 mod memory;
-mod registers;
+pub(super) mod registers;
 mod schemas;
 
 pub use schemas::specs;
@@ -52,6 +52,9 @@ fn handle_core_control(ctx: &mut McpContext, args: &Value) -> Result<Value, Tool
     ) {
         if !arm {
             return Err(ToolError::invalid_params("ARM session required"));
+        }
+        if action != "apv2_resume_wait" {
+            super::arm_dap::require_apsel(&ctx.sessions[&sid], ap)?;
         }
         let op = arm_native::run_request(action, ap, args)?;
         let run = ctx
@@ -187,6 +190,62 @@ fn handle_core_control(ctx: &mut McpContext, args: &Value) -> Result<Value, Tool
         ));
     }
 
+    if arm && matches!(action, "status" | "halt" | "resume" | "step") {
+        if let Some(base) = super::arm_dap::port(ctx, session_id, ap)? {
+            use probex_core::Apv2Action;
+            if if_stop_id.is_some() || capture_core {
+                return Err(ToolError::invalid_params(
+                    "APv2 cannot honor stop guards or context capture on this command",
+                ));
+            }
+            let op = match action {
+                "status" => Apv2Action::Status,
+                "halt" => Apv2Action::Halt,
+                "resume" => Apv2Action::Resume,
+                _ => Apv2Action::Step,
+            };
+            let count = if action == "step" {
+                parse::opt_u32(args, "steps")?.unwrap_or(1)
+            } else {
+                1
+            };
+            if count == 0 {
+                return Err(ToolError::invalid_params("steps must be positive"));
+            }
+            let mut core = super::arm_dap::control(ctx, session_id, clock_hz, base, op)?;
+            for _ in 1..count {
+                if ctx
+                    .cancel_requests
+                    .lock()
+                    .unwrap()
+                    .contains(&ctx.active_request_id)
+                {
+                    return Err(debug_error(DebugError::Cancelled));
+                }
+                core = super::arm_dap::control(ctx, session_id, clock_hz, base, op)?;
+            }
+            let mut result = arm_status_json(core);
+            result["apv2_base"] = json!(base);
+            if action == "step" {
+                result["stepped"] = json!(count);
+            }
+            return Ok(json!({"session_id":sid,"arch":arch,"result":result}));
+        }
+    }
+    if arm
+        && !matches!(
+            action,
+            "native_caps"
+                | "operation_result"
+                | "capabilities"
+                | "status"
+                | "halt"
+                | "resume"
+                | "step"
+        )
+    {
+        super::arm_dap::require_apsel(&ctx.sessions[&sid], ap)?;
+    }
     let target = if arm {
         DebugTarget::CortexM { clock_hz, ap }
     } else {

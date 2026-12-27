@@ -586,11 +586,9 @@ fn target_halted(
     ap: u8,
 ) -> Result<bool, ToolError> {
     match arch {
-        TargetArch::ArmSwd | TargetArch::ArmJtag => ctx
-            .client
-            .arm_core_status(SessionId(sid), clock_hz, ap)
-            .map(|status| status.halted)
-            .map_err(ToolError::from_client),
+        TargetArch::ArmSwd | TargetArch::ArmJtag => {
+            super::arm_dap::status(ctx, SessionId(sid), clock_hz, ap).map(|status| status.halted)
+        }
         TargetArch::Riscv => match ctx
             .client
             .request(&IpcRequest::GetState {
@@ -639,10 +637,8 @@ fn read_target(
         },
         TargetArch::ArmSwd | TargetArch::ArmJtag => {
             let words = len.div_ceil(4) as u32;
-            let mut data = ctx
-                .client
-                .arm_mem_read(SessionId(sid), clock_hz, ap, address32, words)
-                .map_err(ToolError::from_client)?;
+            let mut data =
+                super::arm_dap::read_words(ctx, SessionId(sid), clock_hz, ap, address32, words)?;
             data.truncate(len);
             Ok(data)
         }

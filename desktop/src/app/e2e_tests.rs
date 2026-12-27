@@ -465,43 +465,48 @@ fn e2e_riscv_direct_watch_captures_and_measures_with_dual_cursors() {
     let ctx = egui::Context::default();
     let mut app = mock_app(&ctx);
     let transport = TransportType::Cjtag2WireOscan1;
-    let runtime = RuntimeClient::with_responder(move |request, _| match request {
-        IpcRequest::Attach {
-            target: 1, config, ..
-        } if config.transport.0 == transport => IpcResponse::Opened {
-            opened: probex_proto::SessionOpened {
-                wch: None,
-                session: probex_proto::SessionId(10),
-                transport,
-                clock_hz: 1_000_000,
+    let runtime = |stop: crate::task_manager::CancelToken| {
+        RuntimeClient::with_responder(move |request, _| match request {
+            IpcRequest::Attach {
+                target: 1, config, ..
+            } if config.transport.0 == transport => IpcResponse::Opened {
+                opened: probex_proto::SessionOpened {
+                    wch: None,
+                    session: probex_proto::SessionId(10),
+                    transport,
+                    clock_hz: 1_000_000,
+                },
             },
-        },
-        IpcRequest::DaemonRpc { operation, .. } if operation == "sample_regions" => {
-            IpcResponse::Json {
-                value: serde_json::to_value(vec![RegionFrame {
-                    sequence: 1,
-                    next_sample: 2,
-                    probe_cpu_hz: 1000,
-                    region_count: 1,
-                    late: false,
-                    sample_bytes: 4,
-                    sets: vec![
-                        RegionSet {
-                            cycles: 1,
-                            bytes: 2u32.to_le_bytes().to_vec(),
-                        },
-                        RegionSet {
-                            cycles: 11,
-                            bytes: 7u32.to_le_bytes().to_vec(),
-                        },
-                    ],
-                }])
-                .unwrap(),
+            IpcRequest::DaemonRpc { operation, .. } if operation == "sample_regions" => {
+                // The cursor assertions cover one burst. Stop at the producer
+                // before it can queue another batch on a busy test runner.
+                stop.request_cancel();
+                IpcResponse::Json {
+                    value: serde_json::to_value(vec![RegionFrame {
+                        sequence: 1,
+                        next_sample: 2,
+                        probe_cpu_hz: 1000,
+                        region_count: 1,
+                        late: false,
+                        sample_bytes: 4,
+                        sets: vec![
+                            RegionSet {
+                                cycles: 1,
+                                bytes: 2u32.to_le_bytes().to_vec(),
+                            },
+                            RegionSet {
+                                cycles: 11,
+                                bytes: 7u32.to_le_bytes().to_vec(),
+                            },
+                        ],
+                    }])
+                    .unwrap(),
+                }
             }
-        }
-        IpcRequest::Detach { .. } => IpcResponse::Ok,
-        _ => panic!("Unexpected simulated RISC-V capture request"),
-    });
+            IpcRequest::Detach { .. } => IpcResponse::Ok,
+            _ => panic!("Unexpected simulated RISC-V capture request"),
+        })
+    };
     app.page = Page::View;
     app.direct_watch.show_local = true;
     pages::live_view_setup::test_riscv_capture(&mut app, runtime);

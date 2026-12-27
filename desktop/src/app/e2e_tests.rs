@@ -250,18 +250,18 @@ fn dock_rounds_only_the_exposed_custom_window_edge() {
         };
         let radius = if native { 0 } else { kit::RADIUS_LG };
         let nav = corners("main-navigation");
-        assert_eq!((nav.nw, nav.sw), (radius, radius));
-        assert_eq!(corners("devices").ne, radius);
+        assert_eq!((nav.nw, nav.sw), (0, radius));
+        let top = corners("devices");
+        assert_eq!((top.nw, top.ne), (radius, radius));
         let dock = corners("console-dock");
         assert_eq!((dock.nw, dock.ne, dock.sw), (0, 0, 0));
         if drawer {
             assert_eq!(corners("ai-mission-drawer").se, radius);
-            assert_eq!(dock.se, 0);
-        } else if page == Page::Programmer {
-            assert_eq!(corners("cortex-actions").se, radius);
+            assert_eq!(corners("instrument-status-bar").se, 0);
             assert_eq!(dock.se, 0);
         } else {
-            assert_eq!(dock.se, radius);
+            assert_eq!(corners("instrument-status-bar").se, radius);
+            assert_eq!(dock.se, 0);
         }
     }
 }

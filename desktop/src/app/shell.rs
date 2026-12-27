@@ -26,30 +26,15 @@ fn paint_brand(ui: &egui::Ui, rect: egui::Rect) {
     );
 }
 
-// Color only the navigation taxonomy; activity/approval dots keep their status colors.
+// Calm monochrome navigation taxonomy; activity/approval dots carry the only status color.
 fn navigation_inks(v: &egui::Visuals, marker: Color32) -> [NavInk; 3] {
     let (text, muted) = (v.text_color(), v.weak_text_color());
-    let (blue, teal) = if v.dark_mode {
-        (
-            Color32::from_rgb(134, 179, 239),
-            Color32::from_rgb(116, 202, 187),
-        )
-    } else {
-        (
-            Color32::from_rgb(45, 86, 138),
-            Color32::from_rgb(27, 104, 94),
-        )
-    };
     let ink = |glyph, label| NavInk {
         glyph,
         label,
         marker,
     };
-    [
-        ink(muted.lerp_to_gamma(blue, 0.83), text),
-        ink(muted.lerp_to_gamma(teal, 0.83), text),
-        ink(muted, muted.lerp_to_gamma(text, 0.20)),
-    ]
+    [ink(muted, text), ink(muted, text), ink(muted, muted)]
 }
 
 fn toolbar_divider(ui: &mut egui::Ui) {
@@ -65,8 +50,6 @@ impl App {
         let style = ctx.style();
         let v = &style.visuals;
         let (chrome, marker) = desktop_sidebar_colors(self.prefs.theme, v);
-        let (text, muted) = (v.text_color(), v.weak_text_color());
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let hairline = v.window_stroke;
         egui::SidePanel::left("main-navigation")
             .show_separator_line(false)
@@ -74,110 +57,28 @@ impl App {
                 egui::Frame::new()
                     .fill(chrome)
                     .corner_radius(egui::CornerRadius {
-                        nw: radius,
                         sw: radius,
                         ..egui::CornerRadius::ZERO
                     })
                     .inner_margin(egui::Margin {
-                        left: 8,
-                        right: 8,
-                        top: 0,
-                        bottom: 8,
+                        left: 0,
+                        right: 0,
+                        top: 4,
+                        bottom: 4,
                     }),
             )
-            .exact_width(if compact { 48. } else { 172. })
+            .exact_width(if compact { 46. } else { 154. })
             .resizable(false)
             .show(ctx, |ui| {
                 ui.visuals_mut().window_fill = chrome;
-                ui.spacing_mut().item_spacing.y = 3.;
+                ui.spacing_mut().item_spacing.y = 1.;
                 let panel_rect = ui.max_rect();
-                let full_x = (panel_rect.left() - 8.)..=(panel_rect.right() + 8.);
+                let full_x = panel_rect.left()..=panel_rect.right();
                 ui.painter().vline(
-                    panel_rect.right() + 7.5,
-                    panel_rect.top()..=(panel_rect.bottom() + 8.),
+                    panel_rect.right() - 0.5,
+                    (panel_rect.top() - 4.)..=(panel_rect.bottom() + 4.),
                     hairline,
                 );
-
-                // Top brand header aligned pixel-for-pixel with the 41 px top command bar.
-                let brand_h = kit::CONTROL_HEIGHT + 12.;
-                let header_rect = ui
-                    .allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), brand_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let tile_size = egui::vec2(26., 26.);
-                            if compact {
-                                ui.with_layout(
-                                    egui::Layout::centered_and_justified(
-                                        egui::Direction::LeftToRight,
-                                    ),
-                                    |ui| {
-                                        let (rect, response) = ui.allocate_exact_size(
-                                            tile_size,
-                                            egui::Sense::click_and_drag(),
-                                        );
-                                        paint_brand(ui, rect);
-                                        if !self.prefs.use_native_decorations {
-                                            kit::handle_window_drag(ui, &response, maximized);
-                                        }
-                                        if response
-                                            .on_hover_text(l.t("Expand navigation", "展开导航"))
-                                            .clicked()
-                                        {
-                                            self.prefs.nav_collapsed = false;
-                                            self.save_prefs();
-                                        }
-                                    },
-                                );
-                            } else {
-                                ui.spacing_mut().item_spacing.x = 6.;
-                                let (tile_rect, tile_resp) = ui
-                                    .allocate_exact_size(tile_size, egui::Sense::click_and_drag());
-                                paint_brand(ui, tile_rect);
-                                if !self.prefs.use_native_decorations {
-                                    kit::handle_window_drag(ui, &tile_resp, maximized);
-                                }
-                                let toggle_w = 24.;
-                                let drag_w = (ui.available_width() - toggle_w - 6.).max(40.);
-                                let (drag_rect, drag_resp) = ui.allocate_exact_size(
-                                    egui::vec2(drag_w, brand_h),
-                                    egui::Sense::click_and_drag(),
-                                );
-                                ui.painter().text(
-                                    drag_rect.left_center() + egui::vec2(2., 0.),
-                                    egui::Align2::LEFT_CENTER,
-                                    "ProbeX",
-                                    egui::FontId::proportional(15.5),
-                                    text,
-                                );
-                                if !self.prefs.use_native_decorations {
-                                    kit::handle_window_drag(ui, &drag_resp, maximized);
-                                }
-                                if ui
-                                    .scope(|ui| {
-                                        ui.spacing_mut().button_padding = egui::vec2(4., 2.);
-                                        ui.add(
-                                            egui::Button::new(
-                                                egui::RichText::new("«").color(muted).strong(),
-                                            )
-                                            .min_size(egui::vec2(toggle_w, 24.)),
-                                        )
-                                    })
-                                    .inner
-                                    .on_hover_text(l.t("Collapse navigation", "收起导航"))
-                                    .clicked()
-                                {
-                                    self.prefs.nav_collapsed = true;
-                                    self.save_prefs();
-                                }
-                            }
-                        },
-                    )
-                    .response
-                    .rect;
-                ui.painter()
-                    .hline(full_x.clone(), header_rect.bottom() - 0.5, hairline);
-                ui.add_space(5.);
 
                 let [debug, observe, utilities] = navigation_inks(v, marker);
                 let groups: &[(&str, NavInk, &[Page])] = &[
@@ -198,12 +99,12 @@ impl App {
                     }
                     if !compact {
                         ui.horizontal(|ui| {
-                            ui.add_space(6.);
+                            ui.add_space(10.);
                             ui.label(
                                 egui::RichText::new(group)
-                                    .size(10.)
+                                    .size(9.5)
                                     .strong()
-                                    .color(ink.glyph),
+                                    .color(v.weak_text_color()),
                             );
                         });
                     }
@@ -215,10 +116,10 @@ impl App {
                     self.nav_item(ui, Page::About, compact, utilities);
                     self.nav_item(ui, Page::Help, compact, utilities);
                     self.nav_item(ui, Page::Settings, compact, utilities);
-                    ui.add_space(4.);
+                    ui.add_space(3.);
                     let sep_y = ui.cursor().bottom() - 2.;
                     ui.painter().hline(full_x, sep_y, hairline);
-                    ui.add_space(4.);
+                    ui.add_space(3.);
                 });
             });
     }
@@ -271,16 +172,18 @@ impl App {
             kit::window_radius(ctx)
         };
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let v = ctx.style().visuals.clone();
         egui::TopBottomPanel::top("devices")
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(ctx.style().visuals.window_fill)
+                    .fill(v.faint_bg_color)
                     .corner_radius(egui::CornerRadius {
+                        nw: radius,
                         ne: radius,
                         ..egui::CornerRadius::ZERO
                     })
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
+                    .inner_margin(egui::Margin::symmetric(8, 5)),
             )
             .show(ctx, |ui| {
                 let mut selection = self.selected.clone();
@@ -289,10 +192,34 @@ impl App {
                 let inactive = self
                     .async_ops
                     .in_flight(super::async_ops::Operation::DaemonBinding);
-                ui.spacing_mut().item_spacing = egui::vec2(6., 0.);
+                ui.spacing_mut().item_spacing = egui::vec2(5., 0.);
                 let row = ui
                     .horizontal(|ui| {
                         ui.set_height(kit::CONTROL_HEIGHT);
+                        let (logo_rect, logo_resp) = ui.allocate_exact_size(
+                            egui::vec2(22., 22.),
+                            egui::Sense::click_and_drag(),
+                        );
+                        paint_brand(ui, logo_rect);
+                        if !self.prefs.use_native_decorations {
+                            kit::handle_window_drag(ui, &logo_resp, maximized);
+                        }
+                        if logo_resp
+                            .on_hover_text(l.t("Toggle sidebar", "展开或收起侧栏"))
+                            .clicked()
+                        {
+                            self.prefs.nav_collapsed = !self.prefs.nav_collapsed;
+                            self.save_prefs();
+                        }
+                        if !compact {
+                            ui.label(
+                                egui::RichText::new("ProbeX")
+                                    .strong()
+                                    .size(12.5)
+                                    .color(v.strong_text_color()),
+                            );
+                        }
+                        toolbar_divider(ui);
                         let name = self.selected_debugger().map_or_else(
                             || {
                                 if self.tcp_mode {
@@ -373,27 +300,32 @@ impl App {
                         {
                             self.refresh();
                         }
-                        let (voltage, label, color) = if let Some(hardware) = &self.hardware {
-                            let value = hardware.voltage.filter(|voltage| voltage.vref_valid).map(
-                                |voltage| format!("{:.2} V", f32::from(voltage.vref_mv) / 1000.),
-                            );
-                            (value, l.t("Connected", "已连接"), colors.success)
-                        } else if self.pending {
-                            (None, l.t("Checking", "检测中"), colors.warning)
-                        } else {
-                            (
-                                None,
-                                l.t("Disconnected", "未连接"),
-                                ui.visuals().weak_text_color(),
-                            )
+                        let (status_text, status_color) = match &self.hardware {
+                            Some(hw) => match hw.voltage.filter(|v| v.vref_valid) {
+                                Some(v) => (
+                                    format!("VTref {:.2} V", f32::from(v.vref_mv) / 1000.),
+                                    colors.success,
+                                ),
+                                None => (l.t("Connected", "已连接").to_owned(), colors.success),
+                            },
+                            None if self.pending => {
+                                (l.t("Checking", "检测中").to_owned(), colors.warning)
+                            }
+                            None => (l.t("Offline", "未连接").to_owned(), v.weak_text_color()),
                         };
-                        let label =
-                            voltage.map_or(label.to_owned(), |voltage| format!("VTref {voltage}"));
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(0., kit::CONTROL_HEIGHT),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| kit::badge(ui, &label, color),
-                        );
+                        egui::Frame::new()
+                            .fill(v.window_fill)
+                            .stroke(v.window_stroke)
+                            .corner_radius(egui::CornerRadius::same(kit::RADIUS_SM))
+                            .inner_margin(egui::Margin::symmetric(7, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(status_text)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(status_color),
+                                );
+                            });
                         if self.target_picker().is_some() {
                             toolbar_divider(ui);
                             self.target_header(ui);
@@ -515,9 +447,9 @@ impl App {
                     })
                     .response
                     .rect;
-                let full_x = (row.left() - 12.)..=(row.right() + 12.);
+                let full_x = (row.left() - 8.)..=(row.right() + 8.);
                 ui.painter()
-                    .hline(full_x, row.bottom() + 5.5, ui.visuals().window_stroke);
+                    .hline(full_x, row.bottom() + 4.5, v.window_stroke);
                 if let Some(tcp) = mode {
                     self.switch_transport(tcp);
                     if tcp {
@@ -549,6 +481,80 @@ impl App {
                 });
             });
         }
+    }
+
+    pub(crate) fn status_bar(&self, ctx: &egui::Context, corners: egui::CornerRadius) {
+        let l = self.prefs.language;
+        let v = ctx.style().visuals.clone();
+        let (bar_bg, bar_fg, sep_color) = if self.prefs.theme == Theme::Contrast {
+            (
+                Color32::BLACK,
+                Color32::WHITE,
+                Color32::from_rgb(136, 136, 136),
+            )
+        } else {
+            (
+                Color32::from_rgb(0, 122, 204),
+                Color32::WHITE,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 64),
+            )
+        };
+        egui::TopBottomPanel::bottom("instrument-status-bar")
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(bar_bg)
+                    .corner_radius(corners)
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ctx, |ui| {
+                let div = |ui: &mut egui::Ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(1., 12.), egui::Sense::hover());
+                    ui.painter().vline(
+                        r.center().x,
+                        r.y_range(),
+                        egui::Stroke::new(1_f32, sep_color),
+                    );
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    let probe = self.selected_debugger().map_or_else(
+                        || l.t("No probe", "未连接探针").to_owned(),
+                        super::tcp::label,
+                    );
+                    ui.label(egui::RichText::new(probe).monospace().small().color(bar_fg));
+                    div(ui);
+                    let vtref = self
+                        .hardware
+                        .as_ref()
+                        .and_then(|h| h.voltage.filter(|v| v.vref_valid))
+                        .map_or_else(
+                            || "VTref —".to_owned(),
+                            |v| format!("VTref {:.2} V", f32::from(v.vref_mv) / 1000.),
+                        );
+                    ui.label(egui::RichText::new(vtref).monospace().small().color(bar_fg));
+                    if let Some(target) = self.program_target.label() {
+                        div(ui);
+                        ui.label(
+                            egui::RichText::new(target)
+                                .monospace()
+                                .small()
+                                .color(bar_fg),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let state = if self.busy() {
+                            l.t("Busy", "运行中")
+                        } else if self.pending {
+                            l.t("Scanning…", "扫描中…")
+                        } else {
+                            l.t("Idle", "空闲")
+                        };
+                        ui.label(egui::RichText::new(state).small().color(bar_fg));
+                    });
+                });
+            });
+        let _ = v;
     }
 
     pub(crate) fn mission_drawer(&mut self, ctx: &egui::Context, radius: u8) {

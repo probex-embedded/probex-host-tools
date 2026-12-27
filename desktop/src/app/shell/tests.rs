@@ -36,7 +36,10 @@ fn sidebar_uses_the_original_window_logo_at_every_size_and_theme() {
                     )),
                     ..Default::default()
                 },
-                |ctx| app.navigation(ctx, 0),
+                |ctx| {
+                    app.connection_header(ctx);
+                    app.navigation(ctx, 0);
+                },
             );
             let v = theme.visuals();
             let (surface, marker) = desktop_sidebar_colors(theme, &v);
@@ -46,7 +49,7 @@ fn sidebar_uses_the_original_window_logo_at_every_size_and_theme() {
                     .shapes
                     .iter()
                     .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
-                if r.fill == surface && r.rect.height() >= 640. && r.rect.width() >= 47.)),
+                if r.fill == surface && r.rect.height() >= 600. && r.rect.width() >= 45.)),
                 "active sidebar has a stale background: {theme:?}"
             );
             let light = matches!(theme, Theme::Warm | Theme::Forest);
@@ -63,21 +66,22 @@ fn sidebar_uses_the_original_window_logo_at_every_size_and_theme() {
                     "sidebar ink {color:?} against {theme:?}"
                 );
             }
-            let strongest_fill = surface.lerp_to_gamma(debug.glyph, 0.23);
-            assert!(contrast(marker, strongest_fill) >= 3.);
             if width == 900. && !collapsed {
                 assert!(
                     seen.insert(surface),
                     "themes must have distinct sidebar surfaces"
                 );
             }
-            assert_ne!(debug.glyph, observe.glyph);
-            assert_ne!(tools.glyph, observe.glyph);
-            let rails = output.shapes.iter().filter(|s| matches!(&s.shape,
-                egui::Shape::Rect(r) if r.fill == debug.marker && r.rect.size() == egui::vec2(3., 16.)
-            )).count();
+            let selected_rails = output
+                .shapes
+                .iter()
+                .filter(|s| {
+                    matches!(&s.shape, egui::Shape::Rect(r)
+                        if r.fill == debug.marker && (r.rect.width() - 2.).abs() < 0.5 && (r.rect.height() - 26.).abs() < 1.)
+                })
+                .count();
             assert_eq!(
-                rails, 1,
+                selected_rails, 1,
                 "selection must be identifiable with or without text"
             );
             let texture: egui::TextureHandle = ctx
@@ -104,7 +108,7 @@ fn sidebar_uses_the_original_window_logo_at_every_size_and_theme() {
             let mesh = matching.next().expect("brand not painted in this sidebar");
             assert!(matching.next().is_none());
             let bounds = mesh.calc_bounds();
-            assert_eq!(bounds.size(), egui::vec2(26., 26.));
+            assert_eq!(bounds.size(), egui::vec2(22., 22.));
             assert!(bounds.max.x <= 48. && bounds.max.y <= 41.);
             assert!(
                 mesh.vertices.iter().all(|v| v.color == Color32::WHITE),

@@ -238,7 +238,7 @@ pub(super) fn assert_columns_bottom_aligned(
         .iter()
         .filter_map(|cs| match &cs.shape {
             egui::Shape::Rect(r)
-                if r.stroke.width > 0. && r.rect.width() > 260. && r.rect.left() >= 172. =>
+                if r.stroke.width > 0. && r.rect.width() > 260. && r.rect.left() >= 154. =>
             {
                 Some(r.rect)
             }

@@ -44,8 +44,8 @@ impl App {
         if radius != 0 {
             kit::resize_window(ctx);
         }
-        self.navigation(ctx, radius);
         self.connection_header(ctx);
+        self.navigation(ctx, radius);
         self.status_feedback(ctx);
         self.file_watch_notice(ctx);
         self.mission_drawer(ctx, radius);
@@ -54,6 +54,7 @@ impl App {
         if ctx.available_rect().right() >= ctx.screen_rect().right() {
             bottom_corners.se = radius;
         }
+        self.status_bar(ctx, std::mem::take(&mut bottom_corners));
         if self.page == Page::Programmer && self.program_target.target().is_some() {
             self.programmer_actions(ctx, std::mem::take(&mut bottom_corners));
         }
@@ -63,7 +64,7 @@ impl App {
         let frame = egui::Frame::new()
             .fill(ctx.style().visuals.panel_fill)
             .corner_radius(bottom_corners)
-            .inner_margin(egui::Margin::symmetric(16, 11));
+            .inner_margin(egui::Margin::symmetric(16, 8));
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             let compact = ui.available_width() < 620.;
             egui::ScrollArea::new([compact, true])

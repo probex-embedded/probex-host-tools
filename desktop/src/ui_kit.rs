@@ -8,13 +8,12 @@ use eframe::egui::{
 mod chrome;
 mod helpers;
 pub mod icons;
-pub mod programmer;
 mod tokens;
 pub use chrome::{handle_window_drag, window_controls};
 pub use helpers::{clock_range, clock_selector, copy_button, selected_clock};
 pub use tokens::{SemanticPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM};
 
-pub const CONTROL_HEIGHT: f32 = 25.;
+pub const CONTROL_HEIGHT: f32 = 26.;
 
 pub fn fit_window_to_display(ctx: &egui::Context, previous: &mut Option<(egui::Vec2, f32)>) {
     let monitor = ctx.input(|input| {
@@ -146,63 +145,24 @@ pub fn align_controls(ctx: &egui::Context) {
     }
 }
 
-fn card_inner<T>(
-    ui: &mut Ui,
-    title: &str,
-    target_bottom: Option<f32>,
-    draw: impl FnOnce(&mut Ui) -> T,
-) -> (T, f32) {
-    let visuals = ui.visuals().clone();
-    let mut natural_bottom = 0_f32;
-    let frame = Frame::new()
-        .fill(visuals.window_fill)
-        .corner_radius(CornerRadius::same(RADIUS_MD))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let spacing = ui.spacing().item_spacing;
-            ui.spacing_mut().item_spacing.y = 0.;
-            if !title.is_empty() {
-                let header = Frame::new()
-                    .fill(visuals.faint_bg_color)
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(title)
-                                .size(11.5)
-                                .strong()
-                                .color(visuals.strong_text_color()),
-                        );
-                    });
-                let rect = header.response.rect;
-                ui.painter()
-                    .hline(rect.x_range(), rect.bottom(), visuals.window_stroke);
-            }
-            Frame::new()
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing = spacing;
-                    let value = draw(ui);
-                    natural_bottom = ui.min_rect().bottom() + 8.0;
-                    if let Some(target) = target_bottom.filter(|&target| target > natural_bottom) {
-                        ui.expand_to_include_y(target - 8.0);
-                    }
-                    value
-                })
-                .inner
-        });
-    ui.painter().rect_stroke(
-        frame.response.rect,
-        CornerRadius::same(RADIUS_MD),
-        visuals.window_stroke,
-        StrokeKind::Inside,
-    );
-    (frame.inner, natural_bottom)
+pub fn heading(ui: &mut Ui, title: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 18.;
+        ui.spacing_mut().item_spacing.x = 6.;
+        let (bar, _) = ui.allocate_exact_size(vec2(3., 14.), Sense::hover());
+        ui.painter()
+            .rect_filled(bar, 1., ui.visuals().hyperlink_color);
+        ui.label(
+            RichText::new(title)
+                .size(13.5)
+                .strong()
+                .color(ui.visuals().strong_text_color()),
+        );
+    });
 }
 
 pub fn card<T>(ui: &mut Ui, title: &str, draw: impl FnOnce(&mut Ui) -> T) -> T {
-    card_inner(ui, title, None, draw).0
+    card_to_bottom(ui, title, None, draw).0
 }
 
 pub fn card_to_bottom<T>(
@@ -211,7 +171,26 @@ pub fn card_to_bottom<T>(
     target_bottom: Option<f32>,
     draw: impl FnOnce(&mut Ui) -> T,
 ) -> (T, f32) {
-    card_inner(ui, title, target_bottom, draw)
+    ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        if !title.is_empty() {
+            heading(ui, title);
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                ui.min_rect().bottom() + 2.,
+                ui.visuals().window_stroke,
+            );
+            ui.add_space(3.);
+        }
+        let value = draw(ui);
+        ui.add_space(2.);
+        let bottom = ui.min_rect().bottom();
+        if let Some(target) = target_bottom.filter(|&target| target > bottom) {
+            ui.expand_to_include_y(target);
+        }
+        (value, bottom)
+    })
+    .inner
 }
 
 pub fn tile_grid(
@@ -602,14 +581,7 @@ pub fn primary_enabled(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response
     }
 }
 
-#[derive(Clone, Copy)]
-enum ColumnStyle {
-    Cards,
-    Sections,
-}
-
 fn columns_inner(
-    style: ColumnStyle,
     ui: &mut Ui,
     left_fraction: f32,
     minimum: f32,
@@ -623,10 +595,7 @@ fn columns_inner(
         draw(1, None, ui);
         return None;
     }
-    let gap = match style {
-        ColumnStyle::Cards => 8.,
-        ColumnStyle::Sections => 22.,
-    };
+    let gap = 22.;
     let room = (available - gap).max(0.);
     let left = (room * left_fraction).round();
     let right = (room - left).max(0.);
@@ -651,10 +620,11 @@ fn columns_inner(
         natural_max_height = natural_max_height.max((nat_bottom - top_left.y).max(0.));
         max_height = max_height.max(child.min_rect().height());
     }
-    if matches!(style, ColumnStyle::Sections) && max_height > 0. {
+    if max_height > 4. {
+        let divider_x = top_left.x + left + (gap * 0.5).floor();
         ui.painter().vline(
-            top_left.x + left + gap / 2.,
-            top_left.y..=top_left.y + max_height,
+            divider_x,
+            top_left.y..=(top_left.y + max_height),
             ui.visuals().window_stroke,
         );
     }
@@ -662,18 +632,13 @@ fn columns_inner(
     Some(natural_max_height)
 }
 
-pub fn columns(ui: &mut Ui, left_fraction: f32, minimum: f32, draw: impl FnMut(usize, &mut Ui)) {
-    columns_styled(ColumnStyle::Cards, ui, left_fraction, minimum, draw)
-}
-
-fn columns_styled(
-    style: ColumnStyle,
+pub fn columns(
     ui: &mut Ui,
     left_fraction: f32,
     minimum: f32,
     mut draw: impl FnMut(usize, &mut Ui),
 ) {
-    let _ = columns_inner(style, ui, left_fraction, minimum, None, |index, _, ui| {
+    let _ = columns_inner(ui, left_fraction, minimum, None, |index, _, ui| {
         draw(index, ui);
         0.
     });
@@ -686,27 +651,9 @@ pub fn balanced_columns(
     minimum: f32,
     draw: impl FnMut(usize, Option<f32>, &mut Ui) -> f32,
 ) {
-    balanced_columns_styled(
-        ColumnStyle::Cards,
-        ui,
-        id_salt,
-        left_fraction,
-        minimum,
-        draw,
-    )
-}
-
-fn balanced_columns_styled(
-    style: ColumnStyle,
-    ui: &mut Ui,
-    id_salt: impl std::hash::Hash,
-    left_fraction: f32,
-    minimum: f32,
-    draw: impl FnMut(usize, Option<f32>, &mut Ui) -> f32,
-) {
     let key = ui.make_persistent_id(("balanced_cols", id_salt));
     let prev_target = ui.data(|data| data.get_temp::<f32>(key));
-    if let Some(natural_max) = columns_inner(style, ui, left_fraction, minimum, prev_target, draw) {
+    if let Some(natural_max) = columns_inner(ui, left_fraction, minimum, prev_target, draw) {
         ui.data_mut(|data| data.insert_temp(key, natural_max));
         if prev_target.is_none_or(|prev| (prev - natural_max).abs() > 0.5) {
             ui.ctx().request_repaint();
@@ -746,6 +693,59 @@ pub fn draw_chip(ui: &Ui, center: Pos2, color: Color32) {
 mod tests {
     use super::*;
     use egui::{RawInput, ViewportCommand, ViewportId};
+
+    #[test]
+    fn divider_spans_balanced_sections_and_disappears_when_stacked() {
+        let ctx = egui::Context::default();
+        for width in [680., 320., 680.] {
+            let mut bounds = [egui::Rect::NOTHING; 2];
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                shapes = ctx
+                    .run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(width, 600.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                ui.vertical(|ui| {
+                                    balanced_columns(ui, "test", 0.5, 420., |i, target, ui| {
+                                        let (_, natural) =
+                                            card_to_bottom(ui, "Title", target, |ui| {
+                                                ui.allocate_space(vec2(70., [60., 130.][i]));
+                                            });
+                                        bounds[i] = ui.min_rect();
+                                        natural
+                                    });
+                                });
+                            });
+                        },
+                    )
+                    .shapes;
+            }
+            let divider = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points: [a, b], .. } if a.x == b.x => Some((*a, *b)),
+                _ => None,
+            });
+            let [left, right] = bounds;
+            if width < 420. {
+                assert!(divider.is_none());
+                assert!(right.bottom() > left.bottom());
+                assert_eq!(left.left(), right.left());
+            } else {
+                let (a, b) = divider.unwrap();
+                assert_eq!(left.bottom(), right.bottom());
+                assert_eq!(a.y, left.top());
+                assert_eq!(b.y, left.bottom());
+                assert_eq!(a.x - left.right(), 11.);
+                assert_eq!(right.left() - a.x, 11.);
+            }
+        }
+    }
 
     #[test]
     fn auto_sized_toolbar_badge_keeps_connection_text() {

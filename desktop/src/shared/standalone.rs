@@ -218,7 +218,7 @@ impl<T: StandaloneTool> StandaloneShell<T> {
                 ui.label(
                     egui::RichText::new(self.tool.window_title(l))
                         .strong()
-                        .size(12.5)
+                        .size(13.)
                         .color(text),
                 );
                 ui.label(

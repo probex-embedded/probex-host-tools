@@ -113,7 +113,7 @@ impl App {
                             });
                         });
                     });
-                    kit::programmer::section(
+                    kit::card(
                         ui,
                         l.t("Flashloader parameters", "Flashloader 参数"),
                         |ui| {

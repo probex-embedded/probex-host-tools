@@ -160,7 +160,7 @@ pub(super) fn draw_xpi_parameters_card(
         .inner_margin(egui::Margin::symmetric(9, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            kit::programmer::columns(ui, 0.54, 340., |col, ui| {
+            kit::columns(ui, 0.54, 340., |col, ui| {
                 if col == 0 {
                     kit::caption(
                         ui,
@@ -533,10 +533,10 @@ fn draw_decoded_summary(
         pads_label(d.cmd_pads_after_por),
         pads_label(d.cmd_pads_after_init)
     );
-    kit::programmer::columns(ui, 0.52, 380., |col, ui| {
+    kit::columns(ui, 0.52, 380., |col, ui| {
         ui.spacing_mut().item_spacing.y = 4.;
         if col == 0 {
-            kit::programmer::heading(
+            kit::heading(
                 ui,
                 l.t("Option 0 · Protocol & timing", "Option 0 · 协议与时序"),
             );
@@ -568,7 +568,7 @@ fn draw_decoded_summary(
                 kit::kv_pair(ui, l.t("Misc mode", "附加模式"), misc_label(l, d.misc));
             }
         } else {
-            kit::programmer::heading(ui, l.t("Option 1 · Pinout & I/O", "Option 1 · 引脚与电气"));
+            kit::heading(ui, l.t("Option 1 · Pinout & I/O", "Option 1 · 引脚与电气"));
             if !d.option1_active() {
                 kit::caption(ui, l.t("Defaulted", "使用默认"));
             }
@@ -616,11 +616,11 @@ fn draw_option_editor(ui: &mut egui::Ui, l: Language, d: &mut DecodedXpiOptions)
     });
 
     ui.add_space(4.);
-    kit::programmer::columns(ui, 0.5, 420., |col, ui| {
+    kit::columns(ui, 0.5, 420., |col, ui| {
         let ctrl_w = (ui.available_width() - 4.).clamp(96., 290.);
         ui.spacing_mut().item_spacing.y = 4.;
         if col == 0 {
-            kit::programmer::heading(
+            kit::heading(
                 ui,
                 l.t("Option 0 · Protocol & timing", "Option 0 · 协议与时序"),
             );
@@ -687,7 +687,7 @@ fn draw_option_editor(ui: &mut egui::Ui, l: Language, d: &mut DecodedXpiOptions)
                 misc_label(l, o)
             });
         } else {
-            kit::programmer::heading(ui, l.t("Option 1 · Pinout & I/O", "Option 1 · 引脚与电气"));
+            kit::heading(ui, l.t("Option 1 · Pinout & I/O", "Option 1 · 引脚与电气"));
             ui.add_enabled_ui(d.option1_active(), |ui| {
                 kit::caption(ui, l.t("Connection", "连接通道"));
                 changed |= combo_u8(

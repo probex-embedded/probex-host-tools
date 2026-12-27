@@ -3,7 +3,6 @@
 use eframe::egui;
 
 use super::*;
-use crate::ui_kit::programmer::{section, section_to_bottom};
 
 impl FpgaApp {
     pub(super) fn render_board_controls(
@@ -29,7 +28,7 @@ impl FpgaApp {
         let arria = (mode == fpga::Mode::SpiFlash && board.family == fpga::Family::Arria10)
             .then_some(self.arria_slot);
 
-        section(
+        kit::card(
             ui,
             l.t("Wiring & setup notes", "接线与操作说明"),
             |ui| {
@@ -637,7 +636,7 @@ impl FpgaApp {
             },
         );
 
-        section_to_bottom(ui, l.t("Last result", "上次结果"), target_bottom, |ui| {
+        kit::card_to_bottom(ui, l.t("Last result", "上次结果"), target_bottom, |ui| {
             if let Some(last) = &self.last_transfer {
                 ui.label(egui::RichText::new(&last.step).strong());
                 if let Some(last_event) = last.events.last() {
@@ -663,7 +662,7 @@ impl FpgaApp {
     }
 
     pub(super) fn render_fpga_help(&self, ui: &mut egui::Ui, l: Language) {
-        section(
+        kit::card(
             ui,
             l.t("JTAG & SPI programming", "JTAG 与 SPI 烧录"),
             |ui| {
@@ -677,7 +676,7 @@ impl FpgaApp {
             ));
             },
         );
-        section(ui, "Vivado XVC", |ui| {
+        kit::card(ui, "Vivado XVC", |ui| {
             ui.label(l.t(
                 "Switch to Vivado XVC in the top bar to expose a local Xilinx Virtual Cable TCP server backed directly by ProbeX Raw JTAG.",
                 "在顶部栏切换到 Vivado XVC，即可通过 ProbeX 原始 JTAG 提供本地 Xilinx Virtual Cable (TCP) 服务。",
@@ -686,7 +685,7 @@ impl FpgaApp {
     }
 
     pub(super) fn render_fpga_notices(&self, ui: &mut egui::Ui, l: Language) {
-        section(ui, l.t("Open-source components", "开源组件"), |ui| {
+        kit::card(ui, l.t("Open-source components", "开源组件"), |ui| {
             let max_col = ((ui.available_width() - 28.) * 0.5).max(120.);
             egui::Grid::new("fpga-about-licenses")
                 .striped(true)

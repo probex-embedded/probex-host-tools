@@ -204,6 +204,8 @@ fn fpga_layout_has_zero_overflow_on_boards_and_xvc_across_languages_and_sizes() 
         shell.tool.prefs.theme = theme;
         kit::configure(&ctx, theme.visuals());
         let shapes = render_settled(&mut shell, &ctx, [1040., 700.]);
-        assert!(!shapes.is_empty());
+        let errors = collect_overflows(&shapes, 1040.);
+        assert!(errors.is_empty(), "{theme:?}: {errors:?}");
+        assert_section_columns(&shapes, 1040. * 0.57, &format!("{theme:?}"));
     }
 }

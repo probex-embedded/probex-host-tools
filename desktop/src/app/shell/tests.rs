@@ -72,12 +72,25 @@ fn sidebar_uses_the_original_window_logo_at_every_size_and_theme() {
                     "themes must have distinct sidebar surfaces"
                 );
             }
+            let selected_fill =
+                surface.lerp_to_gamma(marker, if v.dark_mode { 0.19 } else { 0.11 });
+            assert!(
+                contrast(marker, selected_fill) >= 3.,
+                "selection marker: {theme:?}"
+            );
+            assert!(
+                contrast(v.strong_text_color(), selected_fill) >= 4.5,
+                "selection text: {theme:?}"
+            );
+            assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Rect(r) if r.fill == selected_fill && (r.rect.height()-26.).abs() < 1.
+            )), "missing active navigation background: {theme:?}");
             let selected_rails = output
                 .shapes
                 .iter()
                 .filter(|s| {
                     matches!(&s.shape, egui::Shape::Rect(r)
-                        if r.fill == debug.marker && (r.rect.width() - 2.).abs() < 0.5 && (r.rect.height() - 26.).abs() < 1.)
+                        if r.fill == debug.marker && (r.rect.width() - 3.).abs() < 0.5 && (r.rect.height() - 26.).abs() < 1.)
                 })
                 .count();
             assert_eq!(

@@ -252,7 +252,9 @@ fn spi_layout_has_zero_overflow_across_viewports_languages_and_modals() {
         shell.tool.prefs.theme = theme;
         kit::configure(&ctx, theme.visuals());
         let shapes = render_settled(&mut shell, &ctx, [1040., 700.]);
-        assert!(!shapes.is_empty());
+        let errors = collect_overflows(&shapes, 1040.);
+        assert!(errors.is_empty(), "{theme:?}: {errors:?}");
+        assert_section_columns(&shapes, 1040. * 0.55, &format!("{theme:?}"));
     }
 }
 

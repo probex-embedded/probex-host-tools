@@ -6,7 +6,6 @@ use eframe::egui::{self, ComboBox};
 
 use super::*;
 use crate::shared::form::clock_label;
-use crate::ui_kit::programmer::{balanced_columns, section_to_bottom};
 
 impl FpgaApp {
     pub(super) fn render_xvc_workspace(&mut self, ui: &mut egui::Ui, l: Language) {
@@ -14,9 +13,9 @@ impl FpgaApp {
         let busy = self.host.pending || self.host.tasks.is_any_probe_busy();
         let before = self.prefs.clone();
 
-        balanced_columns(ui, "fpga-xvc-cols", 0.57, 720., |col, target_bottom, ui| {
+        kit::balanced_columns(ui, "fpga-xvc-cols", 0.57, 720., |col, target_bottom, ui| {
             if col == 0 {
-                section_to_bottom(ui, "Vivado XVC", target_bottom, |ui| {
+                kit::card_to_bottom(ui, "Vivado XVC", target_bottom, |ui| {
                     ui.label(l.t(
                         "Vivado Hardware Manager → Add Xilinx Virtual Cable",
                         "Vivado Hardware Manager → Add Xilinx Virtual Cable",
@@ -123,7 +122,7 @@ impl FpgaApp {
                 })
                 .1
             } else {
-                section_to_bottom(
+                kit::card_to_bottom(
                     ui,
                     l.t("XVC bridge status & setup", "XVC 桥接状态与接线"),
                     target_bottom,

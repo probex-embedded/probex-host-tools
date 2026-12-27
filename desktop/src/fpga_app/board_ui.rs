@@ -6,7 +6,6 @@ use eframe::egui::{self, ComboBox};
 
 use super::*;
 use crate::shared::form::{clock_label, file_field, fpga_mode_label, parse_u32};
-use crate::ui_kit::programmer::{balanced_columns, section, section_to_bottom};
 
 impl FpgaApp {
     pub(super) fn render_board_workspace(&mut self, ui: &mut egui::Ui, l: Language) {
@@ -16,7 +15,7 @@ impl FpgaApp {
         let before = self.prefs.clone();
         let mut offset: Option<u32> = None;
 
-        balanced_columns(
+        kit::balanced_columns(
             ui,
             "fpga-board-cols",
             0.57,
@@ -24,7 +23,7 @@ impl FpgaApp {
             |col, target_bottom, ui| {
                 if col == 0 {
                     let title = format!("{} ({})", l.t("FPGA boards", "FPGA 板卡"), boards.len());
-                    section(ui, &title, |ui| {
+                    kit::card(ui, &title, |ui| {
                         ComboBox::from_id_salt("fpga-board")
                             .width(ui.available_width())
                             .height(360.)
@@ -71,7 +70,7 @@ impl FpgaApp {
                     });
 
                     let board = &boards[self.board];
-                    section_to_bottom(ui, l.t("Operation", "操作"), target_bottom, |ui| {
+                    kit::card_to_bottom(ui, l.t("Operation", "操作"), target_bottom, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for mode in board.modes() {
                                 let label = fpga_mode_label(l, board, mode);

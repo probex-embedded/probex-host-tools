@@ -15,10 +15,10 @@ impl App {
         let (target_label, core_or_backend, link_summary) = self.programmer_strip_metrics();
 
         egui::Frame::new()
-            .fill(ui.visuals().window_fill)
+            .fill(ui.visuals().faint_bg_color)
             .stroke(ui.visuals().window_stroke)
-            .corner_radius(egui::CornerRadius::same(kit::RADIUS_MD))
-            .inner_margin(egui::Margin::symmetric(12, 8))
+            .corner_radius(egui::CornerRadius::same(kit::RADIUS_SM))
+            .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
@@ -240,11 +240,9 @@ impl App {
         let has_cpu_hz = !matches!(self.cortex.cpu_hz.trim(), "" | "0");
         let default_open = has_custom_bus || has_cpu_hz;
 
-        egui::Frame::new()
-            .fill(ui.visuals().window_fill)
-            .stroke(ui.visuals().window_stroke)
-            .corner_radius(egui::CornerRadius::same(kit::RADIUS_MD))
-            .inner_margin(egui::Margin::symmetric(12, 8))
+        ui.separator();
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(0, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::CollapsingHeader::new(
@@ -405,11 +403,9 @@ impl App {
             || !self.cortex.script_path.trim().is_empty()
             || self.cortex.script_alternate.is_some();
 
-        egui::Frame::new()
-            .fill(ui.visuals().window_fill)
-            .stroke(ui.visuals().window_stroke)
-            .corner_radius(egui::CornerRadius::same(kit::RADIUS_MD))
-            .inner_margin(egui::Margin::symmetric(12, 8))
+        ui.separator();
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(0, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::CollapsingHeader::new(

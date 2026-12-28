@@ -56,6 +56,7 @@ fn shared_core_control_preserves_the_cortex_m_stop_guard_and_observed_state() {
         harts: vec![0],
         arm_ap: 1,
         arm_dpidr: None,
+        arm_pack_route: None,
         arm_jtag_idcode: None,
         rtt_control_addr: None,
         arm_rtt_control_by_ap: Default::default(),
@@ -90,8 +91,7 @@ fn shared_core_control_preserves_the_cortex_m_stop_guard_and_observed_state() {
     assert_eq!(resumed["observation"]["reason"], "trigger_hit");
 }
 
-#[test]
-fn arm_dap_firmware_batch_uses_one_exchange_and_reports_the_completed_prefix() {
+fn arm_dap_fixture() -> (McpContext, Arc<Mutex<WireSimState>>) {
     let state = Arc::new(Mutex::new(WireSimState {
         dap_batch: true,
         ..Default::default()
@@ -119,12 +119,58 @@ fn arm_dap_firmware_batch_uses_one_exchange_and_reports_the_completed_prefix() {
         harts: vec![0],
         arm_ap: 1,
         arm_dpidr: None,
+        arm_pack_route: None,
         arm_jtag_idcode: None,
         rtt_control_addr: None,
         arm_rtt_control_by_ap: Default::default(),
         events: None,
         recent_events: VecDeque::new(),
     });
+    (ctx, state)
+}
+
+#[test]
+fn guarded_apv2_rejects_wrong_dp_and_apsel_only_tools_without_io() {
+    let (mut ctx, state) = arm_dap_fixture();
+    let session = ctx.sessions.values_mut().next().unwrap();
+    session.board = Some("Pico2-RP2350".into());
+    session.arm_dpidr = Some(0x6ba02477);
+    let mut server = McpServer::new(ctx);
+    state.lock().unwrap().exchanges.clear();
+    for (name, arguments, reason) in [
+        ("probex_core_control", json!({"action":"halt"}), "DPIDR"),
+        (
+            "probex_memory_write",
+            json!({"address":"0x20000000","data_hex":"ff"}),
+            "DPIDR",
+        ),
+        (
+            "probex_session_manage",
+            json!({"action":"target_description","aps":[0,1]}),
+            "DPIDR",
+        ),
+        (
+            "probex_core_control",
+            json!({"action":"wait_stop"}),
+            "APSEL",
+        ),
+        ("probex_breakpoints", json!({"action":"list_bp"}), "APSEL"),
+        (
+            "probex_rtt",
+            json!({"action":"scan","start":536870912,"length":1024}),
+            "APSEL",
+        ),
+    ] {
+        let response=server.handle_line(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string()).unwrap();
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(response.to_string().contains(reason), "{response}");
+        assert!(state.lock().unwrap().exchanges.is_empty());
+    }
+}
+
+#[test]
+fn arm_dap_firmware_batch_uses_one_exchange_and_reports_the_completed_prefix() {
+    let (ctx, state) = arm_dap_fixture();
     let mut server = McpServer::new(ctx);
     let call = |server: &mut McpServer, ops: Vec<Value>| {
         server.handle_line(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params": {
@@ -792,6 +838,7 @@ fn end_to_end_arm_raw_jtag_cjtag_periodic_and_rtt_over_wire_mock() {
         harts: vec![0],
         arm_ap: 0,
         arm_dpidr: Some(0x6BA0_2477),
+        arm_pack_route: None,
         arm_jtag_idcode: None,
         rtt_control_addr: None,
         arm_rtt_control_by_ap: [(0, 0x2000_1000)].into(),
@@ -810,6 +857,7 @@ fn end_to_end_arm_raw_jtag_cjtag_periodic_and_rtt_over_wire_mock() {
         harts: vec![0],
         arm_ap: 0,
         arm_dpidr: None,
+        arm_pack_route: None,
         arm_jtag_idcode: None,
         rtt_control_addr: None,
         arm_rtt_control_by_ap: Default::default(),
@@ -828,6 +876,7 @@ fn end_to_end_arm_raw_jtag_cjtag_periodic_and_rtt_over_wire_mock() {
         harts: vec![0],
         arm_ap: 0,
         arm_dpidr: None,
+        arm_pack_route: None,
         arm_jtag_idcode: None,
         rtt_control_addr: None,
         arm_rtt_control_by_ap: Default::default(),

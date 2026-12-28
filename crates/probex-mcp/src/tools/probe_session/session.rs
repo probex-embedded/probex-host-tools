@@ -55,6 +55,11 @@ pub(super) fn handle_session_open(ctx: &mut McpContext, args: &Value) -> Result<
         };
     let board = parse::opt_str(args, "board").map(str::to_string);
 
+    if args.get("dfp").is_some() && mode != "arm_swd" {
+        return Err(ToolError::invalid_params(
+            "DFP debug routing requires arm_swd",
+        ));
+    }
     match mode {
         "riscv" => {
             let wch_target = board
@@ -140,6 +145,7 @@ pub(super) fn handle_session_open(ctx: &mut McpContext, args: &Value) -> Result<
                 harts: harts_list,
                 arm_ap: 0,
                 arm_dpidr: None,
+                arm_pack_route: None,
                 arm_jtag_idcode: None,
                 rtt_control_addr: None,
                 arm_rtt_control_by_ap: Default::default(),
@@ -164,7 +170,45 @@ pub(super) fn handle_session_open(ctx: &mut McpContext, args: &Value) -> Result<
             }))
         }
         "arm_swd" => {
-            let ap = parse::opt_u8(args, "ap")?.unwrap_or(0);
+            let selected = parse::opt_u8(args, "ap")?;
+            let (ap, arm_pack_route) = if args.get("dfp").is_some() {
+                let name = parse::req_str(args, "board")?;
+                let pack = crate::tools::paths::validate_artifact(
+                    ctx,
+                    parse::req_str(args, "dfp")?,
+                    512 * 1024 * 1024,
+                    "DFP pack",
+                )?;
+                let profile = probex_cortex::profile::Profile::load_target(
+                    name,
+                    None,
+                    None,
+                    parse::opt_str(args, "processor"),
+                    selected,
+                    Some(&pack),
+                )
+                .map_err(ToolError::invalid_params)?;
+                let ap = selected.unwrap_or(profile.device().ap);
+                let route = profile
+                    .device()
+                    .debug_route(ap)
+                    .map_err(ToolError::invalid_params)?
+                    .ok_or_else(|| {
+                        ToolError::invalid_params(
+                            "Selected processor lacks a direct APv2 debug port",
+                        )
+                    })?;
+                (
+                    ap,
+                    Some(
+                        route
+                            .validate(true, true)
+                            .map_err(ToolError::invalid_params)?,
+                    ),
+                )
+            } else {
+                (selected.unwrap_or(0), None)
+            };
             let power_up = parse::opt_bool(args, "power_up", true);
             let opened = ctx
                 .client
@@ -182,6 +226,7 @@ pub(super) fn handle_session_open(ctx: &mut McpContext, args: &Value) -> Result<
                 harts: vec![0],
                 arm_ap: ap,
                 arm_dpidr: Some(opened.dpidr),
+                arm_pack_route,
                 arm_jtag_idcode: None,
                 rtt_control_addr: None,
                 arm_rtt_control_by_ap: Default::default(),
@@ -221,6 +266,7 @@ pub(super) fn handle_session_open(ctx: &mut McpContext, args: &Value) -> Result<
                 harts: vec![0],
                 arm_ap: ap,
                 arm_dpidr: None,
+                arm_pack_route: None,
                 arm_jtag_idcode: Some(opened.idcode),
                 rtt_control_addr: None,
                 arm_rtt_control_by_ap: Default::default(),
@@ -258,6 +304,7 @@ pub(super) fn handle_session_open(ctx: &mut McpContext, args: &Value) -> Result<
                 harts: vec![0],
                 arm_ap: 0,
                 arm_dpidr: None,
+                arm_pack_route: None,
                 arm_jtag_idcode: None,
                 rtt_control_addr: None,
                 arm_rtt_control_by_ap: Default::default(),
@@ -381,10 +428,7 @@ pub(super) fn handle_session_manage(
                     }))
                 }
                 TargetArch::ArmSwd | TargetArch::ArmJtag => {
-                    let core = ctx
-                        .client
-                        .arm_core_status(session_id, clock_hz, ap)
-                        .map_err(ToolError::from_client)?;
+                    let core = crate::tools::arm_dap::status(ctx, session_id, clock_hz, ap)?;
                     Ok(json!({
                         "session": summary,
                         "recent_events": events,

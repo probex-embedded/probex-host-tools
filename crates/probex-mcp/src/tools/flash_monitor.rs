@@ -1057,6 +1057,7 @@ mod tests {
             harts: vec![0],
             arm_ap: 0,
             arm_dpidr: None,
+            arm_pack_route: None,
             arm_jtag_idcode: None,
             rtt_control_addr: None,
             arm_rtt_control_by_ap: Default::default(),

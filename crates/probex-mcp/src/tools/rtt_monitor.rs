@@ -353,6 +353,7 @@ fn start(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
         ));
     }
     let ap = parse::opt_u8(options, "ap")?.unwrap_or(session.arm_ap);
+    crate::tools::arm_dap::require_apsel(session, ap)?;
     let hart = parse::opt_u32(options, "hart")?.unwrap_or(session.default_hart);
     if arch == TargetArch::Riscv && !session.harts.contains(&hart) {
         return Err(ToolError::invalid_params(format!(

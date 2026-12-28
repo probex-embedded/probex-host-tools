@@ -85,10 +85,7 @@ pub(super) fn handle_memory_read(ctx: &mut McpContext, args: &Value) -> Result<V
             let aligned = addr32 & !3;
             let skip = (addr32 - aligned) as usize;
             let words = (skip + length as usize).div_ceil(4) as u32;
-            let raw = ctx
-                .client
-                .arm_mem_read(session_id, clock_hz, ap, aligned, words)
-                .map_err(ToolError::from_client)?;
+            let raw = arm_dap::read_words(ctx, session_id, clock_hz, ap, aligned, words)?;
             raw[skip..skip + length as usize].to_vec()
         }
         TargetArch::Riscv => {
@@ -245,13 +242,12 @@ pub(super) fn handle_memory_write(ctx: &mut McpContext, args: &Value) -> Result<
             let addr32 = u32::try_from(address).map_err(|_| {
                 ToolError::invalid_params("ARM MEM-AP write address must fit in 32 bits")
             })?;
-            ctx.client
-                .arm_mem_write(session_id, clock_hz, ap, addr32, bytes.clone())
-                .map_err(ToolError::from_client)?;
+            let written = bytes.len();
+            arm_dap::write_memory(ctx, session_id, clock_hz, ap, addr32, bytes)?;
             Ok(json!({
                 "session_id": sid,
                 "address": format!("0x{addr32:08x}"),
-                "written_bytes": bytes.len(),
+                "written_bytes": written,
             }))
         }
         TargetArch::Riscv => {

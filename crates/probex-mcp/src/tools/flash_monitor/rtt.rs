@@ -26,6 +26,7 @@ pub(super) fn handle_rtt(ctx: &mut McpContext, args: &Value) -> Result<Value, To
     let (arch, clock_hz, ap, cached_cb) = {
         let m = ctx.session_mut(sid)?;
         let ap = parse::opt_u8(args, "ap")?.unwrap_or(m.arm_ap);
+        crate::tools::arm_dap::require_apsel(m, ap)?;
         (m.arch, m.clock_hz, ap, m.rtt_control_for_ap(ap))
     };
 

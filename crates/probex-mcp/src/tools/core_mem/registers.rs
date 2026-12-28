@@ -96,16 +96,14 @@ pub(super) fn handle_register_dump(ctx: &mut McpContext, args: &Value) -> Result
                 .map(|n| resolve_arm_core_reg_selector(n).map(ArmCoreRegOp::Read))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| ToolError::invalid_params(e.to_string()))?;
-            let batch = ctx
-                .client
-                .arm_core_registers_batch_guarded(
-                    session_id,
-                    clock_hz,
-                    ap,
-                    ops,
-                    arm_native::stop_guard(args)?,
-                )
-                .map_err(ToolError::from_client)?;
+            let batch = arm_registers(
+                ctx,
+                session_id,
+                clock_hz,
+                ap,
+                ops,
+                arm_native::stop_guard(args)?,
+            )?;
             let mut map = serde_json::Map::new();
             for (name, item) in names.into_iter().zip(batch.items) {
                 let entry = match item.status {
@@ -293,16 +291,14 @@ pub(super) fn handle_register_batch(
                     }
                 }
             }
-            let res = ctx
-                .client
-                .arm_core_registers_batch_guarded(
-                    session_id,
-                    clock_hz,
-                    ap,
-                    ops,
-                    arm_native::stop_guard(args)?,
-                )
-                .map_err(ToolError::from_client)?;
+            let res = arm_registers(
+                ctx,
+                session_id,
+                clock_hz,
+                ap,
+                ops,
+                arm_native::stop_guard(args)?,
+            )?;
             let items: Vec<Value> = labels
                 .into_iter()
                 .zip(res.items)
@@ -404,4 +400,41 @@ fn handle_gpr_batch(
     Ok(
         json!({ "session_id": session.0, "mode": "riscv_gpr", "written": written, "reads": reads, "items": results }),
     )
+}
+
+pub(in crate::tools) fn arm_registers(
+    ctx: &McpContext,
+    sid: SessionId,
+    hz: u32,
+    ap: u8,
+    ops: Vec<ArmCoreRegOp>,
+    guard: Option<u32>,
+) -> Result<probex_core::ArmCoreRegBatchResult, ToolError> {
+    if let Some(base) = arm_dap::port(ctx, sid, ap)? {
+        if guard.is_some() {
+            return Err(ToolError::invalid_params(
+                "APv2 register batch cannot honor if_stop_id",
+            ));
+        }
+        let reply = ctx
+            .client
+            .arm_apv2_debug(
+                sid,
+                hz,
+                base,
+                probex_runtime::Apv2DebugRequest::Registers(ops),
+            )
+            .map_err(ToolError::from_client)?;
+        return match reply {
+            probex_runtime::Apv2DebugReply::Registers(batch) => Ok(batch),
+            _ => Err(ToolError::runtime(
+                "unexpected",
+                "Expected APv2 register batch",
+                None,
+            )),
+        };
+    }
+    ctx.client
+        .arm_core_registers_batch_guarded(sid, hz, ap, ops, guard)
+        .map_err(ToolError::from_client)
 }

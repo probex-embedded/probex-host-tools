@@ -170,18 +170,18 @@ pub fn read_resource(ctx: &mut McpContext, uri: &str) -> Result<Value, ToolError
                     Ok(IpcResponse::SessionState { state }) => serde_json::to_value(state).ok(),
                     _ => None,
                 },
-                TargetArch::ArmSwd | TargetArch::ArmJtag => ctx
-                    .client
-                    .arm_core_status(SessionId(sid), clock_hz, ap)
-                    .ok()
-                    .map(|c| {
-                        json!({
-                            "halted": c.halted,
-                            "lockup": c.lockup,
-                            "dhcsr": format!("0x{:08x}", c.dhcsr),
-                            "dfsr": format!("0x{:08x}", c.dfsr),
+                TargetArch::ArmSwd | TargetArch::ArmJtag => {
+                    crate::tools::arm_dap::status(ctx, SessionId(sid), clock_hz, ap)
+                        .ok()
+                        .map(|c| {
+                            json!({
+                                "halted": c.halted,
+                                "lockup": c.lockup,
+                                "dhcsr": format!("0x{:08x}", c.dhcsr),
+                                "dfsr": format!("0x{:08x}", c.dfsr),
+                            })
                         })
-                    }),
+                }
                 TargetArch::RawTap => None,
             };
             Ok(json!({

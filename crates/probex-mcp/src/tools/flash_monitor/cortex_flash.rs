@@ -21,6 +21,10 @@ pub(super) fn handle_cortex_flash(
     transport: probex_proto::TransportType,
     args: &Value,
 ) -> Result<Value, ToolError> {
+    if parse::opt_u64(args, "capture_rtt_ms")?.unwrap_or(0) > 0 {
+        let session = ctx.session_mut(sid)?;
+        crate::tools::arm_dap::require_apsel(session, session.arm_ap)?;
+    }
     let image_path = parse::req_str(args, "file_path")?;
     let pack_path = parse::opt_str(args, "dfp")
         .map(|path| {

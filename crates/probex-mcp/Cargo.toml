@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
-cortex-m = ["dep:probex-cortex", "probex-cortex/catalog", "probex-runtime/cortex-flash"]
+cortex-m = ["probex-runtime/cortex-flash"]
 cortex-m-bundled = ["dep:probex-cortex-points", "cortex-m", "probex-cortex/bundled-catalog"]
 legacy-tk-viewer = []
 http = ["dep:tiny_http"]
@@ -26,7 +26,7 @@ probex-runtime = { path = "../probex-runtime" }
 probex-targets = { path = "../../third_party/probex-backend/crates/probex-targets" }
 probex-symbols = { path = "../../third_party/probex-backend/crates/probex-symbols" }
 hpm-rtt = { path = "../../third_party/probex-backend/crates/hpm-rtt" }
-probex-cortex = { path = "../../third_party/probex-backend/crates/probex-cortex", optional = true }
+probex-cortex = { path = "../../third_party/probex-backend/crates/probex-cortex", features = ["catalog"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 clap = { version = "4.0", features = ["derive"] }

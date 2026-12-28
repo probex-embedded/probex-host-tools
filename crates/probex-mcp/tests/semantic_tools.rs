@@ -54,6 +54,7 @@ fn session(id: u64, hart: u32) -> ManagedSession {
         harts: vec![hart],
         arm_ap: 0,
         arm_dpidr: None,
+        arm_pack_route: None,
         arm_jtag_idcode: None,
         rtt_control_addr: None,
         arm_rtt_control_by_ap: BTreeMap::new(),

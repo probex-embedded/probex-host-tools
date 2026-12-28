@@ -9,11 +9,30 @@ use probex_proto::{
 
 use crate::RuntimeClient;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetLink {
-    ArmSwd { ap: u8 },
-    ArmJtag { ap: u8, bypass_ir_bits: u8 },
-    Riscv { transport: TransportType, hart: u32 },
+    ArmSwd {
+        ap: u8,
+    },
+    #[cfg(feature = "cortex-flash")]
+    ArmSwdV2 {
+        route: probex_cortex::apv2::Route,
+    },
+    ArmJtag {
+        ap: u8,
+        bypass_ir_bits: u8,
+    },
+    Riscv {
+        transport: TransportType,
+        hart: u32,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum ArmPort {
+    V1(u8),
+    #[cfg(feature = "cortex-flash")]
+    V2(u64),
 }
 
 /// Owns a control lease. Call finish to observe cleanup errors on the success path.
@@ -22,7 +41,7 @@ pub struct TargetSession {
     id: SessionId,
     clock_hz: u32,
     wch: Option<probex_proto::WchLink>,
-    arm_ap: Option<u8>,
+    arm_ap: Option<ArmPort>,
     closed: bool,
 }
 
@@ -33,6 +52,81 @@ fn invalid(message: &str) -> ClientError {
 }
 
 impl RuntimeClient {
+    /// Transfer aligned APv2 words through the negotiated DAP batch interface.
+    /// A failed batch may have committed a prefix. Never replay it via APSEL.
+    pub fn arm_apv2_words(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        base: u64,
+        addr: u32,
+        words: u32,
+        data: Option<&[u8]>,
+    ) -> Result<Vec<u8>, ClientError> {
+        use probex_core::{ArmDapBatchOp, FirmwareStatus};
+        let fail = |message: String| ClientError::Daemon(DaemonError::InvalidArgument { message });
+        if base >> 52 != 0
+            || base & 4095 != 0
+            || words == 0
+            || addr % 4 != 0
+            || u64::from(addr) + 4 * u64::from(words) > 1 << 32
+            || data.is_some_and(|d| d.len() as u64 != u64::from(words) * 4)
+        {
+            return Err(fail("Invalid APv2 word range".into()));
+        }
+        let mut bytes = Vec::new();
+        for first in (0..words).step_by(256) {
+            let count = (words - first).min(256);
+            let ops = (first..first + count)
+                .map(|i| {
+                    let offset = i as usize * 4;
+                    let value = data.map_or(0, |d| {
+                        u32::from_le_bytes(
+                            d[offset..offset + 4].try_into().expect("validated word"),
+                        )
+                    });
+                    ArmDapBatchOp::ExtendedMemAp {
+                        architecture: 6,
+                        ap: base,
+                        width: 32,
+                        address: u64::from(addr) + 4 * u64::from(i),
+                        read: data.is_none(),
+                        value: u64::from(value),
+                    }
+                })
+                .collect();
+            let batch = self
+                .arm_dap_batch(session, clock_hz, ops, None)?
+                .ok_or_else(|| fail("APv2 transfers unavailable".into()))?;
+            // Older probes omit the per-item ACK on logical memory operations.
+            if let Some(fault) = batch.failure {
+                return Err(fail(format!(
+                    "APv2 batch starting at word {first} failed: {fault:?}"
+                )));
+            }
+            if batch.completed.len() != count as usize {
+                return Err(ClientError::InvalidResponse);
+            }
+            if let Some((index, item)) = batch
+                .completed
+                .iter()
+                .enumerate()
+                .find(|(_, op)| op.status != FirmwareStatus::Ok || op.ack > 1)
+            {
+                return Err(fail(format!(
+                    "APv2 word {} failed: {item:?}",
+                    first as usize + index
+                )));
+            }
+            if data.is_none() {
+                for item in batch.completed {
+                    bytes.extend_from_slice(&(item.value as u32).to_le_bytes());
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
     pub fn control_lease_kind(&self) -> Result<LeaseKind, ClientError> {
         #[cfg(unix)]
         if let Some(role) = self.daemon_role() {
@@ -104,6 +198,17 @@ impl RuntimeClient {
         self.open_target_with_clock(probe, link, clock_hz, true, wch_target)
     }
 
+    fn checked_swd(&self, probe: &str, clock_hz: u32) -> Result<crate::ArmSwdOpened, ClientError> {
+        let opened = self.attach_arm_swd(probe, clock_hz, true)?;
+        if opened.ack != 1 {
+            let _ = self.clone().detach(opened.session, false);
+            return Err(ClientError::Daemon(DaemonError::AttachFailed {
+                reason: "SWD did not acknowledge".into(),
+            }));
+        }
+        Ok(opened)
+    }
+
     fn open_target_with_clock(
         &self,
         probe: &str,
@@ -114,18 +219,35 @@ impl RuntimeClient {
     ) -> Result<TargetSession, ClientError> {
         let (id, actual, arm_ap) = match link {
             TargetLink::ArmSwd { ap } => {
-                let opened = self.attach_arm_swd(probe, clock_hz, true)?;
-                if opened.ack != 1 {
-                    let _ = self.clone().detach(opened.session, false);
-                    return Err(ClientError::Daemon(DaemonError::AttachFailed {
-                        reason: "SWD did not acknowledge".into(),
-                    }));
-                }
-                (opened.session, opened.clock_hz, Some(ap))
+                let opened = self.checked_swd(probe, clock_hz)?;
+                (opened.session, opened.clock_hz, Some(ArmPort::V1(ap)))
+            }
+            #[cfg(feature = "cortex-flash")]
+            TargetLink::ArmSwdV2 { route } => {
+                let opened = self.checked_swd(probe, clock_hz)?;
+                let target = TargetSession {
+                    client: self.clone(),
+                    id: opened.session,
+                    clock_hz: opened.clock_hz,
+                    arm_ap: Some(ArmPort::V2(route.base)),
+                    wch: None,
+                    closed: false,
+                };
+                route.verify(
+                    Some(opened.dpidr),
+                    |addr| {
+                        let bytes = target.read_register(addr, 4)?;
+                        Ok(u32::from_le_bytes(
+                            bytes.try_into().map_err(|_| ClientError::InvalidResponse)?,
+                        ))
+                    },
+                    invalid,
+                )?;
+                return Ok(target);
             }
             TargetLink::ArmJtag { ap, bypass_ir_bits } => {
                 let opened = self.attach_arm_jtag(probe, clock_hz, bypass_ir_bits, true)?;
-                (opened.session, opened.clock_hz, Some(ap))
+                (opened.session, opened.clock_hz, Some(ArmPort::V1(ap)))
             }
             TargetLink::Riscv { transport, hart } => {
                 return self.open_riscv_target(
@@ -172,9 +294,21 @@ impl TargetSession {
         if let Some(ap) = self.arm_ap {
             let start = address & 3;
             let words = (len + start).div_ceil(4);
-            let data = self
-                .client
-                .arm_mem_read(self.id, self.clock_hz, ap, address & !3, words)?;
+            let data = match ap {
+                ArmPort::V1(ap) => {
+                    self.client
+                        .arm_mem_read(self.id, self.clock_hz, ap, address & !3, words)?
+                }
+                #[cfg(feature = "cortex-flash")]
+                ArmPort::V2(base) => self.client.arm_apv2_words(
+                    self.id,
+                    self.clock_hz,
+                    base,
+                    address & !3,
+                    words,
+                    None,
+                )?,
+            };
             if data.len() != words as usize * 4 {
                 return Err(ClientError::InvalidResponse);
             }
@@ -224,8 +358,26 @@ impl TargetSession {
                 ));
             }
             if let Some(data) = write {
-                self.client
-                    .arm_mem_write(self.id, self.clock_hz, ap, address, data.to_vec())?;
+                match ap {
+                    ArmPort::V1(ap) => self.client.arm_mem_write(
+                        self.id,
+                        self.clock_hz,
+                        ap,
+                        address,
+                        data.to_vec(),
+                    )?,
+                    #[cfg(feature = "cortex-flash")]
+                    ArmPort::V2(base) => {
+                        self.client.arm_apv2_words(
+                            self.id,
+                            self.clock_hz,
+                            base,
+                            address,
+                            1,
+                            Some(data),
+                        )?;
+                    }
+                }
                 return Ok(Vec::new());
             }
             return self.read_memory(address, 4);
@@ -580,6 +732,183 @@ mod tests {
             target.finish().unwrap();
             assert_eq!(resumes.load(Ordering::SeqCst), usize::from(halted));
         }
+    }
+
+    #[test]
+    fn extended_memory_uses_the_full_base_and_does_not_replay_a_short_write() {
+        use probex_core::{ArmDapBatchExecution, ArmDapBatchItem, ArmDapBatchOp};
+        let calls = Arc::new(AtomicUsize::default());
+        let count = calls.clone();
+        let base = 0x1_0000_4000;
+        let runtime = RuntimeClient::with_responder(move |request, _| {
+            let IpcRequest::DaemonRpc { operation, payload } = request else {
+                panic!("{request:?}")
+            };
+            assert_eq!(operation, "arm_dap_batch");
+            let ops: Vec<ArmDapBatchOp> = serde_json::from_value(payload["ops"].clone()).unwrap();
+            let i = count.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(ops.len(), [256, 1, 1, 1, 1][i]);
+            assert_eq!(
+                ops[0],
+                ArmDapBatchOp::ExtendedMemAp {
+                    architecture: 6,
+                    ap: base,
+                    width: 32,
+                    address: if i == 1 { 1024 } else { 0 },
+                    read: i != 2,
+                    value: if i == 2 { 0x04030201 } else { 0 }
+                }
+            );
+            if i == 3 {
+                return IpcResponse::Json { value: json!(null) };
+            }
+            let completed = vec![
+                ArmDapBatchItem {
+                    ack: [0, 1, 1, 1, 4][i],
+                    status: FirmwareStatus::Ok,
+                    value: 0x04030201
+                };
+                if i == 2 { 0 } else { ops.len() }
+            ];
+            IpcResponse::Json {
+                value: json!(ArmDapBatchExecution {
+                    execution_packets: 1,
+                    completed,
+                    failure: None
+                }),
+            }
+        });
+        assert!(runtime
+            .arm_apv2_words(ID, 500000, base + 1, 0, 1, None)
+            .is_err());
+        assert_eq!(
+            runtime
+                .arm_apv2_words(ID, 500000, base, 0, 257, None)
+                .unwrap(),
+            [1, 2, 3, 4].repeat(257)
+        );
+        assert!(runtime
+            .arm_apv2_words(ID, 500000, base, 0, 1, Some(&[1, 2, 3, 4]))
+            .is_err());
+        assert!(runtime
+            .arm_apv2_words(ID, 500000, base, 0, 1, None)
+            .is_err());
+        // A legacy daemon can return FAULT with a successful envelope.
+        assert!(runtime
+            .arm_apv2_words(ID, 500000, base, 0, 1, None)
+            .is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    #[test]
+    fn guarded_session_checks_core_before_register_write() {
+        use probex_core::{ArmDapBatchExecution, ArmDapBatchItem, ArmDapBatchOp};
+        let profile = probex_cortex::profile::Profile::load_target(
+            "Pico2-RP2350",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let route = profile.device().debug_route(1).unwrap().unwrap();
+        for core in [0, 1] {
+            let calls = Arc::new(AtomicUsize::default());
+            let count = calls.clone();
+            let runtime = RuntimeClient::with_responder(move |req, _| match req {
+                IpcRequest::AttachArmSwd { .. } => IpcResponse::Json {
+                    value: json!({"session":9,"clock_hz":500000,"ack":1,"dpidr":0x4c013477}),
+                },
+                IpcRequest::DaemonRpc { operation, payload } => {
+                    assert_eq!(operation, "arm_dap_batch");
+                    let ops: Vec<ArmDapBatchOp> =
+                        serde_json::from_value(payload["ops"].clone()).unwrap();
+                    let i = count.fetch_add(1, Ordering::SeqCst);
+                    let [ArmDapBatchOp::ExtendedMemAp {
+                        architecture: 6,
+                        ap,
+                        width: 32,
+                        address,
+                        read,
+                        value,
+                    }] = ops.as_slice()
+                    else {
+                        panic!("{ops:?}")
+                    };
+                    assert_eq!(*ap, route.base);
+                    assert_eq!(*read, i < 3);
+                    if i == 3 {
+                        assert_eq!((*address, *value), (0x20000000, 0x12345678));
+                    }
+                    let item = ArmDapBatchItem {
+                        ack: 1,
+                        status: FirmwareStatus::Ok,
+                        value: [0x30004927, core, 0x411fd210, 0][i],
+                    };
+                    IpcResponse::Json {
+                        value: json!(ArmDapBatchExecution {
+                            execution_packets: 1,
+                            completed: vec![item],
+                            failure: None
+                        }),
+                    }
+                }
+                IpcRequest::Detach {
+                    session: ID,
+                    force: false,
+                } => IpcResponse::Ok,
+                other => panic!("{other:?}"),
+            });
+            let target = runtime.open_target("probe", TargetLink::ArmSwdV2 { route }, 500000);
+            if core == 0 {
+                assert!(target.is_err());
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+            } else {
+                let target = target.unwrap();
+                assert!(target.write_register(0x20000000, &[1]).is_err());
+                target
+                    .write_register(0x20000000, &0x12345678u32.to_le_bytes())
+                    .unwrap();
+                target.finish().unwrap();
+                assert_eq!(calls.load(Ordering::SeqCst), 4);
+            }
+        }
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    #[test]
+    fn guarded_route_releases_on_wrong_dp_before_memory_io() {
+        let profile = probex_cortex::profile::Profile::load_target(
+            "Pico2-RP2350",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let route = profile.device().debug_route(1).unwrap().unwrap();
+        let releases = Arc::new(AtomicUsize::default());
+        let count = releases.clone();
+        let runtime = RuntimeClient::with_responder(move |req, _| match req {
+            IpcRequest::AttachArmSwd { .. } => IpcResponse::Json {
+                value: json!({"session":9,"clock_hz":500000,"ack":1,"dpidr":1}),
+            },
+            IpcRequest::Detach {
+                session: ID,
+                force: false,
+            } => {
+                count.fetch_add(1, Ordering::SeqCst);
+                IpcResponse::Ok
+            }
+            other => panic!("{other:?}"),
+        });
+        assert!(runtime
+            .open_target("probe", TargetLink::ArmSwdV2 { route }, 500000)
+            .is_err());
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
     }
 
     #[test]

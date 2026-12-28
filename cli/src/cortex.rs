@@ -12,7 +12,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use probex_core::{Apv2Action, ArmCoreRegOp, ArmCoreStatus, ArmDapBatchOp, FirmwareStatus};
+use probex_core::{Apv2Action, ArmCoreRegOp, ArmCoreStatus, FirmwareStatus};
 use probex_cortex::{
     profile::{self, Profile},
     programmer::{ArmLink, CortexSecurityState, Progress},
@@ -706,7 +706,9 @@ impl ArmSession {
             None => self
                 .client
                 .arm_mem_read(self.id, self.hz, self.ap, addr, words),
-            Some(base) => self.transfer(base, addr, words, None),
+            Some(base) => self
+                .client
+                .arm_apv2_words(self.id, self.hz, base, addr, words, None),
         }
     }
     fn write_words(&self, addr: u32, data: Vec<u8>) -> Result<(), ClientError> {
@@ -715,68 +717,18 @@ impl ArmSession {
                 .client
                 .arm_mem_write(self.id, self.hz, self.ap, addr, data),
             Some(base) => self
-                .transfer(base, addr, (data.len() / 4) as u32, Some(&data))
+                .client
+                .arm_apv2_words(
+                    self.id,
+                    self.hz,
+                    base,
+                    addr,
+                    (data.len() / 4) as u32,
+                    Some(&data),
+                )
                 .map(|_| ()),
         }
     }
-    fn transfer(
-        &self,
-        base: u64,
-        addr: u32,
-        words: u32,
-        data: Option<&[u8]>,
-    ) -> Result<Vec<u8>, ClientError> {
-        let fail = |message: String| ClientError::Daemon(DaemonError::InvalidArgument { message });
-        if words == 0
-            || addr % 4 != 0
-            || u64::from(addr) + 4 * u64::from(words) > 1 << 32
-            || data.is_some_and(|d| d.len() != words as usize * 4)
-        {
-            return Err(fail("Invalid APv2 word range".into()));
-        }
-        let mut bytes = Vec::new();
-        for first in (0..words).step_by(256) {
-            let count = (words - first).min(256);
-            let ops = (first..first + count)
-                .map(|i| {
-                    let offset = i as usize * 4;
-                    let value = data.map_or(0, |d| {
-                        u32::from_le_bytes(
-                            d[offset..offset + 4].try_into().expect("validated word"),
-                        )
-                    });
-                    ArmDapBatchOp::ExtendedMemAp {
-                        architecture: 6,
-                        ap: base,
-                        width: 32,
-                        address: u64::from(addr) + 4 * u64::from(i),
-                        read: data.is_none(),
-                        value: u64::from(value),
-                    }
-                })
-                .collect();
-            let batch = self
-                .client
-                .arm_dap_batch(self.id, self.hz, ops, None)?
-                .ok_or_else(|| fail("APv2 transfers unavailable".into()))?;
-            if batch.failure.is_some()
-                || batch.completed.len() != count as usize
-                || batch
-                    .completed
-                    .iter()
-                    .any(|op| op.status != FirmwareStatus::Ok)
-            {
-                return Err(fail(format!("Incomplete APv2 transfer after {first} prior words, current batch outcome uncertain: {:?}",batch.failure)));
-            }
-            if data.is_none() {
-                for item in batch.completed {
-                    bytes.extend_from_slice(&(item.value as u32).to_le_bytes());
-                }
-            }
-        }
-        Ok(bytes)
-    }
-
     fn word(&self, addr: u32) -> Result<u32, Failure> {
         let word = self.read_words(addr, 1)?;
         Ok(u32::from_le_bytes(

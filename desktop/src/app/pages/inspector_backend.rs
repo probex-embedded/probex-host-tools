@@ -217,14 +217,35 @@ fn execute(
     }
 }
 
+fn resolve_route(
+    link: Link,
+    ap: u8,
+    bypass_ir: u8,
+    hart: u32,
+    secure: bool,
+    device: Option<&probex_cortex::catalog::Device>,
+) -> Result<probex_runtime::TargetLink, String> {
+    if link.is_arm() {
+        let device = device.ok_or("Missing Cortex-M device description")?;
+        if let Some(port) = device.debug_route(ap)? {
+            return Ok(probex_runtime::TargetLink::ArmSwdV2 {
+                route: port.validate(link == Link::ArmSwd, secure)?,
+            });
+        }
+    }
+    Ok(link.target_link(ap, bypass_ir, hart))
+}
+
 impl App {
-    pub(super) fn inspector_route(&self) -> Option<(Link, u32, u8, u8)> {
+    pub(super) fn inspector_route(&self) -> Option<Result<probex_runtime::TargetLink, String>> {
         let (link, _) = self.gdb_connection()?;
-        Some((
+        Some(resolve_route(
             link,
-            self.gdb_hart.unwrap_or(0),
             self.gdb_arm.ap,
             self.gdb_arm.bypass_ir_bits,
+            self.gdb_hart.unwrap_or(0),
+            !self.cortex.trustzone_disabled,
+            self.gdb_device().map(|(_, device, _)| device),
         ))
     }
 
@@ -271,10 +292,14 @@ impl App {
             .gdb_board()
             .as_deref()
             .and_then(probex_proto::WchTarget::from_board);
-        let route = self.inspector_route();
-        let bypass_ir = self.gdb_arm.bypass_ir_bits;
-        let hart = self.gdb_hart.unwrap_or(0);
-        let ap = self.gdb_arm.ap;
+        let route = match self.inspector_route() {
+            Some(Ok(route)) => route,
+            Some(Err(error)) => {
+                self.error = Some(error);
+                return;
+            }
+            None => return,
+        };
         let Some((id, cancel)) = self.begin_probe_task(TaskKind::Inspector, "Inspect target", true)
         else {
             return;
@@ -288,12 +313,7 @@ impl App {
             move || {
                 cancel.check()?;
                 let target = runtime
-                    .open_target_checked(
-                        &probe,
-                        link.target_link(ap, bypass_ir, hart),
-                        clock,
-                        wch_target,
-                    )
+                    .open_target_checked(&probe, route, clock, wch_target)
                     .map_err(format_error)?;
                 let result = execute(&target, request, &cancel)?;
                 // A detach error cannot undo a write already read back from the target.
@@ -304,7 +324,8 @@ impl App {
             },
             move |app, result| {
                 app.inspector.task = None;
-                let current = app.inspector.revision == revision && app.inspector_route() == route;
+                let current =
+                    app.inspector.revision == revision && app.inspector_route() == Some(Ok(route));
                 let result = result.map(|(readout, release, actual)| {
                     if current {
                         app.inspector.last_wch = actual;
@@ -326,6 +347,83 @@ impl App {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_uses_the_selected_device_access_port() {
+        use probex_runtime::TargetLink;
+        let profile = |name| {
+            probex_cortex::profile::Profile::load_target(name, None, None, None, None, None)
+                .unwrap()
+        };
+        let legacy = profile("STM32F103ZE");
+        let modern = profile("Pico2-RP2350");
+        let route = |link, ap, secure, device| resolve_route(link, ap, 5, 0, secure, Some(device));
+        assert_eq!(
+            route(Link::ArmSwd, 0, false, legacy.device()).unwrap(),
+            TargetLink::ArmSwd { ap: 0 }
+        );
+        assert_eq!(
+            route(Link::ArmJtag, 2, true, legacy.device()).unwrap(),
+            TargetLink::ArmJtag {
+                ap: 2,
+                bypass_ir_bits: 5
+            }
+        );
+        let swd = |ap| route(Link::ArmSwd, ap, true, modern.device());
+        let first = swd(0).unwrap();
+        assert!(matches!(first, TargetLink::ArmSwdV2 { .. }));
+        assert_ne!(first, swd(1).unwrap());
+        assert!(swd(255).is_err());
+        assert!(route(Link::ArmJtag, 0, true, modern.device()).is_err());
+        assert!(route(Link::ArmSwd, 0, false, modern.device()).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires PROBEX_HIL_PROBE, PROBEX_HIL_DEVICE and a powered Cortex-M"]
+    fn inspector_swd_hil() -> Result<(), String> {
+        use crate::task_manager::ProbeTaskManager;
+        let probe = std::env::var("PROBEX_HIL_PROBE").map_err(format_error)?;
+        let name = std::env::var("PROBEX_HIL_DEVICE").map_err(format_error)?;
+        let processor = std::env::var("PROBEX_HIL_PROCESSOR").ok();
+        let pack = std::env::var_os("PROBEX_HIL_PACK").map(std::path::PathBuf::from);
+        let profile = probex_cortex::profile::Profile::load_target(
+            &name,
+            None,
+            None,
+            processor.as_deref(),
+            None,
+            pack.as_deref(),
+        )?;
+        let device = profile.device();
+        let ap = std::env::var("PROBEX_HIL_AP")
+            .ok()
+            .map(|v| v.parse::<u8>())
+            .transpose()
+            .map_err(format_error)?
+            .unwrap_or(device.ap);
+        let route = resolve_route(Link::ArmSwd, ap, 0, 0, true, Some(device))?;
+        let client = crate::watch_test_runtime::hil_runtime();
+        let mut tasks = ProbeTaskManager::default();
+        let (_, cancel) = tasks
+            .begin_probe(&probe, TaskKind::Inspector, "Inspect", true)
+            .unwrap();
+        for hz in [1_000_000, 10_000_000] {
+            let target = client
+                .open_target_checked(&probe, route, hz, None)
+                .map_err(format_error)?;
+            let cpuid = target.read_register(0xe000_ed00, 4).map_err(format_error)?;
+            let range = Range::new(0xe000_ed00, 4)?;
+            let Readout::Memory(_, data) = execute(&target, Inspect::Memory(range), &cancel)?
+            else {
+                return Err("Expected a memory result".into());
+            };
+            assert_eq!(data, cpuid);
+            assert_eq!(cpuid[3], 0x41);
+            println!("AP{ap} {} Hz CPUID {cpuid:02x?}", target.clock_hz());
+            target.finish().map_err(format_error)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn memory_diff_highlights_only_changed_bytes() {

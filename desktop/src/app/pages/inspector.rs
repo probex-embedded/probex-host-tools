@@ -34,7 +34,7 @@ pub(crate) struct Inspector {
     faults: faults::FaultState,
     pub(super) revision: u64,
     file_revision: u64,
-    route: Option<(Link, u32, u8, u8)>,
+    route: Option<Result<probex_runtime::TargetLink, String>>,
     pub(super) last_wch: Option<String>,
     address: String,
     length: u32,

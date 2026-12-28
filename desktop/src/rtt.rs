@@ -487,7 +487,12 @@ mod tests {
                         .unwrap()
                         .push(reg["value"].as_u64().unwrap());
                 }
-                0x4380_0052
+                observed
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .copied()
+                    .unwrap_or(0x4380_0052) as u32
             };
             IpcResponse::Json {
                 value: serde_json::json!({

@@ -2008,8 +2008,92 @@ impl RuntimeClient {
         })
     }
 
+    #[cfg(feature = "cortex-flash")]
+    pub(crate) fn view_register(
+        &self,
+        session: SessionId,
+        clock: u32,
+        op: ArmDapBatchOp,
+    ) -> Result<u32, String> {
+        let batch = self
+            .arm_dap_batch(session, clock, vec![op], None)
+            .map_err(|e| e.to_string())?
+            .ok_or("Probe does not support AP register access")?;
+        if let Some(err) = batch.failure {
+            return Err(format!("MEM-AP register access failed: {err:?}"));
+        }
+        probex_cortex::debug_view::register_result(&batch.completed)
+    }
+
+    /// Verify debug authorization on the selected AP before changing CSW.
+    #[cfg(feature = "cortex-flash")]
+    pub(crate) fn select_apv2_view(
+        &self,
+        session: SessionId,
+        clock: u32,
+        route: probex_cortex::apv2::Route,
+    ) -> Result<Option<probex_cortex::debug_view::SavedView>, String> {
+        use probex_cortex::debug_view::{MemAp, SavedView};
+        let Some(state) = route.debug_state() else {
+            return Ok(None);
+        };
+        let idr = MemAp::V2(route.base).idr()?;
+        let caps = self
+            .arm_dfp_capabilities(session)
+            .map_err(|e| e.to_string())?;
+        if !caps.is_some_and(|c| c.supports(probex_core::ArmDapBatchTransport::Swd, idr)) {
+            // Extended memory only. Keep the probe's existing view.
+            return Ok(None);
+        }
+        let bytes = self
+            .arm_apv2_words(session, clock, route.base, 0xe000_efb8, 1, None)
+            .map_err(|e| format!("Cannot read DAUTHSTATUS: {e}"))?;
+        state.authorize_debug(u32::from_le_bytes(
+            bytes.try_into().map_err(|_| "Invalid DAUTHSTATUS")?,
+        ))?;
+        let view = state.security_view().ok_or("Missing AP transaction view")?;
+        SavedView::select(MemAp::V2(route.base), view, &mut |op| {
+            self.view_register(session, clock, op)
+        })
+        .map(Some)
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    pub fn with_apv2_debug_view<T>(
+        &self,
+        session: SessionId,
+        clock: u32,
+        route: probex_cortex::apv2::Route,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, String> {
+        let saved = self.select_apv2_view(session, clock, route)?;
+        self.in_view(session, clock, saved, run)
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    fn in_view<T>(
+        &self,
+        session: SessionId,
+        clock: u32,
+        saved: Option<probex_cortex::debug_view::SavedView>,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, String> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        let restore = saved.map_or(Ok(()), |view| {
+            view.restore(&mut |op| self.view_register(session, clock, op))
+        });
+        match result {
+            Ok(value) => restore.map(|_| value),
+            Err(panic) => {
+                if let Err(error) = restore {
+                    tracing::warn!("Restoring AP CSW: {error}");
+                }
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
     /// Use the MEM-AP view of a TrustZone-disabled target on a live session.
-    /// No extra attach or halt. Restore CSW even when the operation fails.
     #[cfg(feature = "cortex-flash")]
     pub fn with_trustzone_disabled_view<T>(
         &self,
@@ -2018,36 +2102,14 @@ impl RuntimeClient {
         ap: u8,
         run: impl FnOnce() -> T,
     ) -> Result<T, String> {
-        let register = |offset, write: Option<u32>| {
-            let op = ArmDapBatchOp::Register {
-                ap: Some(ap),
-                offset,
-                read: write.is_none(),
-                value: write.unwrap_or_default(),
-                ignore_fault: false,
-            };
-            let batch = self
-                .arm_dap_batch(session, clock, vec![op], None)
-                .map_err(|e| e.to_string())?
-                .ok_or("Probe does not support AP register access")?;
-            if let Some(err) = batch.failure {
-                return Err(format!("MEM-AP register {offset:#x}: {err:?}"));
-            }
-            batch
-                .completed
-                .first()
-                .map(|item| item.value as u32)
-                .ok_or_else(|| "No MEM-AP response".to_owned())
+        use probex_cortex::{
+            debug_view::{MemAp, SavedView},
+            SecurityView,
         };
-        let control = probex_cortex::ApViewControl::from_idr(register(0xfc, None)?)?;
-        let csw = register(0, None)?;
-        let selected = control.select(csw, probex_cortex::SecurityView::Secure);
-        if csw == selected {
-            return Ok(run());
-        }
-        let result = register(0, Some(selected)).map(|_| run());
-        register(0, Some(csw))?;
-        result
+        let saved = SavedView::select(MemAp::V1(ap), SecurityView::Secure, &mut |op| {
+            self.view_register(session, clock, op)
+        })?;
+        self.in_view(session, clock, Some(saved), run)
     }
 
     pub fn arm_mem_read(

@@ -251,6 +251,15 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             *held = Some(open()?);
         }
         let session = held.as_mut().expect("attached session");
+        if let Some(port) = route {
+            return session
+                .client
+                .clone()
+                .with_apv2_debug_view(session.id, session.hz, port, || {
+                    execute(cli, link, core_hint, session, command)
+                })
+                .map_err(refused)?;
+        }
         if cli.trustzone_disabled && core.is_none_or(trustzone_core) {
             return session
                 .client

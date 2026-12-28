@@ -18,6 +18,12 @@ pub enum TargetLink {
     ArmSwdV2 {
         route: probex_cortex::apv2::Route,
     },
+    /// An explicit TrustZone-disabled selection on an Armv8-M APv1 target.
+    #[cfg(feature = "cortex-flash")]
+    ArmV1Disabled {
+        ap: u8,
+        jtag_bypass: Option<u8>,
+    },
     ArmJtag {
         ap: u8,
         bypass_ir_bits: u8,
@@ -42,6 +48,8 @@ pub struct TargetSession {
     clock_hz: u32,
     wch: Option<probex_proto::WchLink>,
     arm_ap: Option<ArmPort>,
+    #[cfg(feature = "cortex-flash")]
+    saved_view: Option<probex_cortex::debug_view::SavedView>,
     closed: bool,
 }
 
@@ -174,6 +182,8 @@ impl RuntimeClient {
             clock_hz: opened.clock_hz,
             wch: opened.wch,
             arm_ap: None,
+            #[cfg(feature = "cortex-flash")]
+            saved_view: None,
             closed: false,
         })
     }
@@ -218,6 +228,25 @@ impl RuntimeClient {
         wch_target: Option<probex_proto::WchTarget>,
     ) -> Result<TargetSession, ClientError> {
         let (id, actual, arm_ap) = match link {
+            #[cfg(feature = "cortex-flash")]
+            TargetLink::ArmV1Disabled { ap, jtag_bypass } => {
+                use probex_cortex::{
+                    debug_view::{MemAp, SavedView},
+                    SecurityView,
+                };
+                let link = match jtag_bypass {
+                    Some(bypass_ir_bits) => TargetLink::ArmJtag { ap, bypass_ir_bits },
+                    None => TargetLink::ArmSwd { ap },
+                };
+                let mut target = self.open_target(probe, link, clock_hz)?;
+                target.saved_view = Some(
+                    SavedView::select(MemAp::V1(ap), SecurityView::Secure, &mut |op| {
+                        self.view_register(target.id, target.clock_hz, op)
+                    })
+                    .map_err(|e| invalid(&e))?,
+                );
+                return Ok(target);
+            }
             TargetLink::ArmSwd { ap } => {
                 let opened = self.checked_swd(probe, clock_hz)?;
                 (opened.session, opened.clock_hz, Some(ArmPort::V1(ap)))
@@ -225,12 +254,13 @@ impl RuntimeClient {
             #[cfg(feature = "cortex-flash")]
             TargetLink::ArmSwdV2 { route } => {
                 let opened = self.checked_swd(probe, clock_hz)?;
-                let target = TargetSession {
+                let mut target = TargetSession {
                     client: self.clone(),
                     id: opened.session,
                     clock_hz: opened.clock_hz,
                     arm_ap: Some(ArmPort::V2(route.base)),
                     wch: None,
+                    saved_view: None,
                     closed: false,
                 };
                 route.verify(
@@ -243,6 +273,9 @@ impl RuntimeClient {
                     },
                     invalid,
                 )?;
+                target.saved_view = self
+                    .select_apv2_view(target.id, target.clock_hz, route)
+                    .map_err(|e| invalid(&e))?;
                 return Ok(target);
             }
             TargetLink::ArmJtag { ap, bypass_ir_bits } => {
@@ -270,6 +303,8 @@ impl RuntimeClient {
             clock_hz: actual,
             wch: None,
             arm_ap,
+            #[cfg(feature = "cortex-flash")]
+            saved_view: None,
             closed: false,
         })
     }
@@ -481,16 +516,32 @@ impl TargetSession {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<(), ClientError> {
+    fn close(&mut self) -> Result<(), ClientError> {
         self.closed = true;
-        self.client.detach(self.id, false)
+        #[cfg(feature = "cortex-flash")]
+        let restore = self.saved_view.take().map_or(Ok(()), |view| {
+            view.restore(&mut |op| self.client.view_register(self.id, self.clock_hz, op))
+        });
+        let detach = self.client.detach(self.id, false);
+        #[cfg(feature = "cortex-flash")]
+        if let Err(error) = restore {
+            return Err(invalid(&match detach {
+                Ok(()) => format!("Restoring AP CSW: {error}"),
+                Err(other) => format!("Restoring AP CSW: {error}. Detach failed: {other}"),
+            }));
+        }
+        detach
+    }
+
+    pub fn finish(mut self) -> Result<(), ClientError> {
+        self.close()
     }
 }
 
 impl Drop for TargetSession {
     fn drop(&mut self) {
         if !self.closed {
-            if let Err(error) = self.client.detach(self.id, false) {
+            if let Err(error) = self.close() {
                 tracing::warn!(session = self.id.0, "target cleanup failed: {error}");
             }
         }
@@ -822,30 +873,69 @@ mod tests {
                     value: json!({"session":9,"clock_hz":500000,"ack":1,"dpidr":0x4c013477}),
                 },
                 IpcRequest::DaemonRpc { operation, payload } => {
+                    if operation == "arm_dfp_capabilities" {
+                        return IpcResponse::Json {
+                            value: json!({"max_operations":16,"max_batch_us":200000,"swd_flags":0xa00,"jtag_flags":0}),
+                        };
+                    }
                     assert_eq!(operation, "arm_dap_batch");
                     let ops: Vec<ArmDapBatchOp> =
                         serde_json::from_value(payload["ops"].clone()).unwrap();
                     let i = count.fetch_add(1, Ordering::SeqCst);
-                    let [ArmDapBatchOp::ExtendedMemAp {
-                        architecture: 6,
-                        ap,
-                        width: 32,
-                        address,
-                        read,
-                        value,
-                    }] = ops.as_slice()
-                    else {
-                        panic!("{ops:?}")
+                    let reply = match ops.as_slice() {
+                        [ArmDapBatchOp::ExtendedMemAp {
+                            architecture: 6,
+                            ap,
+                            width: 32,
+                            address,
+                            read,
+                            value,
+                        }] => {
+                            assert_eq!(*ap, route.base);
+                            assert_eq!(*read, i != 8);
+                            match i {
+                                0 => 0x30004927,
+                                1 => core,
+                                2 => 0x411fd210,
+                                3 => {
+                                    assert_eq!(*address, 0xe000_efb8);
+                                    0xff
+                                }
+                                8 => {
+                                    assert_eq!((*address, *value), (0x20000000, 0x12345678));
+                                    0
+                                }
+                                _ => panic!("unexpected memory request {i}"),
+                            }
+                        }
+                        [ArmDapBatchOp::AccessPortV2 {
+                            address,
+                            read,
+                            value,
+                        }] => {
+                            assert_eq!(*address, route.base + if i == 4 { 0xdfc } else { 0xd00 });
+                            assert_eq!(*read, !matches!(i, 6 | 10));
+                            match i {
+                                4 => 0x34770008,
+                                5 | 11 => 0x43800042,
+                                6 => {
+                                    assert_eq!(*value, 0x03800042);
+                                    0
+                                }
+                                7 | 9 => 0x03800042,
+                                10 => {
+                                    assert_eq!(*value, 0x43800042);
+                                    0
+                                }
+                                _ => panic!("unexpected register request {i}"),
+                            }
+                        }
+                        _ => panic!("{ops:?}"),
                     };
-                    assert_eq!(*ap, route.base);
-                    assert_eq!(*read, i < 3);
-                    if i == 3 {
-                        assert_eq!((*address, *value), (0x20000000, 0x12345678));
-                    }
                     let item = ArmDapBatchItem {
                         ack: 1,
                         status: FirmwareStatus::Ok,
-                        value: [0x30004927, core, 0x411fd210, 0][i],
+                        value: reply,
                     };
                     IpcResponse::Json {
                         value: json!(ArmDapBatchExecution {
@@ -872,7 +962,7 @@ mod tests {
                     .write_register(0x20000000, &0x12345678u32.to_le_bytes())
                     .unwrap();
                 target.finish().unwrap();
-                assert_eq!(calls.load(Ordering::SeqCst), 4);
+                assert_eq!(calls.load(Ordering::SeqCst), 12);
             }
         }
     }

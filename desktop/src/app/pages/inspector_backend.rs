@@ -232,6 +232,16 @@ fn resolve_route(
                 route: port.validate(link == Link::ArmSwd, secure)?,
             });
         }
+        if !secure
+            && probex_cortex::programmer::CortexSecurityState::Disabled
+                .security_view_for_core(&device.core)
+                .is_some()
+        {
+            return Ok(probex_runtime::TargetLink::ArmV1Disabled {
+                ap,
+                jtag_bypass: (link == Link::ArmJtag).then_some(bypass_ir),
+            });
+        }
     }
     Ok(link.target_link(ap, bypass_ir, hart))
 }
@@ -315,12 +325,19 @@ impl App {
                 let target = runtime
                     .open_target_checked(&probe, route, clock, wch_target)
                     .map_err(format_error)?;
-                let result = execute(&target, request, &cancel)?;
+                let result = execute(&target, request, &cancel);
                 // A detach error cannot undo a write already read back from the target.
                 let actual = target
                     .wch_link()
                     .map(|wch| format!("{} · {} Hz · {wch}", link.label(), target.clock_hz()));
-                Ok((result, target.finish().map_err(format_error), actual))
+                let release = target.finish().map_err(format_error);
+                match (result, release) {
+                    (Ok(result), release) => Ok((result, release, actual)),
+                    (Err(error), Ok(())) => Err(error),
+                    (Err(error), Err(cleanup)) => {
+                        Err(format!("{error}. Cleanup failed: {cleanup}"))
+                    }
+                }
             },
             move |app, result| {
                 app.inspector.task = None;
@@ -407,7 +424,13 @@ pub(super) mod tests {
         let (_, cancel) = tasks
             .begin_probe(&probe, TaskKind::Inspector, "Inspect", true)
             .unwrap();
-        for hz in [1_000_000, 10_000_000] {
+        let address = std::env::var("PROBEX_HIL_READ")
+            .ok()
+            .map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16))
+            .transpose()
+            .map_err(format_error)?;
+        let mut reference = None;
+        for hz in [1_000_000, 10_000_000, 20_000_000] {
             let target = client
                 .open_target_checked(&probe, route, hz, None)
                 .map_err(format_error)?;
@@ -419,6 +442,15 @@ pub(super) mod tests {
             };
             assert_eq!(data, cpuid);
             assert_eq!(cpuid[3], 0x41);
+            if let Some(address) = address {
+                let range = Range::new(address, 4096)?;
+                let Readout::Memory(_, bytes) = execute(&target, Inspect::Memory(range), &cancel)?
+                else {
+                    return Err("Expected a memory result".into());
+                };
+                assert_eq!(bytes.len(), 4096);
+                assert_eq!(&bytes, reference.get_or_insert_with(|| bytes.clone()));
+            }
             println!("AP{ap} {} Hz CPUID {cpuid:02x?}", target.clock_hz());
             target.finish().map_err(format_error)?;
         }

@@ -12,6 +12,47 @@ use probex_core::{
     RttControlBlock, TransportStatus,
 };
 
+// Runtime batches go directly to probex-core, outside the Cortex programmer.
+// Finish a confirmed logical SWD WAIT on this same engine turn, before the
+// next caller can select another AP. Preserve the original receipt on success.
+fn finish_ap_wait(
+    transport: probex_core::ArmDapBatchTransport,
+    ops: &[probex_core::ArmDapBatchOp],
+    execution: &probex_core::ArmDapBatchExecution,
+    abort: impl FnOnce(u32) -> Result<u8, probex_core::ProberError>,
+) -> Result<(), probex_core::ProberError> {
+    use probex_core::{
+        ArmDapBatchExecutionFailure::Operation, ArmDapBatchOp as Op, FirmwareStatus,
+    };
+    let Some(Operation(failure)) = &execution.failure else {
+        return Ok(());
+    };
+    if transport != probex_core::ArmDapBatchTransport::Swd
+        || failure.status != FirmwareStatus::Busy
+        || failure.ack != 2
+        || failure.index != execution.completed.len()
+        || !matches!(
+            ops.get(failure.index),
+            Some(
+                Op::Register { ap: Some(_), .. }
+                    | Op::AccessPortV2 { .. }
+                    | Op::MemAp { .. }
+                    | Op::ExtendedMemAp { .. }
+            )
+        )
+    {
+        return Ok(());
+    }
+    let detail = match abort(0x1f) {
+        Ok(1) => return Ok(()),
+        Ok(ack) => format!("ACK {ack:#04x}"),
+        Err(error) => error.to_string(),
+    };
+    Err(probex_core::ProberError::Protocol(format!(
+        "SWD AP batch failed: {failure:?}. DAPABORT failed: {detail}"
+    )))
+}
+
 impl SessionEngine {
     fn control_arm(
         &mut self,
@@ -413,8 +454,20 @@ impl SessionEngine {
                     reason: "DAP batch requires an ARM session".into(),
                 })
                 .and_then(|transport| {
-                    self.core_session
-                        .arm_run_dap_batches(transport, clock_hz, &ops, max_packets)
+                    let reply = self.core_session.arm_run_dap_batches(
+                        transport,
+                        clock_hz,
+                        &ops,
+                        max_packets,
+                    )?;
+                    if let Some(batch) = &reply {
+                        finish_ap_wait(transport, &ops, batch, |value| {
+                            self.core_session
+                                .arm_dap_transfer(clock_hz, false, false, 0, false, false, value)
+                                .map(|reply| reply.ack)
+                        })?;
+                    }
+                    Ok(reply)
                 });
                 let _ = respond_to.send(result.map_err(SessionError::from));
                 None
@@ -925,3 +978,115 @@ type _TypeCheck = (
     RttControlBlock,
     TransportStatus,
 );
+
+#[cfg(test)]
+mod ap_wait_tests {
+    use super::finish_ap_wait;
+    use probex_core::{
+        ArmDapBatchExecution,
+        ArmDapBatchExecutionFailure::Operation,
+        ArmDapBatchFailure, ArmDapBatchOp as Op,
+        ArmDapBatchTransport::{Jtag, Swd},
+        FirmwareStatus::{Busy, IoFault},
+    };
+
+    #[test]
+    fn only_confirmed_swd_logical_wait_aborts_once() {
+        for op in [
+            Op::Register {
+                ap: Some(2),
+                read: true,
+                offset: 0,
+                value: 0,
+                ignore_fault: false,
+            },
+            Op::AccessPortV2 {
+                read: false,
+                address: 0x2d00,
+                value: 0,
+            },
+            Op::MemAp {
+                ap: 2,
+                width: 32,
+                read: true,
+                address: 0xe000_ed00,
+                value: 0,
+                ignore_fault: false,
+            },
+            Op::ExtendedMemAp {
+                architecture: 6,
+                ap: 0x4000,
+                width: 32,
+                read: false,
+                address: 0x2000,
+                value: 0,
+            },
+        ] {
+            for (link, status, ack, expected) in [
+                (Swd, Busy, 2, true),
+                (Jtag, Busy, 2, false),
+                (Swd, Busy, 0, false),
+                (Swd, IoFault, 7, false),
+                (Swd, IoFault, 2, false),
+            ] {
+                let batch = ArmDapBatchExecution {
+                    execution_packets: 1,
+                    completed: vec![],
+                    failure: Some(Operation(ArmDapBatchFailure {
+                        index: 0,
+                        status,
+                        ack,
+                    })),
+                };
+                let mut sent = vec![];
+                finish_ap_wait(link, &[op], &batch, |value| {
+                    sent.push(value);
+                    Ok(1)
+                })
+                .unwrap();
+                assert_eq!(sent, if expected { vec![0x1f] } else { vec![] });
+                if expected {
+                    let err = finish_ap_wait(link, &[op], &batch, |_| Ok(7))
+                        .unwrap_err()
+                        .to_string();
+                    assert!(
+                        err.contains("Busy")
+                            && err.contains("DAPABORT failed")
+                            && err.contains("0x07")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raw_transfer_dp_or_missing_operation_never_aborts() {
+        let batch = ArmDapBatchExecution {
+            execution_packets: 1,
+            completed: vec![],
+            failure: Some(Operation(ArmDapBatchFailure {
+                index: 0,
+                status: Busy,
+                ack: 2,
+            })),
+        };
+        for ops in [
+            vec![],
+            vec![Op::Register {
+                ap: None,
+                read: true,
+                offset: 0,
+                value: 0,
+                ignore_fault: false,
+            }],
+            vec![Op::Transfer {
+                ap: true,
+                read: true,
+                offset: 0,
+                value: 0,
+            }],
+        ] {
+            finish_ap_wait(Swd, &ops, &batch, |_| panic!("unexpected abort")).unwrap();
+        }
+    }
+}

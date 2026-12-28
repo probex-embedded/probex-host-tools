@@ -688,7 +688,7 @@ pub enum EngineCommand {
         clock_hz: u32,
         ops: Vec<probex_core::ArmDapBatchOp>,
         max_packets: Option<usize>,
-        respond_to: extensions::Resp<Option<probex_core::ArmDapBatchExecution>>,
+        respond_to: extensions::Resp<Option<crate::DapBatchReport>>,
     },
     ArmMemRead {
         clock_hz: u32,

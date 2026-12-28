@@ -152,14 +152,15 @@ impl RuntimeClient {
                 })
                 .collect();
             let batch = self
-                .arm_dap_batch(session, clock_hz, ops, None)?
+                .arm_dap_batch_report(session, clock_hz, ops, None)?
                 .ok_or_else(|| fail("APv2 transfers unavailable".into()))?;
             // Older probes omit the per-item ACK on logical memory operations.
-            if let Some(fault) = batch.failure {
+            if let Some(fault) = batch.failure_detail() {
                 return Err(fail(format!(
-                    "APv2 batch starting at word {first} failed: {fault:?}"
+                    "APv2 batch starting at word {first} failed: {fault}"
                 )));
             }
+            let batch = batch.result;
             if batch.completed.len() != count as usize {
                 return Err(ClientError::InvalidResponse);
             }
@@ -912,6 +913,57 @@ mod tests {
             target.finish().unwrap();
             assert_eq!(count.load(Ordering::SeqCst), 1);
         }
+    }
+
+    #[test]
+    fn inspector_apv2_preserves_the_diagnostic_from_the_daemon() {
+        let calls = Arc::new(AtomicUsize::default());
+        let count = calls.clone();
+        let runtime = RuntimeClient::with_responder(move |request, _| {
+            let IpcRequest::DaemonRpc { operation, payload } = request else {
+                panic!("{request:?}")
+            };
+            assert_eq!(operation, "arm_dap_batch");
+            assert_eq!(count.fetch_add(1, Ordering::SeqCst), 0);
+            let ops =
+                serde_json::from_value::<Vec<probex_core::ArmDapBatchOp>>(payload["ops"].clone())
+                    .unwrap();
+            let reply = probex_core::ArmDfpCapabilities::from_wire(16, 20_000, 0xfbfb, 0)
+                .decode_batch_report(
+                    probex_core::ArmDapBatchTransport::Swd,
+                    &[
+                        11, 4, 0, 0, 0, 0, 2, 1, 0, 0, 1, 10, 15, 2, 7, 4, 0, 1, 4, 7, 4, 2,
+                    ],
+                    &ops,
+                )
+                .unwrap();
+            IpcResponse::Json {
+                value: json!(crate::DapBatchReport {
+                    result: probex_core::ArmDapBatchExecution {
+                        execution_packets: 1,
+                        completed: vec![],
+                        failure: reply
+                            .result
+                            .failure
+                            .map(probex_core::ArmDapBatchExecutionFailure::Operation),
+                    },
+                    diagnostic: reply.diagnostic,
+                }),
+            }
+        });
+        let error = runtime
+            .arm_apv2_words(ID, 1_000_000, 0x4000, 0xe000_edf0, 1, None)
+            .unwrap_err()
+            .to_string();
+        for part in [
+            "SWD DRW",
+            "WAIT retries 7",
+            "CSW restore Busy",
+            "cleanup CSW",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

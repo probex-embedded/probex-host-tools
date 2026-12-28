@@ -105,10 +105,10 @@ impl CoreControlResult {
     fn from_arm(status: Option<ArmCoreStatus>, arm: Option<ArmNativeReceipt>) -> Self {
         let arm_status =
             |core: ArmCoreStatus, stop_id: Option<u32>, pc: Option<u32>| CoreObservation {
-                state: if core.halted {
-                    TargetState::Halted
-                } else if core.lockup {
+                state: if core.lockup || core.reset_sticky {
                     TargetState::Uncertain
+                } else if core.halted {
+                    TargetState::Halted
                 } else {
                     TargetState::Running
                 },
@@ -700,6 +700,7 @@ impl RuntimeClient {
                 let deadline = Instant::now() + timeout;
                 let mut receipt = issue(ArmNativeOp::Snapshot)?;
                 while receipt.cleanup == FirmwareStatus::Ok
+                    && !receipt.core.is_some_and(|c| c.reset_sticky || c.lockup)
                     && (receipt.status == FirmwareStatus::Timeout
                         || (receipt.status == FirmwareStatus::Ok
                             && receipt.stop_id.is_none_or(|id| id == after)))
@@ -719,7 +720,8 @@ impl RuntimeClient {
                     })?;
                 }
                 stopped = Some(
-                    receipt.status == FirmwareStatus::Ok
+                    !receipt.core.is_some_and(|c| c.reset_sticky || c.lockup)
+                        && receipt.status == FirmwareStatus::Ok
                         && receipt.stop_id.is_some_and(|id| id != after),
                 );
                 receipt

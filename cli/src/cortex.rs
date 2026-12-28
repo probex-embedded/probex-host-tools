@@ -429,12 +429,10 @@ fn execute(
     if session.apv2.is_some()
         && matches!(
             command,
-            Command::Break { .. }
-                | Command::Unbreak { .. }
-                | Command::Breaks
+            Command::Break { flash: true, .. }
+                | Command::Break { auto: true, .. }
                 | Command::Watch { .. }
                 | Command::Rtt { .. }
-                | Command::WaitStop { .. }
         )
     {
         return Err(Failure::usage("This command requires an APSEL session"));
@@ -568,7 +566,7 @@ fn execute(
             let device = cli.device.as_deref().unwrap();
             session.install_flash_point(device, address, *auto)?;
         }
-        Command::Break { addr, .. } => session.install_breakpoint(dispatch::address(addr)?)?,
+        Command::Break { addr, .. } => session.install_breakpoints(addr)?,
         Command::Unbreak { addr } => session.remove_point(false, dispatch::address(addr)?)?,
         Command::Breaks => session.list_points(false),
         Command::Watch { action } => session.watch(action)?,
@@ -656,26 +654,74 @@ impl ArmSession {
     }
 
     fn wait_stop(&mut self, timeout_ms: u32) -> Result<(), Failure> {
-        let result = self.client.debug_core_control(
-            self.id,
-            DebugTarget::CortexM {
-                clock_hz: self.hz,
-                ap: self.ap,
-            },
-            CoreControl::WaitStop {
-                after_stop_id: None,
-                timeout: Duration::from_millis(u64::from(timeout_ms)),
-            },
-            |_| Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
-        )?;
-        let CoreControlResult {
-            arm: Some(receipt),
-            stopped,
-            ..
-        } = result
-        else {
-            return Err(refused("unexpected Cortex-M stop response"));
+        let (receipt, stopped) = if let Some(base) = self.apv2 {
+            let caps = self
+                .client
+                .arm_native_capabilities(self.id)?
+                .filter(|c| c.supports_apv2_core())
+                .ok_or_else(|| refused("APv2 wait unavailable"))?;
+            let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms.into());
+            loop {
+                let ms = deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis()
+                    .min(caps.max_wait_ms.into()) as u16;
+                let op = if ms == 0 {
+                    Apv2Action::Status
+                } else {
+                    Apv2Action::Wait {
+                        after: 0,
+                        wait_ms: ms,
+                    }
+                };
+                let stop = self
+                    .client
+                    .arm_apv2(self.id, self.hz, base, op)?
+                    .ok_or_else(|| refused("APv2 wait unavailable"))?;
+                if stop.core.reset_sticky
+                    || stop.core.lockup
+                    || stop.core.halted
+                    || ms == 0
+                    || std::time::Instant::now() >= deadline
+                {
+                    break (
+                        stop.receipt,
+                        Some(stop.core.halted && stop.receipt.stop_id.is_some()),
+                    );
+                }
+            }
+        } else {
+            let result = self.client.debug_core_control(
+                self.id,
+                DebugTarget::CortexM {
+                    clock_hz: self.hz,
+                    ap: self.ap,
+                },
+                CoreControl::WaitStop {
+                    after_stop_id: None,
+                    timeout: Duration::from_millis(u64::from(timeout_ms)),
+                },
+                |_| Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            )?;
+            let CoreControlResult {
+                arm: Some(receipt),
+                stopped,
+                ..
+            } = result
+            else {
+                return Err(refused("unexpected Cortex-M stop response"));
+            };
+            (receipt, stopped)
         };
+        if let Some(core) = receipt.core.filter(|c| c.lockup || c.reset_sticky) {
+            show_status(core);
+            return Err(refused(format!(
+                "wait interrupted: reset={}, lockup={}, cleanup={}",
+                core.reset_sticky,
+                core.lockup,
+                receipt.cleanup.as_str()
+            )));
+        }
         if stopped != Some(true)
             && receipt.cleanup == FirmwareStatus::Ok
             && matches!(receipt.status, FirmwareStatus::Timeout | FirmwareStatus::Ok)

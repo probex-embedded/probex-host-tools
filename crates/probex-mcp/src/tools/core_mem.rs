@@ -69,15 +69,33 @@ fn handle_core_control(ctx: &mut McpContext, args: &Value) -> Result<Value, Tool
         let receipt = run.observation.unwrap_or(run.command);
         let stopped = receipt.status == probex_core::FirmwareStatus::Ok
             && receipt.cleanup == probex_core::FirmwareStatus::Ok
-            && receipt.core.is_some_and(|c| c.halted)
+            && receipt
+                .core
+                .is_some_and(|c| c.halted && !c.lockup && !c.reset_sticky)
             && receipt.stop_id.is_some();
-        let mut result = json!({"command":run.command,"receipt":receipt,"stopped":stopped,"core":receipt.core,"registers":run.registers});
+        let mut result = json!({"command":run.command,"receipt":receipt,"wait_event":receipt.wait_event(),"stopped":stopped,"core":receipt.core,"registers":run.registers});
         if let probex_core::ArmRun::Apv2ResumeWait { base, .. } = op {
             result["apv2_base"] = json!(base)
         } else {
             result["ap"] = json!(ap)
         }
         return Ok(json!({"session_id":sid,"arch":arch,"result":result}));
+    }
+    if action == "install_group" && arm {
+        if args.as_object().is_none_or(|a| {
+            a.keys()
+                .any(|k| !matches!(k.as_str(), "session_id" | "action" | "addresses" | "ap"))
+        }) {
+            return Err(ToolError::invalid_params("Unexpected group argument"));
+        }
+        let op = arm_native::group(args)?;
+        let r = ctx
+            .client
+            .arm_native_command(session_id, clock_hz, ap, op)
+            .map_err(ToolError::from_client)?;
+        return Ok(
+            json!({"session_id":sid,"arch":arch,"result":{"receipt":r,"installed":r.detail,"first_token":r.token}}),
+        );
     }
     if action.starts_with("apv2_") || args.get("apv2_base").is_some() {
         if !arm {
@@ -90,11 +108,14 @@ fn handle_core_control(ctx: &mut McpContext, args: &Value) -> Result<Value, Tool
                 .arm_apv2_debug(session_id, clock_hz, base, request)
                 .map_err(ToolError::from_client)?;
             let result = match reply {
+                Apv2DebugReply::Sram(_) => {
+                    return Err(ToolError::invalid_params("Unexpected memory reply"))
+                }
                 Apv2DebugReply::Registers(batch) => {
                     json!({"apv2_base":base,"items":batch.items,"cleanup_status":batch.cleanup_status})
                 }
                 Apv2DebugReply::Receipt(r) => {
-                    json!({"apv2_base":base,"receipt":r,"slot":r.point_slot(),"observed_dwt_matches":r.observed_dwt_matches()})
+                    json!({"apv2_base":base,"receipt":r,"installed":(r.action==16).then_some(r.detail),"slot":r.point_slot(),"observed_dwt_matches":r.observed_dwt_matches()})
                 }
             };
             return Ok(json!({"session_id":sid,"arch":arch,"result":result}));
@@ -107,10 +128,11 @@ fn handle_core_control(ctx: &mut McpContext, args: &Value) -> Result<Value, Tool
             .ok_or_else(|| {
                 ToolError::invalid_params("APv2 unavailable for this firmware, payload or clock")
             })?;
-        let mut result = json!({"apv2_base":base,"receipt":stop.receipt,"core":stop.core,"registers":stop.registers});
+        let mut result = json!({"apv2_base":base,"receipt":stop.receipt,"wait_event":stop.receipt.wait_event(),"core":stop.core,"registers":stop.registers});
         if let probex_core::Apv2Action::Wait { after, .. } = op {
             result["stopped"] = json!(
-                stop.receipt.status == probex_core::FirmwareStatus::Ok
+                !stop.receipt.wait_event()
+                    && stop.receipt.status == probex_core::FirmwareStatus::Ok
                     && stop.receipt.stop_id.is_some_and(|id| id != after)
             );
             result["observation"] = json!({"state":if stop.core.halted {"halted"} else {"running"},

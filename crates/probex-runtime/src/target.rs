@@ -130,6 +130,54 @@ impl RuntimeClient {
         {
             return Err(fail("Invalid APv2 word range".into()));
         }
+        // Bound each daemon payload without downgrading larger SRAM requests.
+        if words > 4096
+            && addr >= 0x20000000
+            && u64::from(addr) + 4 * u64::from(words) <= 0x22000000
+        {
+            let mut result = Vec::new();
+            for first in (0..words).step_by(4096) {
+                let n = (words - first).min(4096);
+                let chunk = data.map(|d| &d[first as usize * 4..(first + n) as usize * 4]);
+                result.extend(self.arm_apv2_words(
+                    session,
+                    clock_hz,
+                    base,
+                    addr + 4 * first,
+                    n,
+                    chunk,
+                )?);
+            }
+            return Ok(result);
+        }
+        if (2..=4096).contains(&words)
+            && addr >= 0x20000000
+            && u64::from(addr) + 4 * u64::from(words) <= 0x22000000
+        {
+            match self.arm_apv2_debug(
+                session,
+                clock_hz,
+                base,
+                crate::Apv2DebugRequest::Sram {
+                    address: addr,
+                    words,
+                    data: data.map(<[u8]>::to_vec),
+                },
+            )? {
+                crate::Apv2DebugReply::Sram(Some(bytes))
+                    if bytes.len()
+                        == if data.is_some() {
+                            0
+                        } else {
+                            4 * words as usize
+                        } =>
+                {
+                    return Ok(bytes)
+                }
+                crate::Apv2DebugReply::Sram(None) => (),
+                _ => return Err(fail("Invalid APv2 block receipt".into())),
+            }
+        }
         let mut bytes = Vec::new();
         for first in (0..words).step_by(256) {
             let count = (words - first).min(256);
@@ -964,6 +1012,29 @@ mod tests {
             assert!(error.contains(part), "{error}");
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn inspector_and_cli_share_sram_rpc_without_write_replay() {
+        let calls = Arc::new(AtomicUsize::default());
+        let n = calls.clone();
+        let runtime = RuntimeClient::with_responder(move |request, _| {
+            let IpcRequest::DaemonRpc { operation, payload } = request else {
+                panic!("{request:?}")
+            };
+            assert_eq!(operation, "arm_apv2_debug");
+            assert_eq!(payload["base"], 0x1_0000_4000u64);
+            let i = n.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(payload["action"]["Sram"]["words"], 2);
+            assert_eq!(payload["action"]["Sram"]["data"].is_null(), i == 0);
+            IpcResponse::Json {
+                value: json!(crate::Apv2DebugReply::Sram(Some(vec![1; 8]))),
+            }
+        });
+        let run = |data| runtime.arm_apv2_words(ID, 10000000, 0x1_0000_4000, 0x20000000, 2, data);
+        assert_eq!(run(None).unwrap(), vec![1; 8]);
+        assert!(run(Some(&[2; 8])).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

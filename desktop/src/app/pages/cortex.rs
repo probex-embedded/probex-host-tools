@@ -239,16 +239,15 @@ impl CortexForm {
 
     pub(super) fn binary_limit(&self) -> usize {
         if self.dfp_sequence.is_some() {
-            return programmer::MAX_WORK_BYTES as usize;
+            return self.sequence_flash().map_or(0, |f| f.region.size as usize);
         }
         self.catalog
             .as_ref()
             .and_then(|catalog| catalog.devices.get(self.device))
             .and_then(|device| device.banks.get(self.bank))
-            .map_or(
-                programmer::MAX_WORK_BYTES,
-                programmer::flash_transaction_limit,
-            ) as usize
+            .map_or(0, |bank| {
+                usize::try_from(programmer::flash_transaction_limit(bank)).unwrap_or(usize::MAX)
+            })
     }
 
     fn load_image(&self) -> Result<Vec<image::Segment>, String> {

@@ -278,7 +278,7 @@ pub(super) fn read_target_width(
     })?;
     let execution = ctx
         .client
-        .arm_dap_batch(
+        .arm_dap_batch_report(
             SessionId(sid),
             clock_hz,
             vec![probex_core::ArmDapBatchOp::MemAp {
@@ -295,14 +295,14 @@ pub(super) fn read_target_width(
         .ok_or_else(|| {
             ToolError::runtime("unsupported", "ARM DAP batch returned no result", None)
         })?;
-    if let Some(failure) = execution.failure {
+    if let Some(failure) = execution.failure_detail() {
         return Err(ToolError::runtime(
             "memory_access_fault",
-            format!("ARM {width_bits}-bit read failed: {failure:?}"),
+            format!("ARM {width_bits}-bit read failed: {failure}"),
             None,
         ));
     }
-    let item = execution.completed.first().ok_or_else(|| {
+    let item = execution.result.completed.first().ok_or_else(|| {
         ToolError::runtime("unexpected", "ARM DAP batch completed no items", None)
     })?;
     if item.status != probex_core::FirmwareStatus::Ok {
@@ -345,7 +345,7 @@ pub(super) fn write_target_width(
     let value = little_u32(data)?;
     let execution = ctx
         .client
-        .arm_dap_batch(
+        .arm_dap_batch_report(
             SessionId(sid),
             clock_hz,
             vec![probex_core::ArmDapBatchOp::MemAp {
@@ -362,14 +362,14 @@ pub(super) fn write_target_width(
         .ok_or_else(|| {
             ToolError::runtime("unsupported", "ARM DAP batch returned no result", None)
         })?;
-    if let Some(failure) = execution.failure {
+    if let Some(failure) = execution.failure_detail() {
         return Err(ToolError::runtime(
             "memory_access_fault",
-            format!("ARM {width_bits}-bit write failed: {failure:?}"),
+            format!("ARM {width_bits}-bit write failed: {failure}"),
             None,
         ));
     }
-    let item = execution.completed.first().ok_or_else(|| {
+    let item = execution.result.completed.first().ok_or_else(|| {
         ToolError::runtime("unexpected", "ARM DAP batch completed no items", None)
     })?;
     if item.status != probex_core::FirmwareStatus::Ok {

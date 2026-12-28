@@ -18,39 +18,28 @@ use probex_core::{
 fn finish_ap_wait(
     transport: probex_core::ArmDapBatchTransport,
     ops: &[probex_core::ArmDapBatchOp],
-    execution: &probex_core::ArmDapBatchExecution,
+    report: &crate::DapBatchReport,
     abort: impl FnOnce(u32) -> Result<u8, probex_core::ProberError>,
 ) -> Result<(), probex_core::ProberError> {
-    use probex_core::{
-        ArmDapBatchExecutionFailure::Operation, ArmDapBatchOp as Op, FirmwareStatus,
-    };
+    use probex_core::ArmDapBatchExecutionFailure::Operation;
+    let execution = &report.result;
     let Some(Operation(failure)) = &execution.failure else {
         return Ok(());
     };
-    if transport != probex_core::ArmDapBatchTransport::Swd
-        || failure.status != FirmwareStatus::Busy
-        || failure.ack != 2
-        || failure.index != execution.completed.len()
-        || !matches!(
-            ops.get(failure.index),
-            Some(
-                Op::Register { ap: Some(_), .. }
-                    | Op::AccessPortV2 { .. }
-                    | Op::MemAp { .. }
-                    | Op::ExtendedMemAp { .. }
-            )
-        )
-    {
+    // Preserve the prefix and probe evidence. Only the shared backend may
+    // request legacy cleanup. A failed cleanup is never retried.
+    if failure.index != execution.completed.len() {
         return Ok(());
     }
-    let detail = match abort(0x1f) {
-        Ok(1) => return Ok(()),
-        Ok(ack) => format!("ACK {ack:#04x}"),
-        Err(error) => error.to_string(),
-    };
-    Err(probex_core::ProberError::Protocol(format!(
-        "SWD AP batch failed: {failure:?}. DAPABORT failed: {detail}"
-    )))
+    failure
+        .recovery(transport, ops, report.diagnostic.as_ref())
+        .finish(abort)
+        .map(|_| ())
+        .map_err(|detail| {
+            probex_core::ProberError::Protocol(format!(
+                "SWD AP batch failed: {failure:?}. DAPABORT failed: {detail}"
+            ))
+        })
 }
 
 impl SessionEngine {
@@ -454,20 +443,23 @@ impl SessionEngine {
                     reason: "DAP batch requires an ARM session".into(),
                 })
                 .and_then(|transport| {
-                    let reply = self.core_session.arm_run_dap_batches(
+                    let reply = self.core_session.arm_run_dap_batches_report(
                         transport,
                         clock_hz,
                         &ops,
                         max_packets,
                     )?;
-                    if let Some(batch) = &reply {
-                        finish_ap_wait(transport, &ops, batch, |value| {
-                            self.core_session
-                                .arm_dap_transfer(clock_hz, false, false, 0, false, false, value)
-                                .map(|reply| reply.ack)
-                        })?;
-                    }
-                    Ok(reply)
+                    let Some(report) = reply else { return Ok(None) };
+                    let batch = crate::DapBatchReport {
+                        result: report.result,
+                        diagnostic: report.diagnostic,
+                    };
+                    finish_ap_wait(transport, &ops, &batch, |value| {
+                        self.core_session
+                            .arm_dap_transfer(clock_hz, false, false, 0, false, false, value)
+                            .map(|reply| reply.ack)
+                    })?;
+                    Ok(Some(batch))
                 });
                 let _ = respond_to.send(result.map_err(SessionError::from));
                 None
@@ -1039,6 +1031,10 @@ mod ap_wait_tests {
                     })),
                 };
                 let mut sent = vec![];
+                let batch = crate::DapBatchReport {
+                    result: batch,
+                    diagnostic: None,
+                };
                 finish_ap_wait(link, &[op], &batch, |value| {
                     sent.push(value);
                     Ok(1)
@@ -1060,6 +1056,51 @@ mod ap_wait_tests {
     }
 
     #[test]
+    fn diagnosed_wait_keeps_daemon_prefix_and_never_repeats_cleanup() {
+        let caps = probex_core::ArmDfpCapabilities::from_wire(16, 20_000, 0xfbfb, 0);
+        for op in [
+            Op::Register {
+                ap: Some(2),
+                read: true,
+                offset: 0xfc,
+                value: 0,
+                ignore_fault: false,
+            },
+            Op::AccessPortV2 {
+                read: true,
+                address: 0x4dfc,
+                value: 0,
+            },
+        ] {
+            let wire = [
+                11, 4, 0, 0, 0, 0, 2, 1, 0, 0, 1, 0x5b, 14, 2, 7, 4, 4, 2, 255, 0, 0, 0,
+            ];
+            let receipt = caps.decode_batch_report(Swd, &wire, &[op]).unwrap();
+            let report = crate::DapBatchReport {
+                result: ArmDapBatchExecution {
+                    execution_packets: 1,
+                    completed: vec![],
+                    failure: receipt.result.failure.map(Operation),
+                },
+                diagnostic: receipt.diagnostic,
+            };
+            finish_ap_wait(Swd, &[op], &report, |_| panic!("duplicate DAPABORT")).unwrap();
+            let json = serde_json::to_value(&report).unwrap();
+            let old: ArmDapBatchExecution = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(old.execution_packets, 1);
+            let decoded: crate::DapBatchReport = serde_json::from_value(json).unwrap();
+            let message = decoded.failure_detail().unwrap();
+            assert!(
+                message.contains("RDBUFF after IDR") && message.contains("DAPABORT Busy"),
+                "{message}"
+            );
+            let legacy: crate::DapBatchReport =
+                serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+            assert!(legacy.diagnostic.is_none());
+        }
+    }
+
+    #[test]
     fn raw_transfer_dp_or_missing_operation_never_aborts() {
         let batch = ArmDapBatchExecution {
             execution_packets: 1,
@@ -1069,6 +1110,10 @@ mod ap_wait_tests {
                 status: Busy,
                 ack: 2,
             })),
+        };
+        let batch = crate::DapBatchReport {
+            result: batch,
+            diagnostic: None,
         };
         for ops in [
             vec![],

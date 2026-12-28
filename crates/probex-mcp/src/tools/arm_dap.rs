@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use probex_core::{
-    ArmDapBatchExecution, ArmDapBatchExecutionFailure, ArmDapBatchOp, FirmwareStatus, ProberError,
-};
+use probex_core::{ArmDapBatchExecutionFailure, ArmDapBatchOp, FirmwareStatus, ProberError};
 use probex_proto::{ClientError, DaemonError, SessionId};
+use probex_runtime::DapBatchReport;
 use serde_json::{json, Value};
 
 use crate::{
@@ -81,10 +80,10 @@ fn run(
     ops: Vec<ArmDapBatchOp>,
     limit: Option<usize>,
     required: bool,
-) -> Result<Option<ArmDapBatchExecution>, ToolError> {
+) -> Result<Option<DapBatchReport>, ToolError> {
     let result = ctx
         .client
-        .arm_dap_batch(sid, clock, ops, limit)
+        .arm_dap_batch_report(sid, clock, ops, limit)
         .map_err(|error| match error {
             ClientError::Daemon(DaemonError::InvalidArgument { message }) if limit.is_some() => {
                 ToolError::runtime("batch_too_large", message, None)
@@ -101,15 +100,19 @@ fn run(
     Ok(result)
 }
 
-fn finish(result: Value, execution: ArmDapBatchExecution) -> Result<Value, ToolError> {
+fn finish(result: Value, execution: DapBatchReport) -> Result<Value, ToolError> {
     finish_batch(result, execution, false)
 }
 
 fn finish_batch(
     mut result: Value,
-    execution: ArmDapBatchExecution,
+    execution: DapBatchReport,
     may_read_ahead: bool,
 ) -> Result<Value, ToolError> {
+    let DapBatchReport {
+        result: execution,
+        diagnostic,
+    } = execution;
     // More ID reads can already be in flight when the first failed reply arrives.
     let ordered = !may_read_ahead || execution.execution_packets <= 1;
     result["execution"] = json!("firmware");
@@ -120,15 +123,15 @@ fn finish_batch(
         Some(ArmDapBatchExecutionFailure::Operation(failure)) => {
             result["failure"] = json!({"index":failure.index,"status":format!("{:?}",failure.status),
                 "ack":failure.ack,"effect":"unknown"});
+            let mut message = format!("ARM batch stopped at item {}", failure.index);
+            if let Some(diag) = diagnostic {
+                result["failure"]["diagnostic"] = json!(diag);
+                message.push_str(&format!(". {diag}"));
+            }
             if ordered {
                 result["failure"]["not_attempted_from"] = json!(failure.index + 1);
             }
-            Err(ToolError::runtime(
-                "partial_failure",
-                format!("ARM batch stopped at item {}", failure.index),
-                None,
-            )
-            .with_receipt(result))
+            Err(ToolError::runtime("partial_failure", message, None).with_receipt(result))
         }
         Some(ArmDapBatchExecutionFailure::Exchange { index, error }) => {
             let rejected = matches!(error, ProberError::FirmwareError { .. });
@@ -235,7 +238,7 @@ pub(super) fn register_batch(
         if let Some(execution) = run(ctx, sid, clock, batch_ops, max, required)? {
             let items = ops
                 .iter()
-                .zip(&execution.completed)
+                .zip(&execution.result.completed)
                 .enumerate()
                 .map(|(index, (op, item))| op.item(index, item.ack, item.value))
                 .collect();
@@ -351,7 +354,7 @@ pub(super) fn memory_reads(
         fields.push((ap, address, width));
     }
     let execution = run(ctx, sid, clock, ops, limit, true)?.expect("required batch");
-    let items: Vec<_> = fields.into_iter().zip(&execution.completed).enumerate().map(|(index, ((ap, address, width), item))| {
+    let items: Vec<_> = fields.into_iter().zip(&execution.result.completed).enumerate().map(|(index, ((ap, address, width), item))| {
         json!({"index":index,"ap":ap,"address":format!("0x{address:08x}"),"width":width,"status":"ok",
             "value":item.value,"hex":format!("0x{:0digits$x}",item.value,digits=usize::from(width)*2)})
     }).collect();
@@ -409,10 +412,10 @@ pub(crate) fn target_description(
             .then(|| u32::try_from(item.value).ok())
             .flatten()
     };
-    let dpidr = ids.completed.first().and_then(identity);
+    let dpidr = ids.result.completed.first().and_then(identity);
     let ports: Vec<_> = routes
         .into_iter()
-        .zip(ids.completed.iter().skip(1))
+        .zip(ids.result.completed.iter().skip(1))
         .map(|((ap, base), idr)| (ap, base, identity(idr)))
         .collect();
     finish(json!({"session_id": sid.0}), ids)?;
@@ -447,7 +450,7 @@ pub(crate) fn target_description(
     let mut core_values = Vec::new();
     if !core_reads.is_empty() {
         let execution = run(ctx, sid, clock, core_reads, None, true)?.expect("required batch");
-        core_values.extend(execution.completed.iter().map(identity));
+        core_values.extend(execution.result.completed.iter().map(identity));
         finish(json!({"session_id":sid.0}), execution)?;
     }
     let mut core_values = core_values.chunks_exact(2);
@@ -508,6 +511,7 @@ pub(super) fn capabilities(
         .map_err(ToolError::from_client)?;
     Ok(match caps {
         Some(caps) => json!({
+            "swd_diagnostics":transport == ArmDapBatchTransport::Swd && caps.has_swd_diagnostics(),
             "max_operations":caps.max_operations,"max_batch_us":caps.max_batch_us,
             "raw":caps.supports(transport,ArmDapBatchOp::Transfer { ap:false,read:true,offset:0,value:0 }),
             "completed":caps.has_completed_register_access(transport),
@@ -520,11 +524,48 @@ pub(super) fn capabilities(
 }
 
 #[test]
+fn diagnostic_is_nested_in_the_failure_receipt() {
+    let caps = probex_core::ArmDfpCapabilities::from_wire(16, 20_000, 0xfbfb, 0);
+    let op = ArmDapBatchOp::ExtendedMemAp {
+        architecture: 6,
+        ap: 0x4000,
+        width: 32,
+        read: true,
+        address: 0xe000_edf0,
+        value: 0,
+    };
+    let reply = caps
+        .decode_batch_report(
+            probex_core::ArmDapBatchTransport::Swd,
+            &[
+                11, 8, 0, 0, 0, 0, 7, 1, 0, 0, 1, 0xab, 14, 7, 0, 8, 255, 0, 255, 0, 0, 0,
+            ],
+            &[op],
+        )
+        .unwrap();
+    let batch = DapBatchReport {
+        result: probex_core::ArmDapBatchExecution {
+            execution_packets: 1,
+            completed: vec![],
+            failure: reply
+                .result
+                .failure
+                .map(ArmDapBatchExecutionFailure::Operation),
+        },
+        diagnostic: reply.diagnostic,
+    };
+    let error = finish(json!({}), batch).unwrap_err().to_mcp_value();
+    assert_eq!(error["failure"]["diagnostic"]["posted"], "Drw");
+    assert_eq!(error["failure"]["diagnostic"]["ack"], 7);
+    assert_eq!(error["failure"]["effect"], "unknown");
+}
+
+#[test]
 fn failed_dap_read_window_does_not_claim_later_reads_were_unsent() {
     for (packets, read_ahead, expected) in
         [(1, true, Some(1)), (4, false, Some(1)), (4, true, None)]
     {
-        let execution = ArmDapBatchExecution {
+        let execution = probex_core::ArmDapBatchExecution {
             execution_packets: packets,
             completed: vec![],
             failure: Some(ArmDapBatchExecutionFailure::Operation(
@@ -535,9 +576,16 @@ fn failed_dap_read_window_does_not_claim_later_reads_were_unsent() {
                 },
             )),
         };
-        let receipt = finish_batch(json!({}), execution, read_ahead)
-            .unwrap_err()
-            .to_mcp_value();
+        let receipt = finish_batch(
+            json!({}),
+            DapBatchReport {
+                result: execution,
+                diagnostic: None,
+            },
+            read_ahead,
+        )
+        .unwrap_err()
+        .to_mcp_value();
         assert_eq!(receipt["failure"]["index"], 0);
         assert_eq!(receipt["failure"]["not_attempted_from"].as_u64(), expected);
     }
@@ -671,12 +719,13 @@ fn read_direct(
             })
             .collect();
         let batch = run(ctx, sid, hz, ops, None, true)?.expect("required batch");
-        if batch.failure.is_some() {
+        if batch.result.failure.is_some() {
             finish_batch(json!({"apv2_base":base,"prior_words":first}), batch, true)?;
             unreachable!();
         }
-        if batch.completed.len() != count as usize
+        if batch.result.completed.len() != count as usize
             || batch
+                .result
                 .completed
                 .iter()
                 .any(|item| item.status != FirmwareStatus::Ok)
@@ -687,7 +736,7 @@ fn read_direct(
                 None,
             ));
         }
-        for item in batch.completed {
+        for item in batch.result.completed {
             bytes.extend_from_slice(&(item.value as u32).to_le_bytes());
         }
     }
@@ -792,8 +841,9 @@ pub(super) fn write_memory(
         let group: Vec<_> = ops.by_ref().take(256).collect();
         let count = group.len();
         let batch = run(ctx, sid, hz, group, None, true)?.expect("required batch");
-        let complete = batch.completed.len() == count
+        let complete = batch.result.completed.len() == count
             && batch
+                .result
                 .completed
                 .iter()
                 .all(|op| op.status == FirmwareStatus::Ok);

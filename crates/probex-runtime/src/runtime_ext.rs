@@ -33,6 +33,26 @@ use crate::probe_identity::{describe_probe, identify_tcp_probe};
 use crate::runtime::{call_engine, kind_byte_of, ClientBackend, LiveRuntime, PendingAttach};
 use crate::RuntimeClient;
 
+/// Preserve the original daemon JSON layout. Old clients ignore the optional
+/// diagnostic and old daemons return only the execution fields.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct DapBatchReport {
+    #[serde(flatten)]
+    pub result: ArmDapBatchExecution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<probex_core::ArmDapDiagnostic>,
+}
+
+impl DapBatchReport {
+    pub fn failure_detail(&self) -> Option<String> {
+        let failure = self.result.failure.as_ref()?;
+        Some(match self.diagnostic {
+            Some(diag) => format!("{failure:?}. {diag}"),
+            None => format!("{failure:?}"),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ArmSwdOpened {
     pub session: SessionId,
@@ -1998,6 +2018,19 @@ impl RuntimeClient {
         ops: Vec<ArmDapBatchOp>,
         max_packets: Option<usize>,
     ) -> Result<Option<ArmDapBatchExecution>, ClientError> {
+        Ok(self
+            .arm_dap_batch_report(session, clock_hz, ops, max_packets)?
+            .map(|r| r.result))
+    }
+
+    /// Return the first failing operation and its optional SWD wire diagnostic together.
+    pub fn arm_dap_batch_report(
+        &self,
+        session: SessionId,
+        clock_hz: u32,
+        ops: Vec<ArmDapBatchOp>,
+        max_packets: Option<usize>,
+    ) -> Result<Option<DapBatchReport>, ClientError> {
         self.call_session(session, "arm_dap_batch", |respond_to| {
             EngineCommand::ArmDapBatch {
                 clock_hz,
@@ -2016,13 +2049,13 @@ impl RuntimeClient {
         op: ArmDapBatchOp,
     ) -> Result<u32, String> {
         let batch = self
-            .arm_dap_batch(session, clock, vec![op], None)
+            .arm_dap_batch_report(session, clock, vec![op], None)
             .map_err(|e| e.to_string())?
             .ok_or("Probe does not support AP register access")?;
-        if let Some(err) = batch.failure {
-            return Err(format!("MEM-AP register access failed: {err:?}"));
+        if let Some(err) = batch.failure_detail() {
+            return Err(format!("MEM-AP register access failed: {err}"));
         }
-        probex_cortex::debug_view::register_result(&batch.completed)
+        probex_cortex::debug_view::register_result(&batch.result.completed)
     }
 
     /// Take ownership before even the guarded identity reads. The caller must

@@ -21,42 +21,25 @@ fn finish_ap_wait(
     report: &crate::DapBatchReport,
     abort: impl FnOnce(u32) -> Result<u8, probex_core::ProberError>,
 ) -> Result<(), probex_core::ProberError> {
-    use probex_core::{
-        ArmDapBatchExecutionFailure::Operation, ArmDapBatchOp as Op, FirmwareStatus,
-    };
-    // A diagnostic covers probe-side recovery, including failed cleanup.
-    // Never issue a second abort or replay the original operation.
-    if report.diagnostic.is_some() {
-        return Ok(());
-    }
+    use probex_core::ArmDapBatchExecutionFailure::Operation;
     let execution = &report.result;
     let Some(Operation(failure)) = &execution.failure else {
         return Ok(());
     };
-    if transport != probex_core::ArmDapBatchTransport::Swd
-        || failure.status != FirmwareStatus::Busy
-        || failure.ack != 2
-        || failure.index != execution.completed.len()
-        || !matches!(
-            ops.get(failure.index),
-            Some(
-                Op::Register { ap: Some(_), .. }
-                    | Op::AccessPortV2 { .. }
-                    | Op::MemAp { .. }
-                    | Op::ExtendedMemAp { .. }
-            )
-        )
-    {
+    // Preserve the prefix and probe evidence. Only the shared backend may
+    // request legacy cleanup. A failed cleanup is never retried.
+    if failure.index != execution.completed.len() {
         return Ok(());
     }
-    let detail = match abort(0x1f) {
-        Ok(1) => return Ok(()),
-        Ok(ack) => format!("ACK {ack:#04x}"),
-        Err(error) => error.to_string(),
-    };
-    Err(probex_core::ProberError::Protocol(format!(
-        "SWD AP batch failed: {failure:?}. DAPABORT failed: {detail}"
-    )))
+    failure
+        .recovery(transport, ops, report.diagnostic.as_ref())
+        .finish(abort)
+        .map(|_| ())
+        .map_err(|detail| {
+            probex_core::ProberError::Protocol(format!(
+                "SWD AP batch failed: {failure:?}. DAPABORT failed: {detail}"
+            ))
+        })
 }
 
 impl SessionEngine {

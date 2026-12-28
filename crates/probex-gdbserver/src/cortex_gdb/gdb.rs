@@ -990,6 +990,15 @@ impl Remote<'_, '_> {
                 address,
                 size,
             })?;
+            if kind == ArmPointKind::Execute
+                && r.status == FirmwareStatus::ResourceConflict
+                && self
+                    .arm
+                    .native_capabilities()?
+                    .is_some_and(|caps| r.fpb_full(caps))
+            {
+                return Err("No free hardware breakpoint comparator".into());
+            }
             if r.status == FirmwareStatus::Unavailable
                 && r.cleanup == FirmwareStatus::Ok
                 && r.point_slot().is_none()

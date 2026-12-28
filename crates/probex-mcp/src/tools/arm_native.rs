@@ -72,6 +72,22 @@ pub(super) fn run_request(
     }
 }
 
+pub(super) fn group(args: &Value) -> Result<probex_core::ArmNativeOp, ToolError> {
+    let addresses = args
+        .get("addresses")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() <= 16)
+        .ok_or_else(|| ToolError::invalid_params("Expected up to 16 addresses"))?;
+    let pcs = addresses
+        .iter()
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| ToolError::invalid_params("Expected u32 address"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    probex_core::ArmNativeOp::group(&pcs).map_err(|e| ToolError::invalid_params(e.to_string()))
+}
 pub(super) fn extension_request(
     action: &str,
     args: &Value,
@@ -81,6 +97,7 @@ pub(super) fn extension_request(
     let allowed: &[&str] = match action {
         "apv2_batch" => &["register_ops"],
         "apv2_inventory" => &[],
+        "apv2_install_group" => &["addresses"],
         "apv2_install" => &["address", "span", "point_kind"],
         "apv2_remove" | "apv2_result" => &["token"],
         _ => return Ok(None),
@@ -115,6 +132,7 @@ pub(super) fn extension_request(
             }
             Request::Registers(ops)
         }
+        "apv2_install_group" => Request::Point(group(args)?),
         "apv2_inventory" => Request::Point(Op::Inventory),
         "apv2_install" => {
             let kind = match parse::req_str(args, "point_kind")? {
@@ -269,6 +287,9 @@ fn capabilities_json(
         "max_points": caps.map(|c| c.tracked_points),
         "max_wait_ms": caps.map(|c| c.max_wait_ms),
         "actions": caps.map(|c| c.actions),
+        "fpb_full":caps.is_some_and(|c|c.supports_fpb_full()),
+        "wait_event":caps.is_some_and(|c|c.supports_wait_event()),
+        "install_group":caps.is_some_and(|c|c.actions & (1<<16)!=0),
     });
     value["supported"] = json!(profile.is_some());
     value["operations"] = json!(profile.as_ref().map(|p| &p.operations));
@@ -297,6 +318,12 @@ pub(super) fn receipt_json(ap: u8, result: ArmNativeReceipt) -> Value {
         .map(arm_status_json)
         .unwrap_or_else(|| json!({}));
     value["ap"] = json!(ap);
+    if result.action == 16 {
+        value["installed"] = json!(result.detail);
+    }
+    if result.action == 5 {
+        value["wait_event"] = json!(result.wait_event());
+    }
     if matches!(result.action, 7 | 8) {
         value["observed_dwt_matches"] = json!(result.observed_dwt_matches());
     }
@@ -358,6 +385,30 @@ mod tests {
     use super::*;
     use probex_core::FirmwareStatus;
 
+    #[test]
+    fn routed_groups_validate_before_dispatch() {
+        let mut args = json!({"apv2_base":"0x100004000","addresses":[0,2]});
+        assert!(matches!(
+            extension_request("apv2_install_group", &args),
+            Ok(Some((
+                0x100004000,
+                probex_runtime::Apv2DebugRequest::Point(probex_core::ArmNativeOp::InstallGroup {
+                    count: 2,
+                    ..
+                })
+            )))
+        ));
+        for bad in [
+            json!([]),
+            json!([0, 0]),
+            json!([1]),
+            json!([4294967296u64]),
+            json!(vec![0; 17]),
+        ] {
+            args["addresses"] = bad;
+            assert!(extension_request("apv2_install_group", &args).is_err());
+        }
+    }
     #[test]
     fn routed_point_and_register_requests_preserve_base_and_reject_ambiguous_inputs() {
         use probex_core::{ArmCoreRegOp, ArmNativeOp};

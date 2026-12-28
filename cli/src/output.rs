@@ -359,6 +359,9 @@ fn print_operation_groups(operations: &[NativeDebugOperation]) {
                 (Apv2RegisterBatch, "APv2 register batches"),
                 (Apv2HardwarePoints, "APv2 breakpoints and watchpoints"),
                 (WaitForStop, "Wait for stop"),
+                (WaitResetOrLockup, "Reset and lockup detection during wait"),
+                (FpbExhaustion, "FPB exhaustion reporting"),
+                (InstallBreakpointGroup, "Grouped hardware breakpoints"),
             ],
         ),
         (

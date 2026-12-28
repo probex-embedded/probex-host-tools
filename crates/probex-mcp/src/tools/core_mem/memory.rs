@@ -12,6 +12,24 @@ use crate::tools::{arm_dap, paths, session_id_arg, ToolError};
 
 const MAX_MEMORY_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
+fn route(args: &Value, arch: TargetArch) -> Result<Option<u64>, ToolError> {
+    let base = parse::opt_u64(args, "apv2_base")?;
+    if let Some(b) = base {
+        if !matches!(arch, TargetArch::ArmSwd | TargetArch::ArmJtag)
+            || b & 4095 != 0
+            || b >> 52 != 0
+            || ["ap", "reads", "addresses"]
+                .iter()
+                .any(|k| args.get(k).is_some())
+        {
+            return Err(ToolError::invalid_params(
+                "Expected one aligned APv2 component base for a contiguous ARM transfer",
+            ));
+        }
+    }
+    Ok(base)
+}
+
 pub(super) fn handle_memory_read(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
     let sid = session_id_arg(ctx, args)?;
     let session_id = SessionId(sid);
@@ -19,6 +37,7 @@ pub(super) fn handle_memory_read(ctx: &mut McpContext, args: &Value) -> Result<V
         let m = ctx.session_mut(sid)?;
         (m.arch, m.clock_hz, m.arm_ap)
     };
+    let base = route(args, arch)?;
     let ap = parse::opt_u8(args, "ap")?.unwrap_or(default_ap);
     let path = parse::opt_str(args, "path").unwrap_or("auto");
 
@@ -85,7 +104,13 @@ pub(super) fn handle_memory_read(ctx: &mut McpContext, args: &Value) -> Result<V
             let aligned = addr32 & !3;
             let skip = (addr32 - aligned) as usize;
             let words = (skip + length as usize).div_ceil(4) as u32;
-            let raw = arm_dap::read_words(ctx, session_id, clock_hz, ap, aligned, words)?;
+            let raw = if let Some(base) = base {
+                ctx.client
+                    .arm_apv2_words(session_id, clock_hz, base, aligned, words, None)
+                    .map_err(ToolError::from_client)?
+            } else {
+                arm_dap::read_words(ctx, session_id, clock_hz, ap, aligned, words)?
+            };
             raw[skip..skip + length as usize].to_vec()
         }
         TargetArch::Riscv => {
@@ -230,6 +255,7 @@ pub(super) fn handle_memory_write(ctx: &mut McpContext, args: &Value) -> Result<
         let m = ctx.session_mut(sid)?;
         (m.arch, m.clock_hz, m.arm_ap)
     };
+    let base = route(args, arch)?;
     let ap = parse::opt_u8(args, "ap")?.unwrap_or(default_ap);
 
     match arch {
@@ -243,7 +269,25 @@ pub(super) fn handle_memory_write(ctx: &mut McpContext, args: &Value) -> Result<
                 ToolError::invalid_params("ARM MEM-AP write address must fit in 32 bits")
             })?;
             let written = bytes.len();
-            arm_dap::write_memory(ctx, session_id, clock_hz, ap, addr32, bytes)?;
+            if let Some(base) = base {
+                if addr32 & 3 != 0 || written % 4 != 0 {
+                    return Err(ToolError::invalid_params(
+                        "APv2 writes require whole aligned words",
+                    ));
+                }
+                ctx.client
+                    .arm_apv2_words(
+                        session_id,
+                        clock_hz,
+                        base,
+                        addr32,
+                        (written / 4) as u32,
+                        Some(&bytes),
+                    )
+                    .map_err(ToolError::from_client)?;
+            } else {
+                arm_dap::write_memory(ctx, session_id, clock_hz, ap, addr32, bytes)?;
+            }
             Ok(json!({
                 "session_id": sid,
                 "address": format!("0x{addr32:08x}"),

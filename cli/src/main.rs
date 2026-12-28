@@ -385,7 +385,8 @@ enum Command {
         #[arg(long)]
         halt: bool,
     },
-    /// Set a breakpoint. Use shell or run to keep it across commands.
+    /// Set a breakpoint. Cortex-M shell/run accepts up to 16 comma-separated
+    /// hardware addresses on a halted core. Use breaks to inspect a partial install.
     Break {
         addr: String,
         /// Allow Flash patching when reserving the last comparator for expensive instructions.

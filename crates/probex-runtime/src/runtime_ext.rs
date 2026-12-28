@@ -3859,9 +3859,15 @@ pub enum Apv2DebugRequest {
     Registers(Vec<ArmCoreRegOp>),
     Point(ArmNativeOp),
     Result(u32),
+    Sram {
+        address: u32,
+        words: u32,
+        data: Option<Vec<u8>>,
+    },
 }
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Apv2DebugReply {
     Registers(ArmCoreRegBatchResult),
     Receipt(ArmNativeReceipt),
+    Sram(Option<Vec<u8>>),
 }

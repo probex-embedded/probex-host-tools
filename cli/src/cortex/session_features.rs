@@ -17,7 +17,7 @@ pub(super) struct SessionFeatures {
 
 struct Point {
     id: u32,
-    slot: u32,
+    slot: String,
     description: String,
 }
 
@@ -44,6 +44,22 @@ pub(super) fn check_receipt(operation: &str, receipt: &ArmNativeReceipt) -> Resu
 
 impl ArmSession {
     fn point(&mut self, operation: DebugPoint) -> Result<ArmNativeReceipt, Failure> {
+        if let Some(base) = self.apv2 {
+            use probex_core::{ArmNativeOp as Op, ArmPointKind};
+            let op = match operation {
+                DebugPoint::HardwareBreakpoint { address } => Op::Install {
+                    kind: ArmPointKind::Execute,
+                    address,
+                    size: 2,
+                },
+                DebugPoint::Remove {
+                    id,
+                    watchpoint: false,
+                } => Op::Remove { point_id: id },
+                _ => return Err(refused("Unsupported APv2 point operation")),
+            };
+            return self.apv2_point(base, op);
+        }
         match self
             .client
             .debug_point(
@@ -85,7 +101,7 @@ impl ArmSession {
                 key,
                 Point {
                     id: receipt.token,
-                    slot,
+                    slot: slot.to_string(),
                     description: description.clone(),
                 },
             );
@@ -140,6 +156,76 @@ impl ArmSession {
                 "Flash software"
             }
         );
+        Ok(())
+    }
+
+    fn apv2_point(
+        &self,
+        base: u64,
+        op: probex_core::ArmNativeOp,
+    ) -> Result<ArmNativeReceipt, Failure> {
+        let probex_runtime::Apv2DebugReply::Receipt(r) = self.client.arm_apv2_debug(
+            self.id,
+            self.hz,
+            base,
+            probex_runtime::Apv2DebugRequest::Point(op),
+        )?
+        else {
+            return Err(refused("Expected point receipt"));
+        };
+        Ok(r)
+    }
+
+    pub(super) fn install_breakpoints(&mut self, addr: &str) -> Result<(), Failure> {
+        let pcs = addr
+            .split(',')
+            .map(dispatch::address)
+            .collect::<Result<Vec<_>, _>>()?;
+        if pcs.len() == 1 {
+            return self.install_breakpoint(pcs[0]);
+        }
+        let op =
+            probex_core::ArmNativeOp::group(&pcs).map_err(|e| Failure::usage(e.to_string()))?;
+        if pcs.iter().any(|a| {
+            self.features.points.contains_key(&(false, *a)) || self.features.flash.contains(a)
+        }) {
+            return Err(Failure::usage("Breakpoint already owned"));
+        }
+        if !self
+            .client
+            .arm_native_capabilities(self.id)?
+            .is_some_and(|c| c.supports_group(self.hz, self.apv2.is_some(), pcs.len() as u8))
+        {
+            for address in pcs {
+                self.install_breakpoint(address)?;
+            }
+            return Ok(());
+        }
+        let r = match self.apv2 {
+            Some(base) => self.apv2_point(base, op)?,
+            None => self
+                .client
+                .arm_native_command(self.id, self.hz, self.ap, op)?,
+        };
+        for (i, &address) in pcs.iter().take(r.detail as usize).enumerate() {
+            self.features.points.insert(
+                (false, address),
+                Point {
+                    id: r.token + i as u32,
+                    slot: "group".into(),
+                    description: "hardware breakpoint".into(),
+                },
+            );
+        }
+        crate::outln!(
+            "installed {} of {} hardware breakpoints",
+            r.detail,
+            pcs.len()
+        );
+        check_receipt("install group", &r)?;
+        if r.detail as usize != pcs.len() {
+            return Err(refused("FPB full, installed prefix retained"));
+        }
         Ok(())
     }
 

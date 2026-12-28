@@ -148,6 +148,21 @@ impl SessionEngine {
         self.check_arm_reset(ap, receipt.core.as_ref());
         // Only a returned point kind establishes ownership. MATCHED bits also occur on conflicts.
         match op {
+            ArmNativeOp::InstallGroup { addresses, .. } => {
+                for (i, &address) in addresses.iter().take(receipt.detail as usize).enumerate() {
+                    let id = receipt.token + i as u32;
+                    self.arm_points.insert(
+                        (ap, id),
+                        crate::PointHandle {
+                            id,
+                            address,
+                            kind: BreakpointKind::Hardware,
+                            cleanup_required: receipt.status != FirmwareStatus::Ok
+                                || receipt.cleanup != FirmwareStatus::Ok,
+                        },
+                    );
+                }
+            }
             ArmNativeOp::Install { kind, address, .. }
                 if receipt.point_slot().is_some() && receipt.token != 0 =>
             {
@@ -182,6 +197,11 @@ impl SessionEngine {
 
     fn observe_arm(&mut self, ap: u8, receipt: &probex_core::ArmNativeReceipt) {
         use probex_core::FirmwareStatus;
+        if receipt.core.is_some_and(|c| c.reset_sticky || c.lockup) {
+            self.check_arm_reset(ap, receipt.core.as_ref());
+            self.arm_stops.remove(&ap);
+            return;
+        }
         if receipt.status != FirmwareStatus::Ok || receipt.cleanup != FirmwareStatus::Ok {
             return;
         }
@@ -595,6 +615,30 @@ impl SessionEngine {
                     })
                 } else {
                     match action {
+                        Request::Sram {
+                            address,
+                            words,
+                            data,
+                        } => {
+                            if !(2..=4096).contains(&words)
+                                || address < 0x20000000
+                                || address & 3 != 0
+                                || u64::from(address) + 4 * u64::from(words) > 0x22000000
+                                || data.as_ref().is_some_and(|d| d.len() != words as usize * 4)
+                            {
+                                Err(ProberError::Protocol("Invalid APv2 SRAM range".into()))
+                            } else if !matches!(self.mode, super::SessionMode::ArmSwd) {
+                                Ok(Reply::Sram(None))
+                            } else if let Some(data) = data {
+                                self.core_session
+                                    .arm_apv2_mem_write(clock_hz, base, address, &data)
+                                    .map(|r| Reply::Sram(r.map(|_| Vec::new())))
+                            } else {
+                                self.core_session
+                                    .arm_apv2_mem_read(clock_hz, base, address, words)
+                                    .map(Reply::Sram)
+                            }
+                        }
                         Request::Registers(ops) => self
                             .core_session
                             .arm_apv2_registers_batch(clock_hz, base, &ops)

@@ -2036,16 +2036,17 @@ impl RuntimeClient {
         dp: u32,
     ) -> Result<Option<probex_cortex::debug_view::SavedView>, String> {
         self.prepare_view(session, clock, link, Some(dp))
+            .map(|(saved, _)| saved)
     }
 
     #[cfg(feature = "cortex-flash")]
-    fn prepare_view(
+    pub(crate) fn prepare_view(
         &self,
         session: SessionId,
         clock: u32,
         link: crate::TargetLink,
         dp: Option<u32>,
-    ) -> Result<Option<probex_cortex::debug_view::SavedView>, String> {
+    ) -> Result<(Option<probex_cortex::debug_view::SavedView>, bool), String> {
         use crate::TargetLink::*;
         use probex_core::ArmDapBatchTransport::{Jtag, Swd};
         use probex_cortex::{
@@ -2090,7 +2091,29 @@ impl RuntimeClient {
         } else {
             None
         };
+        // Block memory replies carry no wire ACK. For single SWD words use
+        // logical MEM-AP only if it fits the negotiated budget. Decide before
+        // any access, never by retrying a failed or ambiguous read.
+        let batch_v1 = match (port, transport, caps) {
+            (MemAp::V1(ap), Swd, Some(caps)) => {
+                let op = crate::target::swd_word_read(ap, 0);
+                caps.supports(Swd, op)
+                    && caps
+                        .minimum_swd_hz(op)
+                        .is_ok_and(|hz| hz <= u64::from(clock))
+            }
+            _ => false,
+        };
         let mut word = |addr| -> Result<u32, String> {
+            if let MemAp::V1(ap) = port {
+                if batch_v1 {
+                    return self.view_register(
+                        session,
+                        clock,
+                        crate::target::swd_word_read(ap, addr),
+                    );
+                }
+            }
             let bytes = match port {
                 MemAp::V1(ap) => self.arm_mem_read(session, clock, ap, addr, 1),
                 MemAp::V2(base) => self.arm_apv2_words(session, clock, base, addr, 1, None),
@@ -2117,7 +2140,7 @@ impl RuntimeClient {
             }
             return Err(e);
         }
-        Ok(saved)
+        Ok((saved, batch_v1))
     }
 
     #[cfg(feature = "cortex-flash")]
@@ -2140,7 +2163,7 @@ impl RuntimeClient {
         route: probex_cortex::apv2::Route,
         run: impl FnOnce() -> T,
     ) -> Result<T, String> {
-        let saved =
+        let (saved, _) =
             self.prepare_view(session, clock, crate::TargetLink::ArmSwdV2 { route }, None)?;
         self.in_view(session, clock, saved, run)
     }
@@ -2177,7 +2200,7 @@ impl RuntimeClient {
         ap: u8,
         run: impl FnOnce() -> T,
     ) -> Result<T, String> {
-        let saved = self.prepare_view(
+        let (saved, _) = self.prepare_view(
             session,
             clock,
             crate::TargetLink::ArmV1Disabled {

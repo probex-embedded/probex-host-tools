@@ -84,7 +84,21 @@ pub struct TargetSession {
     arm_ap: Option<ArmPort>,
     #[cfg(feature = "cortex-flash")]
     saved_view: Option<probex_cortex::debug_view::SavedView>,
+    #[cfg(feature = "cortex-flash")]
+    batch_v1: bool,
     closed: bool,
+}
+
+#[cfg(feature = "cortex-flash")]
+pub(crate) fn swd_word_read(ap: u8, address: u32) -> probex_core::ArmDapBatchOp {
+    probex_core::ArmDapBatchOp::MemAp {
+        ap,
+        width: 32,
+        read: true,
+        address,
+        value: 0,
+        ignore_fault: false,
+    }
 }
 
 fn invalid(message: &str) -> ClientError {
@@ -218,6 +232,8 @@ impl RuntimeClient {
             arm_ap: None,
             #[cfg(feature = "cortex-flash")]
             saved_view: None,
+            #[cfg(feature = "cortex-flash")]
+            batch_v1: false,
             closed: false,
         })
     }
@@ -312,7 +328,7 @@ impl RuntimeClient {
             }
         };
         #[cfg(feature = "cortex-flash")]
-        let saved_view = match self.begin_debug_view(id, actual, link, _dp) {
+        let (saved_view, batch_v1) = match self.prepare_view(id, actual, link, Some(_dp)) {
             Ok(saved) => saved,
             Err(error) => {
                 let mut client = self.clone();
@@ -330,6 +346,8 @@ impl RuntimeClient {
             arm_ap,
             #[cfg(feature = "cortex-flash")]
             saved_view,
+            #[cfg(feature = "cortex-flash")]
+            batch_v1,
             closed: false,
         })
     }
@@ -355,6 +373,13 @@ impl TargetSession {
             let start = address & 3;
             let words = (len + start).div_ceil(4);
             let data = match ap {
+                #[cfg(feature = "cortex-flash")]
+                ArmPort::V1(ap) if self.batch_v1 && words == 1 => self
+                    .client
+                    .view_register(self.id, self.clock_hz, swd_word_read(ap, address & !3))
+                    .map_err(|err| invalid(&err))?
+                    .to_le_bytes()
+                    .to_vec(),
                 ArmPort::V1(ap) => {
                     self.client
                         .arm_mem_read(self.id, self.clock_hz, ap, address & !3, words)?
@@ -810,6 +835,82 @@ mod tests {
                 .unwrap();
             target.finish().unwrap();
             assert_eq!(resumes.load(Ordering::SeqCst), usize::from(halted));
+        }
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    #[test]
+    fn single_swd_read_negotiates_before_io_and_never_replays() {
+        use probex_core::{
+            ArmDapBatchExecution, ArmDapBatchExecutionFailure, ArmDapBatchFailure, ArmDapBatchItem,
+        };
+        for (caps, hz, batch, fail) in [
+            (0, 1_000_000, false, false),
+            (16, 200_000, false, false),
+            (16, 1_000_000, true, false),
+            (16, 1_000_000, true, true),
+        ] {
+            let count = Arc::new(AtomicUsize::default());
+            let reads = count.clone();
+            let runtime = RuntimeClient::with_responder(move |request, _| match request {
+                IpcRequest::AttachArmSwd { .. } => IpcResponse::Json {
+                    value: json!({"session":9,"clock_hz":hz,"ack":1,"dpidr":1}),
+                },
+                IpcRequest::DaemonRpc { operation, .. } if operation == "arm_dfp_capabilities" => {
+                    IpcResponse::Json {
+                        value: json!({"max_operations":16,"max_batch_us":20000,"swd_flags":caps,"jtag_flags":0}),
+                    }
+                }
+                IpcRequest::DaemonRpc { operation, payload } => {
+                    assert_eq!(reads.fetch_add(1, Ordering::SeqCst), 0);
+                    if !batch {
+                        assert_eq!(operation, "arm_mem_read");
+                        return IpcResponse::Json {
+                            value: json!([1, 2, 3, 4]),
+                        };
+                    }
+                    assert_eq!(operation, "arm_dap_batch");
+                    assert_eq!(payload["ops"], json!([swd_word_read(2, 0xe000_ed00)]));
+                    let reply = ArmDapBatchExecution {
+                        execution_packets: 1,
+                        completed: if fail {
+                            vec![]
+                        } else {
+                            vec![ArmDapBatchItem {
+                                ack: 0,
+                                value: 0x04030201,
+                                status: FirmwareStatus::Ok,
+                            }]
+                        },
+                        failure: fail.then_some(ArmDapBatchExecutionFailure::Operation(
+                            ArmDapBatchFailure {
+                                index: 0,
+                                status: FirmwareStatus::Busy,
+                                ack: 2,
+                            },
+                        )),
+                    };
+                    IpcResponse::Json {
+                        value: json!(reply),
+                    }
+                }
+                IpcRequest::Detach {
+                    session: ID,
+                    force: false,
+                } => IpcResponse::Ok,
+                other => panic!("{other:?}"),
+            });
+            let target = runtime
+                .open_target("probe", TargetLink::ArmSwd { ap: 2 }, hz)
+                .unwrap();
+            let reply = target.read_register(0xe000_ed00, 4);
+            if fail {
+                assert!(reply.unwrap_err().to_string().contains("Busy"));
+            } else {
+                assert_eq!(reply.unwrap(), [1, 2, 3, 4]);
+            }
+            target.finish().unwrap();
+            assert_eq!(count.load(Ordering::SeqCst), 1);
         }
     }
 

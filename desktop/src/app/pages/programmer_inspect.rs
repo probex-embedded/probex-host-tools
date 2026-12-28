@@ -298,7 +298,12 @@ mod tests {
             ..Default::default()
         };
         let file = tempfile::Builder::new().suffix(".bin").tempfile().unwrap();
-        let length = programmer::MAX_WORK_BYTES + 1;
+        let small = catalog.devices[device]
+            .banks
+            .iter()
+            .find(|bank| bank.name.starts_with("NUCLEO-N657X0-Q"))
+            .unwrap();
+        let length = programmer::flash_transaction_limit(small) + 1;
         file.as_file().set_len(length).unwrap();
         for (board, fits) in [("STM32N6570-DK", true), ("NUCLEO-N657X0-Q", false)] {
             let bank = catalog.devices[device]
@@ -327,7 +332,7 @@ mod tests {
         std::fs::write(&bin_path, payload).unwrap();
 
         let arch = ImageArch::Arm {
-            binary_limit: programmer::MAX_WORK_BYTES as usize,
+            binary_limit: payload.len(),
         };
         let info = inspect_image_file(&bin_path, "0x08000000", arch).unwrap();
         assert_eq!(info.format, ImageFormat::Bin);

@@ -53,7 +53,6 @@ pub(super) fn handle_cortex_flash(
     )
     .map_err(|error| ToolError::invalid_params(format!("Cortex-M profile: {error}")))?;
     let part = profile.device().name.clone();
-    let mut flash_board_applied = false;
     if let Some(board_name) = flash_board.as_deref() {
         let has_board_bank = profile.device().banks.iter().any(|bank| {
             bank.board_name()
@@ -61,7 +60,6 @@ pub(super) fn handle_cortex_flash(
         });
         if has_board_bank || (pack_path.is_some() && explicit_board.is_some()) {
             profile = profile.with_flash_board(board_name);
-            flash_board_applied = true;
         }
     }
     let link = match arch {
@@ -81,20 +79,9 @@ pub(super) fn handle_cortex_flash(
     }
     let address = parse::opt_u32(args, "address")?;
     let bank = parse::opt_u32(args, "flash_base")?;
-    let limit = if bank.is_some() || flash_board_applied {
-        profile
-            .flash_method(&mut settings, bank)
-            .map_err(ToolError::invalid_params)?
-            .work_limit()
-    } else {
-        probex_cortex::programmer::MAX_WORK_BYTES
-    };
-    let image_path = paths::validate_artifact(
-        ctx,
-        image_path,
-        limit.max(probex_cortex::programmer::MAX_WORK_BYTES),
-        "Cortex-M image",
-    )?;
+    // A container may include debug data or span multiple banks. The backend
+    // validates the image against the selected profile and flash bindings.
+    let (image_path, _) = paths::validate_input_file(ctx, image_path, "Cortex-M image")?;
     let (plan, payloads) = build_cortex_plan(&profile, &image_path, settings, address, bank)?;
     if ctx.client.is_daemon() {
         return daemon_cortex_flash(

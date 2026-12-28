@@ -19,6 +19,23 @@ pub(crate) fn validate_artifact(
     max_bytes: u64,
     kind: &str,
 ) -> Result<PathBuf, ToolError> {
+    let (canonical, length) = validate_input_file(ctx, path, kind)?;
+    if length > max_bytes {
+        return Err(ToolError::runtime(
+            "file_too_large",
+            format!("{kind} exceeds the {max_bytes}-byte limit"),
+            None,
+        ));
+    }
+    Ok(canonical)
+}
+
+/// Validate access before handing a file to a format-aware parser.
+pub(crate) fn validate_input_file(
+    ctx: &McpContext,
+    path: &str,
+    kind: &str,
+) -> Result<(PathBuf, u64), ToolError> {
     let canonical = fs::canonicalize(path).map_err(|error| {
         ToolError::runtime(
             "io_error",
@@ -36,15 +53,8 @@ pub(crate) fn validate_artifact(
             None,
         ));
     }
-    if metadata.len() > max_bytes {
-        return Err(ToolError::runtime(
-            "file_too_large",
-            format!("{kind} exceeds the {max_bytes}-byte limit"),
-            None,
-        ));
-    }
     ensure_allowed_path(ctx, &canonical)?;
-    Ok(canonical)
+    Ok((canonical, metadata.len()))
 }
 
 /// Resolve a new or existing output file target against `ctx.policy.allowed_artifact_roots`

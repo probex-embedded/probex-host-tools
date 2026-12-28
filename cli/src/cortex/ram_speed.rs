@@ -62,14 +62,14 @@ impl Target for ArmSession {
     }
 
     fn halt(&mut self) -> Result<(), Failure> {
-        if !self.client.arm_core_halt(self.id, self.hz, self.ap)?.halted {
+        if !self.control(probex_core::Apv2Action::Halt, 1)?.halted {
             return Err(refused("Cortex-M did not halt for RAM measurement"));
         }
         Ok(())
     }
 
     fn resume(&mut self, debug_enabled: bool) -> Result<(), Failure> {
-        let resumed = self.client.arm_core_resume(self.id, self.hz, self.ap)?;
+        let resumed = self.control(probex_core::Apv2Action::Resume, 1)?;
         if resumed.halted {
             return Err(refused("Cortex-M still halted after RAM measurement"));
         }
@@ -86,15 +86,11 @@ impl Target for ArmSession {
     }
 
     fn read(&mut self, addr: u32, len: u32) -> Result<Vec<u8>, Failure> {
-        Ok(self
-            .client
-            .arm_mem_read(self.id, self.hz, self.ap, addr, len / 4)?)
+        Ok(self.read_words(addr, len / 4)?)
     }
 
     fn write(&mut self, addr: u32, data: Vec<u8>) -> Result<(), Failure> {
-        Ok(self
-            .client
-            .arm_mem_write(self.id, self.hz, self.ap, addr, data)?)
+        Ok(self.write_words(addr, data)?)
     }
 }
 

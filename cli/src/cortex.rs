@@ -201,6 +201,21 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
         .map(|r| r.validate(matches!(link, ArmLink::Swd), !cli.trustzone_disabled))
         .transpose()
         .map_err(Failure::usage)?;
+    use probex_runtime::TargetLink;
+    let target = match (route, link) {
+        (Some(route), _) => TargetLink::ArmSwdV2 { route },
+        _ if cli.trustzone_disabled && core.is_none_or(trustzone_core) => {
+            TargetLink::ArmV1Disabled {
+                ap,
+                jtag_bypass: match link {
+                    ArmLink::Swd => None,
+                    ArmLink::Jtag { bypass_ir_bits } => Some(bypass_ir_bits),
+                },
+            }
+        }
+        (_, ArmLink::Swd) => TargetLink::ArmSwd { ap },
+        (_, ArmLink::Jtag { bypass_ir_bits }) => TargetLink::ArmJtag { ap, bypass_ir_bits },
+    };
     let open = || {
         ArmSession::open(
             &cli.probe,
@@ -209,7 +224,7 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             ap,
             cli.rtt_control_addr,
             cli.daemon_policy()?,
-            route,
+            target,
         )
     };
     let execute_command = |held: &mut Option<ArmSession>, command: &Command| {
@@ -251,24 +266,6 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
             *held = Some(open()?);
         }
         let session = held.as_mut().expect("attached session");
-        if let Some(port) = route {
-            return session
-                .client
-                .clone()
-                .with_apv2_debug_view(session.id, session.hz, port, || {
-                    execute(cli, link, core_hint, session, command)
-                })
-                .map_err(refused)?;
-        }
-        if cli.trustzone_disabled && core.is_none_or(trustzone_core) {
-            return session
-                .client
-                .clone()
-                .with_trustzone_disabled_view(session.id, session.hz, session.ap, || {
-                    execute(cli, link, core_hint, session, command)
-                })
-                .map_err(refused)?;
-        }
         execute(cli, link, core_hint, session, command)
     };
     let script = match cli.command.as_ref() {
@@ -288,7 +285,12 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
                     "use shell or run for session-owned Cortex-M points",
                 ));
             }
-            return execute_command(&mut None, command);
+            let mut active = None;
+            let result = execute_command(&mut active, command);
+            return match (result, close_session(&mut active)) {
+                (Err(e), Err(c)) => Err(e.context(format!("session cleanup failed ({c})"))),
+                (r, c) => r.and(c),
+            };
         }
         None => {
             return Err(Failure::usage(
@@ -407,10 +409,10 @@ fn run_commands(
 }
 
 fn close_session(session: &mut Option<ArmSession>) -> Result<(), Failure> {
-    if let Some(active) = session.as_mut() {
+    if let Some(mut active) = session.take() {
         active.remove_points()?;
+        active.restore_view()?;
     }
-    *session = None;
     Ok(())
 }
 
@@ -590,6 +592,7 @@ struct ArmSession {
     apv2: Option<u64>,
     debug_port_id: u32,
     features: SessionFeatures,
+    saved_view: Option<probex_cortex::debug_view::SavedView>,
 }
 
 fn load_profile(cli: &Cli, part: &str) -> Result<Profile, Failure> {
@@ -612,7 +615,7 @@ impl ArmSession {
         ap: u8,
         rtt_control_addr: Option<u32>,
         daemon_policy: probex_proto::DaemonPolicy,
-        route: Option<probex_cortex::apv2::Route>,
+        target: probex_runtime::TargetLink,
     ) -> Result<Self, Failure> {
         let client = RuntimeClient::open_with_policy(daemon_policy).map_err(Failure::from)?;
         let (id, hz, debug_port_id) = match link {
@@ -633,16 +636,21 @@ impl ArmSession {
             ap,
             debug_port_id,
             features: SessionFeatures::new(rtt_control_addr),
+            saved_view: None,
         };
-        if let Some(route) = route {
+        if let probex_runtime::TargetLink::ArmSwdV2 { route } = target {
             session.apv2 = Some(route.base);
-            route.verify(
-                Some(debug_port_id),
-                |addr| session.word(addr),
-                |e| refused(e),
-            )?;
         }
+        session.saved_view = session
+            .client
+            .begin_debug_view(id, hz, target, debug_port_id)
+            .map_err(refused)?;
         Ok(session)
+    }
+    fn restore_view(&mut self) -> Result<(), Failure> {
+        self.client
+            .end_debug_view(self.id, self.hz, self.saved_view.take())
+            .map_err(refused)
     }
 
     fn wait_stop(&mut self, timeout_ms: u32) -> Result<(), Failure> {
@@ -786,6 +794,9 @@ impl Drop for ArmSession {
     fn drop(&mut self) {
         if let Err(error) = self.remove_points() {
             eprintln!("Cortex-M session cleanup failed: {error}");
+        }
+        if let Err(e) = self.restore_view() {
+            eprintln!("Restoring AP CSW: {e}");
         }
         let _ = self.client.detach_on_exit(self.id);
     }

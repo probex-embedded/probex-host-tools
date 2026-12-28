@@ -227,60 +227,40 @@ impl RuntimeClient {
         exact_wch_clock: bool,
         wch_target: Option<probex_proto::WchTarget>,
     ) -> Result<TargetSession, ClientError> {
-        let (id, actual, arm_ap) = match link {
+        let (id, actual, arm_ap, _dp) = match link {
             #[cfg(feature = "cortex-flash")]
-            TargetLink::ArmV1Disabled { ap, jtag_bypass } => {
-                use probex_cortex::{
-                    debug_view::{MemAp, SavedView},
-                    SecurityView,
-                };
-                let link = match jtag_bypass {
-                    Some(bypass_ir_bits) => TargetLink::ArmJtag { ap, bypass_ir_bits },
-                    None => TargetLink::ArmSwd { ap },
-                };
-                let mut target = self.open_target(probe, link, clock_hz)?;
-                target.saved_view = Some(
-                    SavedView::select(MemAp::V1(ap), SecurityView::Secure, &mut |op| {
-                        self.view_register(target.id, target.clock_hz, op)
-                    })
-                    .map_err(|e| invalid(&e))?,
-                );
-                return Ok(target);
+            TargetLink::ArmV1Disabled {
+                ap,
+                jtag_bypass: Some(bits),
+            } => {
+                let x = self.attach_arm_jtag(probe, clock_hz, bits, true)?;
+                (x.session, x.clock_hz, Some(ArmPort::V1(ap)), x.idcode)
+            }
+            #[cfg(feature = "cortex-flash")]
+            TargetLink::ArmV1Disabled {
+                ap,
+                jtag_bypass: None,
+            } => {
+                let x = self.checked_swd(probe, clock_hz)?;
+                (x.session, x.clock_hz, Some(ArmPort::V1(ap)), x.dpidr)
             }
             TargetLink::ArmSwd { ap } => {
-                let opened = self.checked_swd(probe, clock_hz)?;
-                (opened.session, opened.clock_hz, Some(ArmPort::V1(ap)))
+                let x = self.checked_swd(probe, clock_hz)?;
+                (x.session, x.clock_hz, Some(ArmPort::V1(ap)), x.dpidr)
             }
             #[cfg(feature = "cortex-flash")]
             TargetLink::ArmSwdV2 { route } => {
-                let opened = self.checked_swd(probe, clock_hz)?;
-                let mut target = TargetSession {
-                    client: self.clone(),
-                    id: opened.session,
-                    clock_hz: opened.clock_hz,
-                    arm_ap: Some(ArmPort::V2(route.base)),
-                    wch: None,
-                    saved_view: None,
-                    closed: false,
-                };
-                route.verify(
-                    Some(opened.dpidr),
-                    |addr| {
-                        let bytes = target.read_register(addr, 4)?;
-                        Ok(u32::from_le_bytes(
-                            bytes.try_into().map_err(|_| ClientError::InvalidResponse)?,
-                        ))
-                    },
-                    invalid,
-                )?;
-                target.saved_view = self
-                    .select_apv2_view(target.id, target.clock_hz, route)
-                    .map_err(|e| invalid(&e))?;
-                return Ok(target);
+                let x = self.checked_swd(probe, clock_hz)?;
+                (
+                    x.session,
+                    x.clock_hz,
+                    Some(ArmPort::V2(route.base)),
+                    x.dpidr,
+                )
             }
             TargetLink::ArmJtag { ap, bypass_ir_bits } => {
-                let opened = self.attach_arm_jtag(probe, clock_hz, bypass_ir_bits, true)?;
-                (opened.session, opened.clock_hz, Some(ArmPort::V1(ap)))
+                let x = self.attach_arm_jtag(probe, clock_hz, bypass_ir_bits, true)?;
+                (x.session, x.clock_hz, Some(ArmPort::V1(ap)), x.idcode)
             }
             TargetLink::Riscv { transport, hart } => {
                 return self.open_riscv_target(
@@ -297,6 +277,17 @@ impl RuntimeClient {
                 );
             }
         };
+        #[cfg(feature = "cortex-flash")]
+        let saved_view = match self.begin_debug_view(id, actual, link, _dp) {
+            Ok(saved) => saved,
+            Err(error) => {
+                let mut client = self.clone();
+                return Err(invalid(&match client.detach(id, false) {
+                    Ok(()) => error,
+                    Err(other) => format!("{error}. Detach failed: {other}"),
+                }));
+            }
+        };
         Ok(TargetSession {
             client: self.clone(),
             id,
@@ -304,7 +295,7 @@ impl RuntimeClient {
             wch: None,
             arm_ap,
             #[cfg(feature = "cortex-flash")]
-            saved_view: None,
+            saved_view,
             closed: false,
         })
     }
@@ -709,6 +700,9 @@ mod tests {
             } => IpcResponse::Json {
                 value: json!({"session":9, "clock_hz":500000, "bypass_ir_bits":5, "idcode":123}),
             },
+            IpcRequest::DaemonRpc { operation, .. } if operation == "arm_dfp_capabilities" => {
+                IpcResponse::Json { value: json!(null) }
+            }
             IpcRequest::DaemonRpc { operation, payload } if operation == "arm_mem_read" => {
                 assert_eq!(
                     *payload,
@@ -892,16 +886,17 @@ mod tests {
                             value,
                         }] => {
                             assert_eq!(*ap, route.base);
-                            assert_eq!(*read, i != 8);
+                            assert_eq!(*read, i != 11);
                             match i {
-                                0 => 0x30004927,
-                                1 => core,
-                                2 => 0x411fd210,
-                                3 => {
+                                2 => 0x30004927,
+                                3 => core,
+                                4 | 5 => 0x411fd210,
+                                6 => 0x210,
+                                7 => {
                                     assert_eq!(*address, 0xe000_efb8);
                                     0xff
                                 }
-                                8 => {
+                                11 => {
                                     assert_eq!((*address, *value), (0x20000000, 0x12345678));
                                     0
                                 }
@@ -913,17 +908,17 @@ mod tests {
                             read,
                             value,
                         }] => {
-                            assert_eq!(*address, route.base + if i == 4 { 0xdfc } else { 0xd00 });
-                            assert_eq!(*read, !matches!(i, 6 | 10));
+                            assert_eq!(*address, route.base + if i == 0 { 0xdfc } else { 0xd00 });
+                            assert_eq!(*read, !matches!(i, 9 | 13));
                             match i {
-                                4 => 0x34770008,
-                                5 | 11 => 0x43800042,
-                                6 => {
+                                0 => 0x34770008,
+                                1 | 4 | 8 | 14 => 0x43800042,
+                                9 => {
                                     assert_eq!(*value, 0x03800042);
                                     0
                                 }
-                                7 | 9 => 0x03800042,
-                                10 => {
+                                10 | 12 => 0x03800042,
+                                13 => {
                                     assert_eq!(*value, 0x43800042);
                                     0
                                 }
@@ -954,7 +949,7 @@ mod tests {
             let target = runtime.open_target("probe", TargetLink::ArmSwdV2 { route }, 500000);
             if core == 0 {
                 assert!(target.is_err());
-                assert_eq!(calls.load(Ordering::SeqCst), 2);
+                assert_eq!(calls.load(Ordering::SeqCst), 5);
             } else {
                 let target = target.unwrap();
                 assert!(target.write_register(0x20000000, &[1]).is_err());
@@ -962,7 +957,7 @@ mod tests {
                     .write_register(0x20000000, &0x12345678u32.to_le_bytes())
                     .unwrap();
                 target.finish().unwrap();
-                assert_eq!(calls.load(Ordering::SeqCst), 12);
+                assert_eq!(calls.load(Ordering::SeqCst), 15);
             }
         }
     }

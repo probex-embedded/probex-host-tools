@@ -235,6 +235,11 @@ fn legacy_arm_keeps_rate_and_delivers_the_inflight_stop_batch() {
                 }
             }
             IpcRequest::Detach { .. } => IpcResponse::Ok,
+            IpcRequest::DaemonRpc { operation, .. } if operation == "arm_dfp_capabilities" => {
+                IpcResponse::Json {
+                    value: serde_json::Value::Null,
+                }
+            }
             other => panic!("{other:?}"),
         });
         let config = CaptureConfig {

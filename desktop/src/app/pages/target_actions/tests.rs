@@ -281,6 +281,11 @@ fn psoc6_readback_uses_memory_ap_and_preserves_previous_file_on_detach_failure()
                 message: "detach failed".into(),
             },
         },
+        IpcRequest::DaemonRpc { operation, .. } if operation == "arm_dfp_capabilities" => {
+            IpcResponse::Json {
+                value: serde_json::Value::Null,
+            }
+        }
         other => panic!("{other:?}"),
     });
     let (_, cancel) = crate::task_manager::ProbeTaskManager::default()

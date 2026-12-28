@@ -475,6 +475,22 @@ mod tests {
             let IpcRequest::DaemonRpc { operation, payload } = request else {
                 panic!("{request:?}")
             };
+            if operation == "arm_dfp_capabilities" {
+                return IpcResponse::Json {
+                    value: serde_json::json!({"max_operations":16,"max_batch_us":20000,"swd_flags":64,"jtag_flags":0}),
+                };
+            }
+            if operation == "arm_mem_read" {
+                let word: u32 = match payload["address"].as_u64().unwrap() {
+                    0xe000_ed00 => 0x410f_d214,
+                    0xe000_ed44 => 0x210,
+                    0xe000_efb8 => 0xff,
+                    _ => panic!("{payload:?}"),
+                };
+                return IpcResponse::Json {
+                    value: serde_json::json!(word.to_le_bytes()),
+                };
+            }
             assert_eq!(operation, "arm_dap_batch");
             let reg = &payload["ops"][0]["Register"];
             assert_eq!(reg["ap"], 0);
@@ -619,6 +635,13 @@ mod tests {
                             force: false,
                         },
                     ) => IpcResponse::Ok,
+                    (_, IpcRequest::DaemonRpc { operation, .. })
+                        if operation == "arm_dfp_capabilities" =>
+                    {
+                        IpcResponse::Json {
+                            value: serde_json::Value::Null,
+                        }
+                    }
                     other => panic!("{other:?}"),
                 }
             });
@@ -640,7 +663,11 @@ mod tests {
             assert!(
                 matches!(rx.recv().unwrap(), Event::Closed(Err(message)) if message.contains("cancelled"))
             );
-            assert_eq!(calls.try_iter().count(), 2);
+            // ARM also queries register capabilities before handing out the session.
+            assert_eq!(
+                calls.try_iter().count(),
+                if matches!(link, Link::Riscv(_)) { 2 } else { 3 }
+            );
         }
     }
 }

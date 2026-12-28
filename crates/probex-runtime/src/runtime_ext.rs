@@ -2025,37 +2025,110 @@ impl RuntimeClient {
         probex_cortex::debug_view::register_result(&batch.completed)
     }
 
-    /// Verify debug authorization on the selected AP before changing CSW.
+    /// Take ownership before even the guarded identity reads. The caller must
+    /// finish the returned snapshot before detaching this session.
     #[cfg(feature = "cortex-flash")]
-    pub(crate) fn select_apv2_view(
+    pub fn begin_debug_view(
         &self,
         session: SessionId,
         clock: u32,
-        route: probex_cortex::apv2::Route,
+        link: crate::TargetLink,
+        dp: u32,
     ) -> Result<Option<probex_cortex::debug_view::SavedView>, String> {
-        use probex_cortex::debug_view::{MemAp, SavedView};
-        let Some(state) = route.debug_state() else {
-            return Ok(None);
+        self.prepare_view(session, clock, link, Some(dp))
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    fn prepare_view(
+        &self,
+        session: SessionId,
+        clock: u32,
+        link: crate::TargetLink,
+        dp: Option<u32>,
+    ) -> Result<Option<probex_cortex::debug_view::SavedView>, String> {
+        use crate::TargetLink::*;
+        use probex_core::ArmDapBatchTransport::{Jtag, Swd};
+        use probex_cortex::{
+            debug_view::{resolve, MemAp, Request, SavedView},
+            programmer::CortexSecurityState,
         };
-        let idr = MemAp::V2(route.base).idr()?;
+        if let (ArmSwdV2 { route }, Some(id)) = (link, dp) {
+            route.verify_dp(Some(id))?;
+        }
+        let (port, transport, request) = match link {
+            ArmSwd { ap } => (MemAp::V1(ap), Swd, Request::Preserve),
+            ArmJtag { ap, .. } => (MemAp::V1(ap), Jtag, Request::Preserve),
+            ArmV1Disabled { ap, jtag_bypass } => (
+                MemAp::V1(ap),
+                if jtag_bypass.is_some() { Jtag } else { Swd },
+                Request::Explicit(CortexSecurityState::Disabled),
+            ),
+            ArmSwdV2 { route } => (
+                MemAp::V2(route.base),
+                Swd,
+                if route.debug_state().is_some() {
+                    Request::PreferredSecure
+                } else {
+                    Request::Preserve
+                },
+            ),
+            Riscv { .. } => return Err("Not a Cortex debug target".into()),
+        };
         let caps = self
             .arm_dfp_capabilities(session)
             .map_err(|e| e.to_string())?;
-        if !caps.is_some_and(|c| c.supports(probex_core::ArmDapBatchTransport::Swd, idr)) {
-            // Extended memory only. Keep the probe's existing view.
-            return Ok(None);
+        let mut reg = |op| self.view_register(session, clock, op);
+        let mut saved = if caps
+            .map(|c| port.can_snapshot(c, transport, clock))
+            .transpose()?
+            .unwrap_or(false)
+        {
+            Some(SavedView::capture(port, &mut reg)?)
+        } else if matches!(request, Request::Explicit(_)) {
+            return Err("Firmware cannot select the requested debug view".into());
+        } else {
+            None
+        };
+        let mut word = |addr| -> Result<u32, String> {
+            let bytes = match port {
+                MemAp::V1(ap) => self.arm_mem_read(session, clock, ap, addr, 1),
+                MemAp::V2(base) => self.arm_apv2_words(session, clock, base, addr, 1, None),
+            }
+            .map_err(|e| e.to_string())?;
+            Ok(u32::from_le_bytes(
+                bytes.try_into().map_err(|_| "Invalid debug word")?,
+            ))
+        };
+        let setup = (|| -> Result<(), String> {
+            if let (ArmSwdV2 { route }, Some(id)) = (link, dp) {
+                route.verify(Some(id), &mut word, str::to_owned)?;
+            }
+            if let Some(snapshot) = saved.as_mut() {
+                if let Some(view) = resolve(request, word)? {
+                    snapshot.refresh(view, &mut reg)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = setup {
+            if let Err(cleanup) = self.end_debug_view(session, clock, saved) {
+                return Err(format!("{e}. Restoring AP CSW: {cleanup}"));
+            }
+            return Err(e);
         }
-        let bytes = self
-            .arm_apv2_words(session, clock, route.base, 0xe000_efb8, 1, None)
-            .map_err(|e| format!("Cannot read DAUTHSTATUS: {e}"))?;
-        state.authorize_debug(u32::from_le_bytes(
-            bytes.try_into().map_err(|_| "Invalid DAUTHSTATUS")?,
-        ))?;
-        let view = state.security_view().ok_or("Missing AP transaction view")?;
-        SavedView::select(MemAp::V2(route.base), view, &mut |op| {
-            self.view_register(session, clock, op)
+        Ok(saved)
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    pub fn end_debug_view(
+        &self,
+        session: SessionId,
+        clock: u32,
+        saved: Option<probex_cortex::debug_view::SavedView>,
+    ) -> Result<(), String> {
+        saved.map_or(Ok(()), |v| {
+            v.restore(&mut |op| self.view_register(session, clock, op))
         })
-        .map(Some)
     }
 
     #[cfg(feature = "cortex-flash")]
@@ -2066,7 +2139,8 @@ impl RuntimeClient {
         route: probex_cortex::apv2::Route,
         run: impl FnOnce() -> T,
     ) -> Result<T, String> {
-        let saved = self.select_apv2_view(session, clock, route)?;
+        let saved =
+            self.prepare_view(session, clock, crate::TargetLink::ArmSwdV2 { route }, None)?;
         self.in_view(session, clock, saved, run)
     }
 
@@ -2102,14 +2176,16 @@ impl RuntimeClient {
         ap: u8,
         run: impl FnOnce() -> T,
     ) -> Result<T, String> {
-        use probex_cortex::{
-            debug_view::{MemAp, SavedView},
-            SecurityView,
-        };
-        let saved = SavedView::select(MemAp::V1(ap), SecurityView::Secure, &mut |op| {
-            self.view_register(session, clock, op)
-        })?;
-        self.in_view(session, clock, Some(saved), run)
+        let saved = self.prepare_view(
+            session,
+            clock,
+            crate::TargetLink::ArmV1Disabled {
+                ap,
+                jtag_bypass: None,
+            },
+            None,
+        )?;
+        self.in_view(session, clock, saved, run)
     }
 
     pub fn arm_mem_read(

@@ -227,16 +227,14 @@ fn resolve_route(
 ) -> Result<probex_runtime::TargetLink, String> {
     if link.is_arm() {
         let device = device.ok_or("Missing Cortex-M device description")?;
-        if let Some(port) = device.debug_route(ap)? {
-            return Ok(probex_runtime::TargetLink::ArmSwdV2 {
-                route: port.validate(link == Link::ArmSwd, secure)?,
-            });
-        }
-        if !secure
+        let disabled = !secure
             && probex_cortex::programmer::CortexSecurityState::Disabled
                 .security_view_for_core(&device.core)
-                .is_some()
-        {
+                .is_some();
+        if let Some(port) = device.debug_route(ap)? {
+            return probex_runtime::TargetLink::apv2_debug(port, link == Link::ArmSwd, disabled);
+        }
+        if disabled {
             return Ok(probex_runtime::TargetLink::ArmV1Disabled {
                 ap,
                 jtag_bypass: (link == Link::ArmJtag).then_some(bypass_ir),
@@ -392,7 +390,10 @@ pub(super) mod tests {
         assert_ne!(first, swd(1).unwrap());
         assert!(swd(255).is_err());
         assert!(route(Link::ArmJtag, 0, true, modern.device()).is_err());
-        assert!(route(Link::ArmSwd, 0, false, modern.device()).is_err());
+        let disabled = route(Link::ArmSwd, 0, false, modern.device()).unwrap();
+        assert_ne!(disabled, first);
+        assert_eq!(disabled.apv2_route(), first.apv2_route());
+        assert!(route(Link::ArmJtag, 0, false, modern.device()).is_err());
     }
 
     #[test]

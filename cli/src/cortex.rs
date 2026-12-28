@@ -197,13 +197,15 @@ pub(super) fn run(cli: &Cli, link: ArmLink) -> Result<(), Failure> {
         .map(|p| p.device().debug_route(ap))
         .transpose()
         .map_err(Failure::usage)?
-        .flatten()
-        .map(|r| r.validate(matches!(link, ArmLink::Swd), !cli.trustzone_disabled))
-        .transpose()
-        .map_err(Failure::usage)?;
+        .flatten();
     use probex_runtime::TargetLink;
     let target = match (route, link) {
-        (Some(route), _) => TargetLink::ArmSwdV2 { route },
+        (Some(route), _) => TargetLink::apv2_debug(
+            route,
+            matches!(link, ArmLink::Swd),
+            cli.trustzone_disabled && core.is_none_or(trustzone_core),
+        )
+        .map_err(Failure::usage)?,
         _ if cli.trustzone_disabled && core.is_none_or(trustzone_core) => {
             TargetLink::ArmV1Disabled {
                 ap,
@@ -638,7 +640,7 @@ impl ArmSession {
             features: SessionFeatures::new(rtt_control_addr),
             saved_view: None,
         };
-        if let probex_runtime::TargetLink::ArmSwdV2 { route } = target {
+        if let Some(route) = target.apv2_route() {
             session.apv2 = Some(route.base);
         }
         session.saved_view = session

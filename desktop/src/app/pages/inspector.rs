@@ -202,6 +202,15 @@ impl Inspector {
         current: bool,
         result: Result<(Readout, Result<(), String>), String>,
     ) -> Result<(), String> {
+        if current && result.is_err() {
+            // A failed read invalidates live values, but preserve uncommitted field edits.
+            self.data.clear();
+            self.previous.clear();
+            self.word_address = None;
+            self.values.clear();
+            self.faults.clear_live();
+            self.confirm = None;
+        }
         let (readout, release) = result?;
         if current {
             self.apply(readout);

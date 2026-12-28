@@ -83,6 +83,12 @@ fn detach_failure_reports_error_without_repeating_confirmed_fields() {
         ..Default::default()
     };
     panel.fields.insert("FLAG".into(), "1".into());
+    panel.data = vec![1, 2];
+    panel.previous = vec![3, 4];
+    panel
+        .apply_completed(false, Err("stale".into()))
+        .unwrap_err();
+    assert_eq!(panel.data, [1, 2]);
     let readout = || Readout::WrittenFields {
         path: "GPIO.STATUS".into(),
         value: 0,
@@ -95,6 +101,7 @@ fn detach_failure_reports_error_without_repeating_confirmed_fields() {
         .apply_completed(false, Ok((readout(), Ok(()))))
         .unwrap();
     assert!(panel.has_field_edits());
+    assert!(panel.data.is_empty() && panel.previous.is_empty());
     assert!(panel.values.is_empty());
     let result = panel.apply_completed(true, Ok((readout(), Err("detach failed".into()))));
     assert_eq!(result.unwrap_err(), "detach failed");

@@ -18,6 +18,12 @@ pub enum TargetLink {
     ArmSwdV2 {
         route: probex_cortex::apv2::Route,
     },
+    /// An explicit debug view is independent of the Flash loader's bank.
+    #[cfg(feature = "cortex-flash")]
+    ArmSwdV2View {
+        route: probex_cortex::apv2::Route,
+        state: probex_cortex::programmer::CortexSecurityState,
+    },
     /// An explicit TrustZone-disabled selection on an Armv8-M APv1 target.
     #[cfg(feature = "cortex-flash")]
     ArmV1Disabled {
@@ -32,6 +38,34 @@ pub enum TargetLink {
         transport: TransportType,
         hart: u32,
     },
+}
+
+#[cfg(feature = "cortex-flash")]
+impl TargetLink {
+    pub fn apv2_debug(
+        route: probex_cortex::apv2::Route,
+        swd: bool,
+        disabled: bool,
+    ) -> Result<Self, String> {
+        if !swd {
+            return Err("APv2 debug requires SWD".into());
+        }
+        Ok(if disabled {
+            Self::ArmSwdV2View {
+                route,
+                state: probex_cortex::programmer::CortexSecurityState::Disabled,
+            }
+        } else {
+            Self::ArmSwdV2 { route }
+        })
+    }
+
+    pub fn apv2_route(self) -> Option<probex_cortex::apv2::Route> {
+        match self {
+            Self::ArmSwdV2 { route } | Self::ArmSwdV2View { route, .. } => Some(route),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -249,7 +283,7 @@ impl RuntimeClient {
                 (x.session, x.clock_hz, Some(ArmPort::V1(ap)), x.dpidr)
             }
             #[cfg(feature = "cortex-flash")]
-            TargetLink::ArmSwdV2 { route } => {
+            TargetLink::ArmSwdV2 { route } | TargetLink::ArmSwdV2View { route, .. } => {
                 let x = self.checked_swd(probe, clock_hz)?;
                 (
                     x.session,
@@ -859,7 +893,7 @@ mod tests {
         )
         .unwrap();
         let route = profile.device().debug_route(1).unwrap().unwrap();
-        for core in [0, 1] {
+        for (core, disabled) in [(0, false), (1, false), (0, true), (1, true)] {
             let calls = Arc::new(AtomicUsize::default());
             let count = calls.clone();
             let runtime = RuntimeClient::with_responder(move |req, _| match req {
@@ -946,7 +980,11 @@ mod tests {
                 } => IpcResponse::Ok,
                 other => panic!("{other:?}"),
             });
-            let target = runtime.open_target("probe", TargetLink::ArmSwdV2 { route }, 500000);
+            let target = runtime.open_target(
+                "probe",
+                TargetLink::apv2_debug(route, true, disabled).unwrap(),
+                500000,
+            );
             if core == 0 {
                 assert!(target.is_err());
                 assert_eq!(calls.load(Ordering::SeqCst), 5);
@@ -994,6 +1032,50 @@ mod tests {
             .open_target("probe", TargetLink::ArmSwdV2 { route }, 500000)
             .is_err());
         assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(feature = "cortex-flash")]
+    #[test]
+    fn legacy_probe_rejects_explicit_views_before_access_and_detaches_once() {
+        let profile = probex_cortex::profile::Profile::load_target(
+            "Pico2-RP2350",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let route = profile.device().debug_route(1).unwrap().unwrap();
+        for link in [
+            TargetLink::ArmV1Disabled {
+                ap: 0,
+                jtag_bypass: None,
+            },
+            TargetLink::apv2_debug(route, true, true).unwrap(),
+        ] {
+            let releases = Arc::new(AtomicUsize::default());
+            let count = releases.clone();
+            let runtime = RuntimeClient::with_responder(move |req, _| match req {
+                IpcRequest::AttachArmSwd { .. } => IpcResponse::Json {
+                    value: json!({"session":9,"clock_hz":500000,"ack":1,"dpidr":0x4c013477}),
+                },
+                IpcRequest::DaemonRpc { operation, .. } if operation == "arm_dfp_capabilities" => {
+                    IpcResponse::Json { value: json!(null) }
+                }
+                IpcRequest::Detach {
+                    session: ID,
+                    force: false,
+                } => {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    IpcResponse::Ok
+                }
+                other => panic!("{other:?}"),
+            });
+            let err = runtime.open_target("probe", link, 500000).err().unwrap();
+            assert!(err.to_string().contains("cannot select"), "{err}");
+            assert_eq!(releases.load(Ordering::SeqCst), 1);
+        }
     }
 
     #[test]

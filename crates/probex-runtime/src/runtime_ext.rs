@@ -2052,7 +2052,7 @@ impl RuntimeClient {
             debug_view::{resolve, MemAp, Request, SavedView},
             programmer::CortexSecurityState,
         };
-        if let (ArmSwdV2 { route }, Some(id)) = (link, dp) {
+        if let (Some(route), Some(id)) = (link.apv2_route(), dp) {
             route.verify_dp(Some(id))?;
         }
         let (port, transport, request) = match link {
@@ -2063,6 +2063,7 @@ impl RuntimeClient {
                 if jtag_bypass.is_some() { Jtag } else { Swd },
                 Request::Explicit(CortexSecurityState::Disabled),
             ),
+            ArmSwdV2View { route, state } => (MemAp::V2(route.base), Swd, Request::Explicit(state)),
             ArmSwdV2 { route } => (
                 MemAp::V2(route.base),
                 Swd,
@@ -2100,7 +2101,7 @@ impl RuntimeClient {
             ))
         };
         let setup = (|| -> Result<(), String> {
-            if let (ArmSwdV2 { route }, Some(id)) = (link, dp) {
+            if let (Some(route), Some(id)) = (link.apv2_route(), dp) {
                 route.verify(Some(id), &mut word, str::to_owned)?;
             }
             if let Some(snapshot) = saved.as_mut() {

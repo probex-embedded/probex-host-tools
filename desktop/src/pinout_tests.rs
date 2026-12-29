@@ -340,3 +340,36 @@ fn plus_uart_note_matches_probe_direction_and_header() {
         }
     }
 }
+
+#[test]
+fn mcu_link_pa6_routes_debug_trace_and_vcom() {
+    use Location::{Other, J6, J7};
+    use Mode::*;
+    let at = |mode, loc| {
+        Board::McuLinkPa6
+            .pins(mode, Language::English, None)
+            .into_iter()
+            .find(|pin| pin.location == loc)
+            .map(|pin| (pin.signal, pin.pad))
+    };
+    for mode in [Swd, Jtag, Cjtag, Uart] {
+        assert_eq!(at(mode, J6(1)), Some(("VTref ←", "P0_31")));
+    }
+    for mode in [Swd, Jtag, Cjtag] {
+        assert_eq!(at(mode, J6(10)), Some(("nRESET →", "P0_19")));
+        assert_eq!(at(mode, J6(3)), Some(("GND", "—")));
+        assert_eq!(at(mode, J6(5)), Some(("GND", "—")));
+        assert_eq!(at(mode, J6(7)), None);
+    }
+    assert_eq!(at(Swd, J6(2)), Some(("SWDIO ↔", "P0_2")));
+    assert_eq!(at(Swd, J6(4)), Some(("SWCLK →", "P0_0")));
+    assert_eq!(at(Swd, J6(6)), Some(("SWO ←", "P0_3")));
+    assert_eq!(at(Jtag, J6(6)), Some(("TDO ←", "P0_3")));
+    assert_eq!(at(Jtag, J6(8)), Some(("TDI →", "P0_1")));
+    assert_eq!(at(Cjtag, J6(6)), None);
+    assert_eq!(at(Cjtag, J6(2)), Some(("TMSC ↔", "P0_2")));
+    assert_eq!(at(Uart, J7(1)), Some(("RXD ←", "P0_24")));
+    assert_eq!(at(Uart, J7(2)), Some(("TXD →", "P0_25")));
+    assert_eq!(at(Uart, J7(3)), Some(("GND", "—")));
+    assert_eq!(at(Controls, Other("J5")), Some(("Disable debug", "P0_27")));
+}

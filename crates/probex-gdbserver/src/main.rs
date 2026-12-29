@@ -34,6 +34,8 @@ enum Wire {
     WchSdi,
     #[value(alias = "wch_rvswd")]
     WchRvswd,
+    #[value(alias = "arm-memap-dmi", alias = "arm_memap_dmi", alias = "arm_memap")]
+    ArmMemap,
 }
 
 impl Wire {
@@ -45,6 +47,7 @@ impl Wire {
             Self::Cjtag => TransportType::Cjtag2WireOscan1,
             Self::WchSdi => TransportType::WchSdi,
             Self::WchRvswd => TransportType::WchRvswd,
+            Self::ArmMemap => TransportType::ArmMemapDmi,
         }
     }
 
@@ -64,6 +67,7 @@ impl Wire {
             TransportType::Cjtag2WireOscan1 => "cjtag",
             TransportType::WchSdi => "wch-sdi",
             TransportType::WchRvswd => "wch-rvswd",
+            TransportType::ArmMemapDmi => "arm-memap",
         }
     }
 }

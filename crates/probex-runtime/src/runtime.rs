@@ -32,6 +32,7 @@ pub fn kind_byte_of(transport: TransportType) -> u8 {
         TransportType::Cjtag2WireOscan1 => 2,
         TransportType::WchSdi => 5,
         TransportType::WchRvswd => 6,
+        TransportType::ArmMemapDmi => 7,
     }
 }
 
@@ -41,6 +42,7 @@ pub fn transport_from_kind(kind: u8) -> Option<TransportType> {
         2 => Some(TransportType::Cjtag2WireOscan1),
         5 => Some(TransportType::WchSdi),
         6 => Some(TransportType::WchRvswd),
+        7 => Some(TransportType::ArmMemapDmi),
         _ => None,
     }
 }
@@ -321,6 +323,7 @@ impl LiveRuntime {
             arm_jtag: support.arm_jtag,
             wch_sdi: support.wch_sdi,
             wch_rvswd: support.wch_rvswd,
+            arm_memap_dmi: support.arm_memap_dmi,
             native_debug,
             firmware_version,
         })
@@ -395,6 +398,12 @@ impl LiveRuntime {
                 core_session.configure_transport(transport_kind, requested_hz)
             }
             .map_err(SessionError::from)?;
+
+            if config.connect_under_reset && !config.defer_discovery {
+                core_session
+                    .connect_under_reset(target)
+                    .map_err(SessionError::from)?;
+            }
 
             (clock_hz, None)
         };

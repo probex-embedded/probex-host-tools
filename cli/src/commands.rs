@@ -37,6 +37,7 @@ pub struct Target {
     pub transport: TransportType,
     pub raw: bool,
     pub observe: bool,
+    pub connect_under_reset: bool,
     pub human_output: bool,
     pub daemon_policy: DaemonPolicy,
     mock_client: Option<RuntimeClient>,
@@ -71,6 +72,7 @@ impl Target {
             transport,
             raw,
             observe: false,
+            connect_under_reset: false,
             human_output: false,
             daemon_policy: DaemonPolicy::Disabled,
             mock_client: None,
@@ -121,6 +123,7 @@ pub(crate) fn session<'a>(
                     .and_then(probex_proto::WchTarget::from_board),
                 transport: TransportTypeOrDefault(target.transport),
                 defer_discovery: target.raw,
+                connect_under_reset: target.connect_under_reset,
                 ..Default::default()
             },
         )?;
@@ -357,6 +360,7 @@ pub fn core_info(target: &Target, held: &mut Option<Session>) -> Result<(), Fail
         TransportType::Cjtag2WireOscan1 => NativeDebugTransport::RiscvCjtagOscan1,
         TransportType::WchSdi => NativeDebugTransport::WchSdi,
         TransportType::WchRvswd => NativeDebugTransport::WchRvswd,
+        TransportType::ArmMemapDmi => NativeDebugTransport::ArmMemapDmi,
     };
     let firmware_operations = capabilities
         .as_ref()
@@ -879,7 +883,7 @@ pub fn flash(
             return Err(Failure::usage("Use the .elf extension for an ELF image"));
         }
         if let Some((profile, address)) = probex_targets::Boards::bundled()
-            .wch_program(board, target.transport, base, bytes.len())
+            .code_flash_program(board, target.transport, base, bytes.len())
             .map_err(Failure::usage)?
         {
             return flash_chunk(
@@ -887,8 +891,8 @@ pub fn flash(
                 address,
                 &bytes,
                 verify,
-                profile.manifest_reference().to_owned(),
-                "WCH",
+                profile.manifest_reference(),
+                profile.name(),
             );
         }
         vec![(
@@ -896,6 +900,34 @@ pub fn flash(
             bytes,
         )]
     };
+    let boards = probex_targets::Boards::bundled();
+    if boards
+        .resolve_device(board)
+        .ok()
+        .and_then(|name| boards.riscv_code_flash(name))
+        .is_some()
+    {
+        let mut planned = Vec::with_capacity(images.len());
+        for (seg_base, seg_bytes) in &images {
+            let (profile, address) = boards
+                .code_flash_program(board, target.transport, u64::from(*seg_base), seg_bytes.len())
+                .map_err(Failure::usage)?
+                .expect("resolved code flash profile");
+            planned.push((profile, address, seg_bytes.as_slice()));
+        }
+        let session = session(held, target, true)?;
+        for (profile, address, seg_bytes) in planned {
+            flash_chunk(
+                session,
+                address,
+                seg_bytes,
+                verify,
+                profile.manifest_reference(),
+                profile.name(),
+            )?;
+        }
+        return Ok(());
+    }
     let banks = xpi::banks(board).map_err(Failure::usage)?;
     let runs = xpi::plan(&banks, &images).map_err(Failure::usage)?;
     if !verify && runs.len() > 1 {

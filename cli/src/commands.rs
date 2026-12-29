@@ -392,7 +392,15 @@ pub fn core_info(target: &Target, held: &mut Option<Session>) -> Result<(), Fail
         None
     };
     let hardware_triggers = match description.dm {
-        Some(dm) if dm.can_trigger_address => Some(runtime.hardware_trigger_counts(id)?),
+        Some(dm) if dm.can_trigger_address => match runtime.hardware_trigger_counts(id) {
+            Ok(counts) => Some(counts),
+            // Targets without optional CSR tdata3 (e.g. AG32) may return IoFault on
+            // opcode 0x19 GET_TRIGGER; report slots as unprobed instead of aborting core-info.
+            Err(_) => Some(probex_core::HardwareTriggerCounts {
+                unprobed_slots: dm.trigger_slots,
+                ..Default::default()
+            }),
+        },
         Some(dm) if dm.trigger_slots > 0 => Some(probex_core::HardwareTriggerCounts::default()),
         _ => None,
     };

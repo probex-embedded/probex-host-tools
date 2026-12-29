@@ -6,6 +6,7 @@ use probex_runtime::RuntimeClient;
 
 mod fixtures;
 mod layout;
+mod mcu_link;
 mod packs;
 mod safety;
 pub(crate) mod tcp;

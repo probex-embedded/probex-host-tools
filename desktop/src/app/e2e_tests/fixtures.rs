@@ -73,6 +73,7 @@ pub(super) fn full_hardware() -> Hardware {
                 short_frame: true,
                 long_frame: true,
             }),
+            arm_memap_dmi: None,
             available_transports: vec![1, 2, 3, 4, 5, 6],
         },
         native_debug: Some(NativeDebugCapabilities {

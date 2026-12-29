@@ -50,5 +50,6 @@ pub(crate) fn transport_name(transport: TransportType) -> &'static str {
         TransportType::Cjtag2WireOscan1 => "RISC-V cJTAG",
         TransportType::WchSdi => "WCH SDI",
         TransportType::WchRvswd => "WCH RVSWD",
+        TransportType::ArmMemapDmi => "ARM MEM-AP DMI",
     }
 }

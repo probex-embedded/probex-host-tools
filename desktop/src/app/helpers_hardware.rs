@@ -21,6 +21,7 @@ pub(crate) fn inspect(
         arm_jtag: capabilities.arm_jtag,
         wch_sdi: capabilities.wch_sdi,
         wch_rvswd: capabilities.wch_rvswd,
+        arm_memap_dmi: capabilities.arm_memap_dmi,
         available_transports: capabilities
             .available_transports
             .into_iter()

@@ -67,6 +67,7 @@ impl Link {
             Self::Riscv(TransportType::Cjtag2WireOscan1) => "cJTAG (OScan1)",
             Self::Riscv(TransportType::WchSdi) => "WCH SDI",
             Self::Riscv(TransportType::WchRvswd) => "WCH RVSWD",
+            Self::Riscv(TransportType::ArmMemapDmi) => "ARM MEM-AP DMI",
         }
     }
 

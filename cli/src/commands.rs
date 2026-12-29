@@ -918,7 +918,12 @@ pub fn flash(
         let mut planned = Vec::with_capacity(images.len());
         for (seg_base, seg_bytes) in &images {
             let (profile, address) = boards
-                .code_flash_program(board, target.transport, u64::from(*seg_base), seg_bytes.len())
+                .code_flash_program(
+                    board,
+                    target.transport,
+                    u64::from(*seg_base),
+                    seg_bytes.len(),
+                )
                 .map_err(Failure::usage)?
                 .expect("resolved code flash profile");
             planned.push((profile, address, seg_bytes.as_slice()));

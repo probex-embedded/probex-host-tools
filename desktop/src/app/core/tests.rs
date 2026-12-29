@@ -51,6 +51,7 @@ fn hardware() -> Hardware {
             arm_jtag: None,
             wch_sdi: None,
             wch_rvswd: None,
+            arm_memap_dmi: None,
             available_transports: vec![1],
         },
     }

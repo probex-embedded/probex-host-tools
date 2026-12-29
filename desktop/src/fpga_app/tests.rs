@@ -34,6 +34,7 @@ fn mock_fpga_hardware() -> ProbeHardware {
             arm_jtag: None,
             wch_sdi: None,
             wch_rvswd: None,
+            arm_memap_dmi: None,
             available_transports: vec![1],
         },
         tunnels: vec![(probex_core::TUNNEL_JTAG, 1, 0), (0x11, 1, 3)],

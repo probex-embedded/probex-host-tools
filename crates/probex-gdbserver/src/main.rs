@@ -722,6 +722,20 @@ mod tests {
     }
 
     #[test]
+    fn hpm6e8y_selects_dual_harts_and_sip_script() {
+        let args = Args::try_parse_from(["probex-gdbserver", "--device", "HPM6E8Y"]).unwrap();
+        let boards = Boards::bundled();
+        let target = configured_device(&boards, args.device.as_deref(), None)
+            .unwrap()
+            .unwrap();
+        let config = args.config(&boards, target, None).unwrap();
+        assert_eq!(config.harts, [0, 1]);
+        let script = config.script.unwrap();
+        assert!(script.has("InitTarget"));
+        assert!(script.has("HandleBeforeFlashProg"));
+    }
+
+    #[test]
     fn an_omitted_hart_list_follows_the_board() {
         let args = Args::try_parse_from(["probex-gdbserver", "--board", "hpm6e00evk"]).unwrap();
         let boards = Boards::bundled();

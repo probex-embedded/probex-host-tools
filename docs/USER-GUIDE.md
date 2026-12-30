@@ -190,6 +190,8 @@ Choose the application for your target. The **Programmer** page in `probex-deskt
 
 #### 2. Command-Line Flashing (`probex-cli`)
 
+Use `--device hpm6e8y` for HPM6E8Y debugging and programming. Its 4 MiB SiP NOR uses XPI0 pin group 2 at `0x80000000–0x803FFFFF`. The HPM6E00EVK profile targets 16 MiB of external NOR.
+
 ```bash
 # Flash an HPMicro RISC-V board (uses built-in SDK XPI profile, BIN example, verifies by default)
 probex-cli --non-interactive --probe any --device hpm5100evk \
@@ -231,6 +233,7 @@ probex-gdbserver
 
 # Start directly for RISC-V (listens on 127.0.0.1:3333 by default)
 probex-gdbserver --device hpm6e00evk --probe any --transport jtag --clock-hz 1000000
+probex-gdbserver --device hpm6e8y --probe any --transport jtag --clock-hz 1000000
 
 # Start directly for Arm Cortex-M
 probex-gdbserver --transport swd --device STM32F030C6 --probe any --clock-hz 1000000

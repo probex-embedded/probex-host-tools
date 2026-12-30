@@ -190,6 +190,8 @@ probex-cli devices
 
 #### 2. 命令行烧录（`probex-cli`）
 
+HPM6E8Y 请指定 `--device hpm6e8y`。4 MiB SiP NOR 使用 XPI0 第二组引脚，地址范围为 `0x80000000–0x803FFFFF`。HPM6E00EVK 的 16 MiB 外置 Flash 配置不适用。
+
 ```bash
 # 烧录 HPMicro RISC-V 开发板（使用板卡内置 SDK XPI 配置，此例使用 .bin，默认写后校验）
 probex-cli --non-interactive --probe any --device hpm5100evk \
@@ -231,6 +233,7 @@ probex-gdbserver
 
 # 直接启动 RISC-V 调试（以 HPM6E00EVK 为例，默认监听 127.0.0.1:3333）
 probex-gdbserver --device hpm6e00evk --probe any --transport jtag --clock-hz 1000000
+probex-gdbserver --device hpm6e8y --probe any --transport jtag --clock-hz 1000000
 
 # 直接启动 Arm Cortex-M 调试（以 STM32F030C6 为例）
 probex-gdbserver --transport swd --device STM32F030C6 --probe any --clock-hz 1000000

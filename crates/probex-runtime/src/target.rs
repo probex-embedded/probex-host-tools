@@ -258,8 +258,14 @@ impl RuntimeClient {
         probe: &str,
         hart: u32,
         kind: LeaseKind,
-        config: SessionConfig,
+        mut config: SessionConfig,
     ) -> Result<TargetSession, ClientError> {
+        // A foreground JTAG user can choose a TAP before the engine probes the DM.
+        // Explicitly deferred board scripts still own the timing of CompleteAttach.
+        let negotiate = self.has_jtag_selector()
+            && config.transport.0 == TransportType::Jtag4Wire
+            && !config.defer_discovery;
+        config.defer_discovery |= negotiate;
         let IpcResponse::Opened { opened } = self.target_request(
             IpcRequest::Attach {
                 probe_selector: probe.into(),
@@ -273,7 +279,7 @@ impl RuntimeClient {
         else {
             return Err(ClientError::InvalidResponse);
         };
-        Ok(TargetSession {
+        let session = TargetSession {
             client: self.clone(),
             id: opened.session,
             clock_hz: opened.clock_hz,
@@ -284,7 +290,22 @@ impl RuntimeClient {
             #[cfg(feature = "cortex-flash")]
             batch_v1: false,
             closed: false,
-        })
+        };
+        if negotiate {
+            self.select_jtag_dtm(session.id)?;
+            if !matches!(
+                self.target_request(
+                    IpcRequest::CompleteAttach {
+                        session: session.id
+                    },
+                    &[]
+                )?,
+                IpcResponse::Ok
+            ) {
+                return Err(ClientError::InvalidResponse);
+            }
+        }
+        Ok(session)
     }
 
     pub fn open_target(

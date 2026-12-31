@@ -110,9 +110,15 @@ impl App {
         self.dfp_query_modal(ctx);
         self.voltage_modal(ctx);
         self.bootloader_modal(ctx);
-        self.target_action_modal(ctx);
         self.inspector_confirmation(ctx);
         self.approval_modal(ctx);
+        if self
+            .jtag_queries
+            .front_mut()
+            .is_some_and(|dialog| dialog.show(ctx, self.prefs.language))
+        {
+            self.jtag_queries.pop_front();
+        }
         self.handle_file_drop(ctx);
         self.write_led_brightness();
         self.poll_vtref_if_due();

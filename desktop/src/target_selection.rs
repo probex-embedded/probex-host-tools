@@ -264,6 +264,9 @@ impl App {
                 self.loader_generation = self.loader_generation.wrapping_add(1);
                 self.loader_pending = false;
                 self.program_mode = ProgrammerMode::Hpm;
+                if self.hpm_board != board {
+                    self.hpm_clock = Self::default_hpm_clock(&board);
+                }
                 self.hpm_board = board;
                 self.hpm_params = None;
                 self.hpm_hart = 0;
@@ -322,9 +325,9 @@ impl App {
         &mut self,
         selection: Option<Selection>,
     ) -> Result<(), String> {
-        self.target_actions.invalidate_confirmation();
         self.record_target_workspace();
         if selection != self.prefs.shared_target {
+            self.jtag_result = None;
             self.direct_watch.reset_target();
             self.inspector.clear_target();
             self.file_watch.disarm();
@@ -389,10 +392,18 @@ impl App {
             }
             _ => {
                 let board = target.riscv_board(catalog, &self.boards);
-                let (links, harts) = board.as_deref().map_or((Vec::new(), 1), |board| {
-                    let links = target_picker::links_for_board(&self.boards, board);
-                    (links, self.boards.core_count(board).unwrap_or(1))
-                });
+                let (links, harts) = board.as_deref().map_or_else(
+                    || {
+                        (
+                            jtag_profile::standalone_links(target, catalog, &self.boards),
+                            1,
+                        )
+                    },
+                    |board| {
+                        let links = target_picker::links_for_board(&self.boards, board);
+                        (links, self.boards.core_count(board).unwrap_or(1))
+                    },
+                );
                 let ram = board
                     .as_deref()
                     .and_then(|board| self.boards.regions(board).ok())

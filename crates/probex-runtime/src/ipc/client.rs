@@ -25,6 +25,19 @@ use crate::ipc::auth::PXD1_PROTOCOL_VERSION;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
+// Word-programmed Flash can take longer than the ordinary IPC deadline.
+// GD32VW553 specifies 1 ms typical per 32-bit word. Budget twice that for
+// erase, transfer and readback, without extending unrelated requests.
+fn request_timeout(request: &IpcRequest) -> Duration {
+    match request {
+        IpcRequest::Flash { image_len, .. } => {
+            let words = u64::from(*image_len).div_ceil(4);
+            Duration::from_millis(2 * words).clamp(REQUEST_TIMEOUT, Duration::from_secs(3600))
+        }
+        _ => REQUEST_TIMEOUT,
+    }
+}
+
 type Pending = Arc<Mutex<HashMap<u32, mpsc::SyncSender<IpcResponse>>>>;
 
 enum Subscriber {
@@ -326,7 +339,8 @@ impl DaemonClient {
                 message: error.to_string(),
             });
         }
-        rx.recv_timeout(REQUEST_TIMEOUT).map_err(|error| {
+        let timeout = request_timeout(request);
+        rx.recv_timeout(timeout).map_err(|error| {
             self.pending.lock().unwrap().remove(&request_id);
             if exact {
                 let (address, width, length) = match request {
@@ -348,7 +362,7 @@ impl DaemonClient {
             }
             match error {
                 mpsc::RecvTimeoutError::Timeout => ClientError::Timeout {
-                    ms: REQUEST_TIMEOUT.as_millis() as u64,
+                    ms: timeout.as_millis() as u64,
                 },
                 mpsc::RecvTimeoutError::Disconnected => ClientError::ConnectionFailed {
                     message: "probexd connection closed before the response arrived".into(),
@@ -588,6 +602,27 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     #[test]
+    fn long_word_programming_has_a_bounded_deadline() {
+        let budget = |image_len| {
+            request_timeout(&IpcRequest::Flash {
+                session: probex_proto::SessionId(1),
+                base_addr: 0x0800_0000,
+                image_len,
+                erase: true,
+                verify: true,
+                progress: false,
+            })
+        };
+        assert_eq!(budget(4096), REQUEST_TIMEOUT);
+        assert_eq!(budget(4 << 20), Duration::from_millis(2_097_152));
+        assert_eq!(budget(u32::MAX), Duration::from_secs(3600));
+        assert_eq!(
+            request_timeout(&IpcRequest::SubscribeBrokerEvents),
+            REQUEST_TIMEOUT
+        );
+    }
+
+    #[test]
     fn daemon_swo_control_lease_never_selects_jtag() {
         use crate::ipc::framing::{read_frame, write_frame, Frame, MessageKind};
 
@@ -699,6 +734,7 @@ mod tests {
         .unwrap();
 
         let runtime = RuntimeClient {
+            jtag_selector: None,
             backend: crate::runtime::ClientBackend::Daemon(Arc::new(client)),
         };
         let dir = tempfile::tempdir().unwrap();
@@ -866,6 +902,7 @@ mod tests {
         )
         .unwrap();
         let runtime = RuntimeClient {
+            jtag_selector: None,
             backend: crate::runtime::ClientBackend::Daemon(Arc::new(client)),
         };
         let mut port = runtime.open_spi_port("any", 1).unwrap();
@@ -1099,6 +1136,7 @@ mod tests {
         ));
 
         let runtime = RuntimeClient {
+            jtag_selector: None,
             backend: crate::runtime::ClientBackend::Daemon(Arc::new(client)),
         };
         let info = runtime.dm_info(probex_proto::SessionId(1)).unwrap();

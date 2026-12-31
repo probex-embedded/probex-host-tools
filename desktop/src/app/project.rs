@@ -223,17 +223,6 @@ impl App {
     }
 
     fn apply_project(&mut self, project: Project, missing: Vec<String>) -> Result<(), String> {
-        // The file may have started loading before a destructive action was requested.
-        if self.target_actions.has_confirmation() {
-            return Err(self
-                .prefs
-                .language
-                .t(
-                    "Close the target confirmation before opening a project.",
-                    "请先关闭目标操作确认窗口，再打开项目。",
-                )
-                .into());
-        }
         let mut picker = self.program_target.clone();
         picker.restore(Some(&project.target));
         if picker.selection().as_ref() != Some(&project.target) {

@@ -1299,7 +1299,7 @@ mod scripted {
                 let which = FLASHES.fetch_add(1, Ordering::Relaxed);
                 let verify_report = match which {
                     0 => None,
-                    1 => Some(VerifyReport {
+                    1 | 2 => Some(VerifyReport {
                         total_bytes: 4,
                         mismatches: Vec::new(),
                     }),
@@ -1320,6 +1320,14 @@ mod scripted {
             IpcRequest::ConfigureFlash { manifest, .. } => {
                 let value: serde_json::Value = serde_json::from_str(manifest).unwrap();
                 let expected = match value["target"].as_str().unwrap() {
+                    "hpm6e8y" => {
+                        let nor = &value["xpi_nor"];
+                        assert_eq!(nor["configuration_header"], "0xfcf90002");
+                        assert_eq!(nor["option0"], "0x00000007");
+                        assert_eq!(nor["option1"], "0x00001000");
+                        assert_eq!(nor["window_size"], 0x400000);
+                        "0xf3000000"
+                    }
                     "hpm6e00evk" => "0xf3000000",
                     "hpm6750evk2" => "0xf3040000",
                     "hpm5100evk" => "0xf00e0000",
@@ -1417,6 +1425,10 @@ mod scripted {
             .expect("unverified");
         super::flash(&target, &mut held, &image, 0x8000_0000, true, "hpm6750evk2")
             .expect("verified");
+        super::flash(&target, &mut held, &image, 0x8000_0000, true, "hpm6e8y")
+            .expect("verified SiP program");
+        super::flash(&target, &mut held, &image, 0x803f_fffe, true, "hpm6e8y")
+            .expect_err("crosses the end of SiP NOR");
         let mismatched = super::flash(&target, &mut held, &image, 0x8000_0000, true, "hpm5100evk")
             .expect_err("mismatch");
         assert!(

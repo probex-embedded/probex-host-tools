@@ -20,7 +20,6 @@ const AIRCR: u32 = 0xe000_ed0c;
 pub(crate) struct TargetActions {
     address: String,
     length: String,
-    confirm: Option<(ActionContext, TargetAction)>,
 }
 
 #[derive(PartialEq)]
@@ -38,16 +37,6 @@ pub(crate) struct ActionContext {
     ap: u8,
     hpm_hart: u32,
     hpm_params: Option<[String; 5]>,
-}
-
-impl TargetActions {
-    pub(crate) fn invalidate_confirmation(&mut self) {
-        self.confirm = None;
-    }
-
-    pub(crate) fn has_confirmation(&self) -> bool {
-        self.confirm.is_some()
-    }
 }
 
 enum TargetAction {
@@ -114,16 +103,11 @@ impl App {
         }
     }
 
-    fn confirm_action(&mut self, action: TargetAction) {
-        self.target_actions.confirm = Some((self.action_context(), action));
-    }
-
     pub(crate) fn request_bank_erase(&mut self) {
-        self.confirm_action(TargetAction::Erase(None));
+        self.run_target_action(TargetAction::Erase(None));
     }
 
     pub(crate) fn set_target_action_range(&mut self, start: u32, size: u32) {
-        self.target_actions.invalidate_confirmation();
         self.target_actions.address = format!("{start:#010x}");
         self.target_actions.length = format!("{size:#x}");
     }
@@ -145,7 +129,7 @@ impl App {
             self.run_target_action(TargetAction::Identify);
         }
         if ui
-            .add_enabled(idle, egui::Button::new(l.t("Reset & Run…", "复位并运行…")))
+            .add_enabled(idle, egui::Button::new(l.t("Reset & Run", "复位并运行")))
             .clicked()
         {
             self.request_target_reset();
@@ -227,19 +211,19 @@ impl App {
             if ui
                 .add_enabled(
                     idle && has_erase,
-                    kit::soft_warning_button(ui, l.t("Erase sectors…", "擦除扇区…")),
+                    kit::soft_warning_button(ui, l.t("Erase sectors", "擦除扇区")),
                 )
                 .clicked()
             {
                 match self.action_range() {
-                    Ok(range) => self.confirm_action(TargetAction::Erase(Some(range))),
+                    Ok(range) => self.run_target_action(TargetAction::Erase(Some(range))),
                     Err(error) => self.error = Some(error),
                 }
             }
             if ui
                 .add_enabled(
                     idle && has_erase,
-                    kit::soft_danger_button(ui, l.t("Erase chip / bank…", "擦除整片或整区…")),
+                    kit::soft_danger_button(ui, l.t("Erase chip / bank", "擦除整片或整区")),
                 )
                 .clicked()
             {
@@ -251,7 +235,6 @@ impl App {
     pub(crate) fn reset_target_action_range(&mut self) {
         use probex_targets::xpi;
 
-        self.target_actions.invalidate_confirmation();
         let base = if self.program_mode == ProgrammerMode::Hpm {
             number(&self.hpm_address)
                 .ok()
@@ -282,63 +265,8 @@ impl App {
         )
     }
 
-    pub(crate) fn reset_after_programming(&mut self) {
-        self.run_target_action(TargetAction::Reset);
-    }
-
     pub(crate) fn request_target_reset(&mut self) {
-        self.confirm_action(TargetAction::Reset);
-    }
-
-    pub(crate) fn target_action_modal(&mut self, ctx: &egui::Context) {
-        let Some((context, action)) = &self.target_actions.confirm else {
-            return;
-        };
-        if *context != self.action_context() {
-            self.target_actions.invalidate_confirmation();
-            return;
-        }
-        let l = self.prefs.language;
-        let mut run = false;
-        let mut close = false;
-        kit::window_modal(ctx, "target-action-confirmation").show(ctx, |ui| {
-            ui.set_max_width(450.);
-            ui.heading(match action {
-                TargetAction::Reset => l.t("Reset and run the target?", "复位并运行目标？"),
-                _ => l.t("Erase target flash?", "擦除目标 Flash？"),
-            });
-            ui.label(&context.probe);
-            if let Some(target) = self.program_target.label() {
-                ui.strong(target);
-            }
-            if let TargetAction::Erase(range) = action {
-                if let Some(range) = range {
-                    ui.monospace(format!("{:#X}..{:#X}", range.start, range.end()));
-                    ui.label(l.t(
-                        "All sectors overlapping this range will be erased.",
-                        "与该范围重叠的整个扇区都会被擦除。",
-                    ));
-                } else {
-                    ui.label(l.t(
-                        "The selected flash chip or bank will be erased.",
-                        "所选 Flash 芯片或区域将被整体擦除。",
-                    ));
-                }
-            }
-            ui.horizontal(|ui| {
-                run = ui
-                    .add(kit::danger_button(ui, l.t("Confirm", "确认")))
-                    .clicked();
-                close = ui.button(l.t("Cancel", "取消")).clicked();
-            });
-        });
-        if run || close || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            if let Some((context, action)) = self.target_actions.confirm.take() {
-                if run && context == self.action_context() {
-                    self.run_target_action(action);
-                }
-            }
-        }
+        self.run_target_action(TargetAction::Reset);
     }
 
     fn action_backend(&self) -> Result<Backend, String> {
@@ -374,9 +302,13 @@ impl App {
             };
             (link, self.cortex.clock_hz, 0, None)
         };
-        let clock = link
-            .selected_clock(rate, link.clocks(&hardware.support))
-            .ok_or("No supported target clock for this debug interface")?;
+        let clocks = link.clocks(&hardware.support);
+        let clock = if self.program_mode == ProgrammerMode::Hpm {
+            super::hpm::flash_clock(&self.hpm_board, rate, clocks)
+        } else {
+            link.selected_clock(rate, clocks)
+        }
+        .ok_or("No supported target clock for this debug interface")?;
         Ok(match (link, flash) {
             (Link::Riscv(transport), Some(flash)) => Backend::Riscv(RiscvBackend {
                 transport,
@@ -405,6 +337,9 @@ impl App {
             self.cortex.device,
             self.cortex.jtag,
             self.hpm_hart,
+            self.hpm_clock,
+            self.code_flash_clock,
+            probex_runtime::kind_byte_of(self.code_flash_transport),
         ))
     }
 
@@ -474,7 +409,7 @@ impl App {
         }
         let probe = self.selected.clone();
         let owner = self.flash_scope();
-        let runtime = self.runtime.clone();
+        let runtime = self.jtag_runtime(&self.program_target, &cancel);
         let tx = self.tx.clone();
         self.run_async(
             Operation::TargetAction,

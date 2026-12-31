@@ -4,10 +4,6 @@ use super::*;
 
 impl App {
     pub(crate) fn handle_file_drop(&mut self, ctx: &egui::Context) {
-        // A native drop bypasses egui's modal input capture.
-        if self.target_actions.has_confirmation() {
-            return;
-        }
         let (files, hovering) = ctx.input(|input| {
             (
                 input.raw.dropped_files.clone(),

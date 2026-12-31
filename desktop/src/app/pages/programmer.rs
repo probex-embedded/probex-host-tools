@@ -212,6 +212,20 @@ impl App {
                         );
                     }
                 });
+            if matches!(profile, RiscvCodeFlash::Gd32vw553(_)) {
+                ui.weak(l.t(
+                    "Flash size comes from the part number. Check the I (2 MiB) or M (4 MiB) code before erasing.",
+                    "容量取自料号。擦写前请核对芯片丝印，I 为 2 MiB，M 为 4 MiB。",
+                ));
+            }
+            if self.code_flash_transport == TransportType::Jtag4Wire {
+                self.jtag_profile_hint(ui);
+                if matches!(profile, RiscvCodeFlash::Gd32vw553(_))
+                    && self.jtag_scan_button(ui, !self.busy() && !self.pending)
+                {
+                    self.start_jtag_scan();
+                }
+            }
             kit::caption(ui, l.t("Clock", "时钟"));
             let link = Link::Riscv(self.code_flash_transport);
             let clocks = self
@@ -251,6 +265,11 @@ impl App {
     fn metadata_only_gdb_card(&mut self, ui: &mut egui::Ui) {
         let l = self.prefs.language;
         let device = &self.cortex.catalog.as_ref().unwrap().devices[self.cortex.device];
+        let riscv = device
+            .core
+            .trim()
+            .to_ascii_uppercase()
+            .starts_with("RISC-V");
         let board = self.boards.known().into_iter().find(|name| {
             self.boards.riscv_code_flash(name).is_some()
                 && self.boards.identity(name).is_ok_and(|identity| {
@@ -275,6 +294,14 @@ impl App {
                     self.page = Page::Gdb;
                 }
             });
+        }
+        if riscv
+            && kit::card(ui, "RISC-V JTAG", |ui| {
+                self.jtag_profile_hint(ui);
+                self.jtag_scan_button(ui, !self.busy() && !self.pending)
+            })
+        {
+            self.start_jtag_scan();
         }
     }
 

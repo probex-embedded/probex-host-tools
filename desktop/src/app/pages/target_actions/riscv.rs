@@ -23,6 +23,9 @@ pub(super) fn riscv_operation(
             TransportType::Jtag4Wire | TransportType::Cjtag2WireOscan1
         )
     {
+        if transport == TransportType::Jtag4Wire && runtime.has_jtag_selector() {
+            return crate::app::jtag::identify_jtag(runtime, probe, clock);
+        }
         let opened = runtime
             .attach_raw(probe, transport, clock)
             .map_err(format_error)?;

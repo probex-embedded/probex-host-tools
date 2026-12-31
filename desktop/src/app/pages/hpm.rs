@@ -3,6 +3,23 @@
 use super::super::*;
 use super::programmer_map::{draw_image_inspection, FlashBankGeometry};
 
+// Keep manual choices, including 1 MHz for long cables. The general UI
+// fallback is deliberately conservative for other debug interfaces.
+pub(super) fn flash_clock(board: &str, setting: u32, clocks: &[u32]) -> Option<u32> {
+    if App::default_hpm_clock(board) != 0 {
+        return kit::selected_clock(setting, clocks);
+    }
+    if setting != 0 && clocks.contains(&setting) {
+        return Some(setting);
+    }
+    clocks
+        .iter()
+        .copied()
+        .filter(|hz| (1..=30_000_000).contains(hz))
+        .max()
+        .or_else(|| kit::selected_clock(0, clocks))
+}
+
 pub(super) fn hpm_flash_size(board: &str, bank: &probex_targets::xpi::FlashBank) -> (u32, bool) {
     if let Ok(regions) = probex_targets::Boards::bundled().regions(board) {
         if let Some(region) = regions.iter().find(|r| {
@@ -17,6 +34,13 @@ pub(super) fn hpm_flash_size(board: &str, bank: &probex_targets::xpi::FlashBank)
 }
 
 impl App {
+    pub(crate) fn default_hpm_clock(board: &str) -> u32 {
+        match board {
+            "hpm6e00evk" | "hpm6e8y" => 0,
+            _ => 1_000_000,
+        }
+    }
+
     pub(crate) fn hpm(&mut self, ui: &mut egui::Ui, bank: Option<&FlashBankGeometry>) {
         let l = self.prefs.language;
         let target_busy = self.transfer_busy();
@@ -103,12 +127,15 @@ impl App {
                                     .hardware
                                     .as_ref()
                                     .map_or(&[][..], |info| link.clocks(&info.support));
+                                let auto = flash_clock(&self.hpm_board, 0, clocks)
+                                    .map(|hz| format!("{} · {}", l.t("Auto", "自动"), clock_label(hz)))
+                                    .unwrap_or_else(|| l.t("Automatic", "自动").to_owned());
                                 kit::clock_selector(
                                     ui,
                                     "hpm-clock",
                                     &mut self.hpm_clock,
                                     clocks,
-                                    l.t("Automatic", "自动"),
+                                    &auto,
                                 );
                             });
                         });
@@ -164,10 +191,11 @@ impl App {
         let rate = self
             .hardware
             .as_ref()
-            .and_then(|info| kit::selected_clock(self.hpm_clock, link.clocks(&info.support)))
+            .and_then(|info| {
+                flash_clock(&self.hpm_board, self.hpm_clock, link.clocks(&info.support))
+            })
             .ok_or("Select a debugger with a supported JTAG clock")?;
         let tx = self.tx.clone();
-        let runtime = self.runtime.clone();
         let owner = self.flash_scope();
         let (task_id, cancel) = self
             .begin_probe_task(
@@ -176,12 +204,8 @@ impl App {
                 true,
             )
             .ok_or("probe is busy")?;
-        self.transfer = Some(Transfer {
-            task_id: Some(task_id),
-            running: true,
-            step: "Attach".into(),
-            ..Default::default()
-        });
+        let runtime = self.jtag_runtime(&self.program_target, &cancel);
+        self.transfer = Some(Transfer::new(TransferKind::Programmer, task_id, "Attach"));
         thread::spawn(move || {
             let result = crate::task_manager::run_worker(|| {
                 let prepared = prepare_image(&path, &address, &board, params.as_ref())?;
@@ -193,8 +217,9 @@ impl App {
                             .map_err(format_error)
                     },
                     |session| {
-                        let mut last_progress = None;
+                        let mut completed = 0;
                         for (segment, loader) in prepared {
+                            let mut last_progress = None;
                             cancel.check()?;
                             session.select_loader(loader).map_err(format_error)?;
                             let address = u64::from(segment.region.start);
@@ -206,13 +231,21 @@ impl App {
                                     |phase, done, total| {
                                         let sample = (phase, done, total);
                                         if last_progress != Some(sample) {
-                                            report_flash_progress(&tx, phase, done, total);
+                                            report_segment_progress(
+                                                &tx,
+                                                phase,
+                                                done,
+                                                total,
+                                                completed,
+                                                segment.bytes.len(),
+                                            );
                                             last_progress = Some(sample);
                                         }
                                         cancel.check().map_err(probex_core::ProberError::Protocol)
                                     },
                                 )
                                 .map_err(format_error)?;
+                            completed += segment.bytes.len();
                         }
                         Ok(())
                     },
@@ -297,6 +330,35 @@ pub(super) fn xpi_loader(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hpm_auto_clock_uses_supported_rates_and_preserves_manual_choices() {
+        let rates = [50_000_000, 1_000_000, 30_000_000, 20_000_000, 0];
+        for board in ["hpm5100evk", "hpm6750evk2", "unknown"] {
+            assert_eq!(App::default_hpm_clock(board), 1_000_000);
+            for setting in [0, 1_000_000, 20_000_000, 50_000_000] {
+                assert_eq!(
+                    flash_clock(board, setting, &rates),
+                    kit::selected_clock(setting, &rates)
+                );
+            }
+        }
+        assert_eq!(flash_clock("hpm6e8y", 0, &rates), Some(30_000_000));
+        assert_eq!(flash_clock("hpm6e00evk", 0, &rates), Some(30_000_000));
+        assert_eq!(
+            flash_clock("hpm6e00evk", 1_000_000, &rates),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            flash_clock("hpm6e00evk", 50_000_000, &rates),
+            Some(50_000_000)
+        );
+        assert_eq!(
+            flash_clock("hpm6e00evk", 0, &[0, 10_000_000]),
+            Some(10_000_000)
+        );
+        assert_eq!(flash_clock("hpm6e00evk", 0, &[0]), None);
+    }
 
     fn riscv_elf(address: u32) -> Vec<u8> {
         let mut elf = vec![0; 85];

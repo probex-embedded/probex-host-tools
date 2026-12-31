@@ -75,13 +75,41 @@ impl RuntimeClient {
             session: self.device_session(probe)?,
             released: false,
         };
-        map_err(
-            flash
-                .session
-                .configure_transport(kind_byte_of(transport), clock_hz)
-                .and_then(|_| flash.session.use_hart(hart))
-                .map_err(SessionError::from),
-        )?;
+        let session = &mut flash.session;
+        if transport == TransportType::Jtag4Wire && self.has_jtag_selector() {
+            map_err(
+                session
+                    .configure_transport_pins(1, clock_hz)
+                    .map_err(SessionError::from),
+            )?;
+            self.negotiate_jtag(|payload| {
+                // Keep layout rejection statuses intact through the daemon transport.
+                if matches!(payload, [0x41, _, ..]) {
+                    let (reply, flags) = map_err(
+                        session
+                            .raw_tunnel_exchange_with_status(1, &[payload.to_vec()])
+                            .map_err(SessionError::from),
+                    )?;
+                    if flags & 0x08 != 0 {
+                        return Err(ClientError::InvalidResponse);
+                    }
+                    return Ok(reply);
+                }
+                map_err(
+                    session
+                        .raw_tunnel_exchange(1, 0, payload)
+                        .map_err(SessionError::from),
+                )
+            })?;
+            map_err(session.discover_target().map_err(SessionError::from))?;
+        } else {
+            map_err(
+                session
+                    .configure_transport(kind_byte_of(transport), clock_hz)
+                    .map_err(SessionError::from),
+            )?;
+        }
+        map_err(session.use_hart(hart).map_err(SessionError::from))?;
         Ok(flash)
     }
 

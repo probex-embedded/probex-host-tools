@@ -1587,6 +1587,7 @@ pub(crate) enum ClientBackend {
 #[derive(Clone)]
 pub struct RuntimeClient {
     pub(crate) backend: ClientBackend,
+    pub(crate) jtag_selector: Option<crate::jtag_attach::Selector>,
 }
 
 impl RuntimeClient {
@@ -1594,6 +1595,7 @@ impl RuntimeClient {
     #[cfg(unix)]
     pub fn from_daemon_client(client: DaemonClient) -> Self {
         Self {
+            jtag_selector: None,
             backend: ClientBackend::Daemon(Arc::new(client)),
         }
     }
@@ -1736,6 +1738,7 @@ impl RuntimeClient {
         {
             if let Some(client) = crate::ipc::client::connect_for_policy(policy, "probex-client")? {
                 return Ok(Self {
+                    jtag_selector: None,
                     backend: ClientBackend::Daemon(Arc::new(client)),
                 });
             }
@@ -1746,6 +1749,7 @@ impl RuntimeClient {
     /// Open an in-process client for USB and TCP probes.
     pub fn open() -> Self {
         Self {
+            jtag_selector: None,
             backend: ClientBackend::Live(Arc::new(LiveRuntime::new())),
         }
     }
@@ -1755,6 +1759,7 @@ impl RuntimeClient {
         responder: impl Fn(&IpcRequest, &[u8]) -> IpcResponse + Send + Sync + 'static,
     ) -> Self {
         Self {
+            jtag_selector: None,
             backend: ClientBackend::Mock {
                 responder: Arc::new(responder),
                 subscriber: None,
@@ -1768,6 +1773,7 @@ impl RuntimeClient {
         subscriber: impl Fn(SessionId) -> Result<EventStream, ClientError> + Send + Sync + 'static,
     ) -> Self {
         Self {
+            jtag_selector: None,
             backend: ClientBackend::Mock {
                 responder: Arc::new(responder),
                 subscriber: Some(Arc::new(subscriber)),

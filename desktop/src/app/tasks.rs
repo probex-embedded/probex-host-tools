@@ -56,6 +56,7 @@ impl App {
             return;
         }
         self.cancel_probe_tasks();
+        self.jtag_queries.clear();
         self.uart.shutdown();
         self.rtt.recorder.finish();
         #[cfg(feature = "embedded-mcp-http")]

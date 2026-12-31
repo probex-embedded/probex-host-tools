@@ -314,7 +314,7 @@ impl App {
         };
         let revision = self.inspector.revision;
         let probe = self.selected.clone();
-        let runtime = self.runtime.clone();
+        let runtime = self.jtag_runtime(&self.gdb_target, &cancel);
         self.inspector.task = Some(id);
         self.run_async(
             Operation::InspectorRead,

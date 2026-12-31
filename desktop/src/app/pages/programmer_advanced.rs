@@ -157,7 +157,7 @@ impl App {
                 .hardware
                 .as_ref()
                 .map_or(&[][..], |info| link.clocks(&info.support));
-            let clk = kit::selected_clock(self.hpm_clock, clocks)
+            let clk = super::hpm::flash_clock(&self.hpm_board, self.hpm_clock, clocks)
                 .map(clock_label)
                 .unwrap_or_else(|| l.t("Auto", "自动").to_owned());
             return (
@@ -471,7 +471,6 @@ impl App {
                                         match result {
                                             Ok(source) => {
                                                 app.cortex.script_path.clear();
-                                                app.target_actions.invalidate_confirmation();
                                                 app.file_watch.pause_automatic();
                                                 app.cortex.dfp_override = Some(source);
                                                 app.cortex.prepared = None;

@@ -83,6 +83,23 @@ In **USB** mode, select a local probe. If it is missing, use **Refresh probes** 
 
 ![akaLink Lite J103 pinout for JTAG and SWD + VCOM](docs/akalink-pinout-en.png)
 
+### Four-wire RISC-V JTAG chains
+
+Use a probe with RISC-V tunnel 1.32 or a later 1.x version. Choose **Scan RISC-V JTAG chain** on the **Debugger** page to test the connection. TAPs appear in TDO-to-TDI order, starting with TAP 0 nearest TDO. The test releases the probe when it finishes. Programming, GDB, RTT, Inspector and Direct Watch perform discovery in their own sessions. You can start any of these operations without a separate scan.
+
+- Desktop connects automatically to a single verified DTM that matches the target. If several DTMs respond, choose by TAP index, even when their IDCODEs match. TAPs without an IDCODE appear as BYPASS.
+- When IR boundaries are ambiguous, check the device manual, BSDL or board documentation. Pick one of the displayed candidates (up to 12) or type comma-separated widths in TAP order, such as `5,8`. Click **Verify layout** to have the probe test the DTMs. Only verified TAPs matching the selected chip ID are enabled. The limit is 16 TAPs and 64 IR bits in total.
+- For GD32VF103 and GD32VW553, Desktop checks the chip profile against both TAP IDs in order and the measured IR boundaries before automatically verifying `5,5`. Some HPMicro board profiles supply only the expected DTM ID, so discovery still determines the layout. Each new session verifies the chain again. Click **Cancel** or press **Esc** to stop the connection.
+- Older probe firmware retains the previous connection flow. cJTAG, SWD and WCH interfaces skip this dialog.
+
+### GD32VW553 offline preview
+
+Choose the complete part marking in **Programmer** and **GDB Server**. For H and K packages, `IQ6` and `IQ7` have 2 MiB, while `MQ6` and `MQ7` have 4 MiB. GDB profiles map `GD32VW553H-EVAL` to `GD32VW553HMQ7` and `GD32VW553K-START` to `GD32VW553KMQ7`. Verify the physical marking. The shared DTM ID cannot establish density.
+
+- Select four-wire JTAG or two-wire cJTAG. Start at 1 MHz with hart 0. Enable **Allow GDB load** for downloads and see the [GDB example](../crates/probex-gdbserver/README.md#gd32vw553-risc-v).
+- Main Flash starts at `0x08000000`. Partial writes preserve and verify the rest of each 4 KiB page. An explicit GDB erase leaves unwritten bytes in erased pages at `0xFF`. Check the image address against the bootloader and NVDS partitions.
+- The [bundled loader](../flashloader/gd32vw553/README.md) has passed offline tests. Hardware watchdog mode, read protection, protected destination pages, encryption and active offset mapping block programming. Physical timing, caches and resets remain unverified.
+
 ---
 
 ## 2. Chip Programmer
@@ -102,11 +119,11 @@ In **USB** mode, select a local probe. If it is missing, use **Refresh probes** 
    - Expand the interfaces in debugger information for all 22 SDI references and 27 RVSWD clocks on PLUS RV72. Auto prefers 8 and 30 MHz respectively. GDB, Inspector and Programmer flag unsupported fixed values. Use Identify to check actual Hz and chip ID.
    - Matching `.hpscript` initialization scripts are selected automatically by device and core, or you can supply a custom `.hpscript`, export the bundled profile script, or load sequences from a local device pack.
 4. **Check and program the image** — Click **Check image** to validate the file and address ranges locally. The Flash map shows image coverage separately from the selected operation range. Use **Connect / Read ID** to check the target. Confirm the probe, target and address before clicking **Program & Verify** to write and read back the data.
-5. **After programming** you can copy the log. On success, choose **Reset & Run…**, **Dock RTT**, **Dock UART** or **Open GDB**. To stop an active transfer, click **Cancel** and wait for the current operation to reach a cancellation point before closing the window. Press **Esc** to dismiss a finished transfer. Successful automatic runs show a notification and keep watching. Cancellation also pauses automatic mode.
+5. **After programming** you can copy the log. On success, choose **Reset & Run**, **Dock RTT**, **Dock UART** or **Open GDB**. To stop an active transfer, click **Cancel** and wait for the current operation to reach a cancellation point before closing the window. Press **Esc** to dismiss a finished transfer. Successful automatic runs show a notification and keep watching. Cancellation also pauses automatic mode.
 
 The target picker keeps the five most recently used targets. Search and use **↑**, **↓**, and **Enter** to select a result. For a multicore target, choose its core before continuing. Press **Esc** to close the picker. Desktop remembers the firmware path, base address, debug clock, GDB port and script, SVD file, RTT ELF and scan range, and programming image paths by target. Drag firmware, target scripts, SVD files, device packs, or FPGA images into the matching page to fill the file selection.
 
-**Target actions** provides connection and ID checks, Flash readback to a binary file, and reset and erase confirmations. Selecting a Flash bank fills in its base address and a 4 KiB range. Readback and erase show progress and accept cancellation between batches or sectors. Readback replaces the output file after the full range has been read. Erasing a range erases every sector that overlaps it. While a transfer is running, use **Cancel** and wait for cleanup before closing the window. HPM XPI accepts BIN, Intel HEX, and linked RISC-V ELF or AXF images. HEX and ELF addresses must fall within the selected board's declared XPI banks. Close the erase or reset prompt before opening or dropping a project. Changing the probe, target or bank invalidates pending confirmation.
+**Target actions** provides connection and ID checks, Flash readback to a binary file, and one-click reset and run. Clicking **Erase sectors** or **Erase chip / bank** starts erasing immediately. Selecting a Flash bank fills in its base address and a 4 KiB range. Readback and erase show progress and accept cancellation between batches or sectors. Readback replaces the output file after the full range has been read. Erasing a range erases every sector that overlaps it. While a transfer is running, use **Cancel** and wait for cleanup before closing the window. HPM XPI accepts BIN, Intel HEX, and linked RISC-V ELF or AXF images. HEX and ELF addresses must fall within the selected board's declared XPI banks.
 
 ### Built-In Catalog & External Device Pack Import
 

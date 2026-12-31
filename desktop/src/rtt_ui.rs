@@ -268,7 +268,7 @@ impl State {
         &mut self,
         debugger: &str,
         trustzone_disabled: bool,
-        reserve: &mut impl FnMut() -> Result<CancelToken, String>,
+        reserve: &mut impl FnMut() -> Result<(CancelToken, Option<crate::app::JtagUi>), String>,
     ) -> Result<(), String> {
         let location = if let Some(elf) = &self.elf {
             Location::Elf(elf.address)
@@ -282,12 +282,15 @@ impl State {
         } else {
             Location::Scan(Range::new(number(&self.start)?, number(&self.length)?)?)
         };
-        let cancel = reserve()?;
+        let (cancel, selector) = reserve()?;
         let config = rtt::Config {
             trustzone_disabled,
             recording: self.recorder.feed.clone(),
             cancel: cancel.clone(),
-            runtime: self.runtime.clone(),
+            runtime: selector.map_or_else(
+                || self.runtime.clone(),
+                |ui| ui.bind(&self.runtime, &cancel),
+            ),
             debugger: debugger.to_owned(),
             link: self.link,
             clock: self.clock,
@@ -325,7 +328,7 @@ impl State {
         support: Option<&JtagFrequencySupport>,
         held: bool,
         presentation: Presentation,
-        mut reserve: impl FnMut() -> Result<CancelToken, String>,
+        mut reserve: impl FnMut() -> Result<(CancelToken, Option<crate::app::JtagUi>), String>,
     ) {
         let Presentation {
             trustzone_disabled,

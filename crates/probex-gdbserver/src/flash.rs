@@ -156,29 +156,76 @@ impl Staging {
         "E01".into()
     }
 
+    /// Map erases and writes through one address view before coalescing them.
+    /// With no explicit erase, leave partial sectors to the loader, which
+    /// preserves bytes outside the requested writes.
+    pub(crate) fn code_flash_runs(
+        mut self,
+        profile: probex_runtime::RiscvCodeFlash,
+    ) -> Result<Vec<(u32, Vec<u8>)>, CommitError> {
+        let mut view = None;
+        let mut canonical = |base: u32, length| {
+            profile
+                .flash_address(u64::from(base), length)
+                .filter(|&addr| {
+                    let offset = i64::from(addr) - i64::from(base);
+                    *view.get_or_insert(offset) == offset
+                })
+                .ok_or_else(|| {
+                    CommitError::Daemon(
+                        "E03".into(),
+                        format!(
+                            "{base:#010x} is outside the selected {} Code Flash view",
+                            profile.name()
+                        ),
+                    )
+                })
+        };
+        for (base, len) in &mut self.erased {
+            *base = canonical(*base, *len)?;
+        }
+        for (base, image) in &mut self.writes {
+            *base = canonical(*base, image.len())?;
+        }
+        let (size, sector, _) = profile.geometry();
+        self.runs(
+            &[(probex_runtime::RiscvCodeFlash::BASE, size, sector)],
+            probex_proto::MAX_BULK.min(size as usize),
+        )
+        .map_err(CommitError::Staging)
+    }
+
+    pub(crate) fn xpi_runs(
+        self,
+        regions: &[(u32, u32, u32)],
+    ) -> Result<Vec<(u32, Vec<u8>)>, StagingError> {
+        // MAX_BULK is per IPC request. The dual-XPI planner splits larger
+        // transfers, so an image can span both windows in one GDB load.
+        let maximum = if regions.is_empty() {
+            probex_proto::MAX_BULK
+        } else {
+            64 << 20
+        };
+        self.runs(regions, maximum)
+    }
+
     /// A vFlashErase explicitly covers every byte of the named sectors.
     /// Rebuild only those intervals, leaving holes between them untouched.
-    pub(crate) fn runs(
+    fn runs(
         mut self,
-        xpi_regions: Option<&[(u32, u32, u32)]>,
+        regions: &[(u32, u32, u32)],
+        maximum: usize,
     ) -> Result<Vec<(u32, Vec<u8>)>, StagingError> {
         if self.rejected {
             return Err(StagingError::Invalid(
                 "An earlier Flash packet was rejected",
             ));
         }
-        // MAX_BULK is per IPC request. The dual-XPI planner splits larger
-        // transfers, so an image can span both windows in one GDB load.
-        let maximum = if xpi_regions.is_some() {
-            64 << 20
-        } else {
-            probex_proto::MAX_BULK
-        };
         let writes = std::mem::take(&mut self.writes);
-        let Some(regions) = xpi_regions.filter(|_| !self.erased.is_empty()) else {
+        if regions.is_empty() || self.erased.is_empty() {
             return Self::ordered_writes(writes, maximum);
-        };
-        let invalid = StagingError::Invalid("Invalid or unaligned XPI Flash erase range");
+        }
+        let invalid = StagingError::Invalid("Invalid or unaligned Flash erase range");
         self.erased.sort_unstable();
         let mut intervals: Vec<(u32, u32)> = Vec::new();
         for (address, size) in self.erased {
@@ -230,7 +277,7 @@ impl Staging {
                         bytes.get_mut(offset..)?.get_mut(..data.len())
                     })
                     .ok_or(StagingError::Invalid(
-                        "XPI write outside the declared erase ranges",
+                        "Flash write outside the declared erase ranges",
                     ))?;
                 dest.copy_from_slice(&data);
             }
@@ -544,6 +591,63 @@ mod tests {
     }
 
     #[test]
+    fn gd32vw553_keeps_partial_writes_and_explicit_erase_only_pages_distinct() {
+        let profile = probex_runtime::RiscvCodeFlash::for_part("GD32VW553HIQ7").unwrap();
+        let mut stage = Staging::new();
+        stage.write(0x0800_0003, b"abc");
+        stage.write(0x0800_0010, b"x");
+        stage.write(0x081f_ffff, b"z");
+        assert_eq!(
+            stage.take().code_flash_runs(profile).unwrap(),
+            [
+                (0x0800_0003, b"abc".to_vec()),
+                (0x0800_0010, b"x".to_vec()),
+                (0x081f_ffff, b"z".to_vec())
+            ]
+        );
+        stage.erase(0x081f_f000, 4096);
+        stage.erase(0x0800_0000, 4096);
+        assert_eq!(
+            stage.code_flash_runs(profile).unwrap(),
+            [
+                (0x0800_0000, vec![0xff; 4096]),
+                (0x081f_f000, vec![0xff; 4096])
+            ]
+        );
+    }
+
+    #[test]
+    fn gd32vw553_rejects_invalid_or_conflicting_flash_packets_before_programming() {
+        let profile = probex_runtime::RiscvCodeFlash::for_part("GD32VW553KIQ6").unwrap();
+        let mut stage = Staging::new();
+        for (address, length) in [
+            (0, 4096),
+            (0x0800_0000, 0),
+            (0x0800_0000, 256),
+            (0x0800_0001, 4096),
+            (0x081f_f000, 8192),
+            (0x0800_1000, usize::MAX),
+        ] {
+            stage.erase(address, length);
+            stage.write(0x0800_0004, b"abcd");
+            assert!(stage.take().code_flash_runs(profile).is_err());
+        }
+        for address in [
+            0,
+            0x0800_0005,
+            0x0800_0fff,
+            0x0800_1000,
+            0x081f_ffff,
+            0x2000_0000,
+        ] {
+            stage.erase(0x0800_0000, 4096);
+            stage.write(0x0800_0004, b"abcd");
+            stage.write(address, b"ef");
+            assert!(stage.take().code_flash_runs(profile).is_err());
+        }
+    }
+
+    #[test]
     fn xpi_erase_ranges_rebuild_only_declared_sectors() {
         let regions = [(0x80000000, 0x1000000, 4096), (0x90000000, 0x2000000, 4096)];
         let mut stage = Staging::new();
@@ -551,14 +655,14 @@ mod tests {
         stage.erase(0x80000000, 4096);
         stage.erase(0x80000000, 8192);
         stage.write(0x80000fff, b"AB");
-        let runs = stage.take().runs(Some(&regions)).unwrap();
+        let runs = stage.take().xpi_runs(&regions).unwrap();
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].0, 0x80000000);
         assert_eq!(runs[0].1.len(), 8192);
         assert_eq!(&runs[0].1[4094..4098], b"\xffAB\xff");
         assert_eq!(runs[1], (0x90000000, vec![0xff; 4096]));
         stage.erase(0x90000000, 4096);
-        assert_eq!(stage.runs(Some(&regions)).unwrap(), [runs[1].clone()]);
+        assert_eq!(stage.xpi_runs(&regions).unwrap(), [runs[1].clone()]);
     }
 
     #[test]
@@ -571,7 +675,7 @@ mod tests {
         let mut stage = Staging::new();
         stage.erase(base, MAX_BULK + 4096);
         stage.write(boundary - 1, b"AB");
-        let images = stage.runs(Some(&[(base, 0x2000000, 4096)])).unwrap();
+        let images = stage.xpi_runs(&[(base, 0x2000000, 4096)]).unwrap();
         let runs = xpi::plan(&banks, &images).unwrap();
         assert_eq!(runs.len(), 2);
         assert_eq!((runs[0].address, runs[0].bytes.len()), (base, MAX_BULK));

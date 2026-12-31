@@ -211,6 +211,7 @@ impl App {
         };
 
         let mut apply = false;
+        let mut scan = false;
         let board = info.build.as_ref().and_then(pinout::Board::from_firmware);
         let mut led = info.led_brightness;
         {
@@ -394,6 +395,7 @@ impl App {
                             link,
                         });
                         interface_table(ui, l, &rows);
+                        scan = self.jtag_scan_button(ui, can_apply);
                         for (kind, name) in [(5, "WCH SDI"), (6, "WCH RVSWD")] {
                             let clocks = info.support.transport_clocks(kind);
                             if let Some(hz) = probex_core::wch_recommended_hz(kind, clocks) {
@@ -673,6 +675,9 @@ impl App {
                 self.pinout =
                     (!pinout::show(ui.ctx(), l, board, info.pinout(), &mut mode)).then_some(mode);
             }
+        }
+        if scan {
+            self.start_jtag_scan();
         }
         if apply {
             if self.preset == VoltagePreset::Auto {

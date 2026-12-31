@@ -2474,15 +2474,8 @@ mod tests {
                     } => {
                         assert_eq!(
                             (*base_addr, *image_len, *verify, *erase),
-                            (0x0800_0004, 4, true, true)
+                            (0x0800_0000, 4096, true, true)
                         );
-                        return IpcResponse::FlashResult {
-                            verify_report: Some(probex_proto::VerifyReport {
-                                total_bytes: 4,
-                                mismatches: Vec::new(),
-                            }),
-                            timings: None,
-                        };
                     }
                     _ => {}
                 }
@@ -2516,6 +2509,9 @@ mod tests {
                 assert_eq!(text_of(handle(packet, &mut session, &mut stop)), "OK");
             }
             seen().lock().unwrap().clear();
+            session.flash.erase(0, 4096);
+            session.flash.write(0x08000004, b"mixed");
+            assert!(session.commit_flash().is_err());
             session.flash.write(4, b"boot");
             session.flash.write(0x08001000, b"code");
             assert!(session.commit_flash().is_err());
@@ -2556,15 +2552,8 @@ mod tests {
                     } => {
                         assert_eq!(
                             (*base_addr, *image_len, *verify, *erase),
-                            (0x0800_0004, 4, true, true)
+                            (0x0800_0000, 1024, true, true)
                         );
-                        return IpcResponse::FlashResult {
-                            verify_report: Some(probex_proto::VerifyReport {
-                                total_bytes: 4,
-                                mismatches: Vec::new(),
-                            }),
-                            timings: None,
-                        };
                     }
                     _ => {}
                 }
@@ -2593,6 +2582,116 @@ mod tests {
                 assert_eq!(text_of(handle(packet, &mut session, &mut stop)), "OK");
             }
             session.close();
+        }
+
+        #[test]
+        fn gd32vw553_gdb_load_uses_the_selected_transport_and_erase_pages() {
+            let _one = one_client();
+            let boards = crate::boards::Boards::bundled();
+            for (part, transport, capacity) in [
+                ("GD32VW553KIQ6", TransportType::Jtag4Wire, 0x20_0000),
+                ("GD32VW553HMQ7", TransportType::Cjtag2WireOscan1, 0x40_0000),
+            ] {
+                let board = boards.resolve_device(part).unwrap();
+                let client = RuntimeClient::with_responder(move |request, bulk| {
+                    let mut response = reply(request);
+                    match request {
+                        IpcRequest::Attach { config, .. } => {
+                            assert_eq!(config.transport.0, transport);
+                            assert_eq!(config.harts, [0]);
+                            if let IpcResponse::Opened { opened } = &mut response {
+                                opened.transport = transport;
+                            }
+                        }
+                        IpcRequest::ConfigureFlash { manifest, .. } => {
+                            let value: serde_json::Value = serde_json::from_str(manifest).unwrap();
+                            assert_eq!(value, serde_json::json!({"gd32vw553_code_flash": part}));
+                        }
+                        IpcRequest::SetBreakpoint { addr, kind, .. } => {
+                            assert_eq!(*kind, probex_proto::BreakpointKind::Hardware);
+                            assert_eq!(*addr, 0x0800_1000);
+                        }
+                        IpcRequest::Reset { request, .. } => {
+                            assert_eq!(request.kind, ResetKind::Ndm);
+                            assert!(request.gpcr.is_none() && request.writes.is_empty());
+                            if let IpcResponse::ResetOutcome { outcome } = &mut response {
+                                outcome.halted = request.halt;
+                            }
+                        }
+                        IpcRequest::Flash {
+                            base_addr,
+                            image_len,
+                            erase,
+                            verify,
+                            ..
+                        } => {
+                            assert!(*erase && *verify);
+                            assert_eq!((*base_addr, *image_len), (0x0800_0000, 0x2000));
+                            let mut expected = vec![0xff; 0x2000];
+                            expected[3..6].copy_from_slice(b"abc");
+                            expected[4094..4098].copy_from_slice(b"de\x80f");
+                            assert_eq!(bulk, expected);
+                        }
+                        _ => {}
+                    }
+                    response
+                });
+                seen().lock().unwrap().clear();
+                let mut session =
+                    Session::open_on(client, "1:17", 0, &[0], board, 1_000_000, transport, None)
+                        .unwrap();
+                let mut stop = None;
+                let mut send = |packet: &[u8]| text_of(handle(packet, &mut session, &mut stop));
+                let map = send(b"qXfer:memory-map:read::0,1000");
+                assert!(map.contains(&format!(
+                    r#"type="flash" start="0x8000000" length="{capacity:#x}""#
+                )));
+                assert_eq!(map.matches(r#"type="flash""#).count(), 1);
+                assert!(map.contains(r#"name="blocksize">0x1000</property>"#));
+                assert!(map.contains(r#"type="ram" start="0x20000000""#));
+                let monitor = |cmd: &str| format!("qRcmd,{}", crate::monitor::encode_hex(cmd));
+                let reset_reply = |state: &str| {
+                    let text = crate::monitor::encode_hex(&format!("reset used Ndm; {state}\n"));
+                    format!("O{text}|OK")
+                };
+                assert_eq!(
+                    send(monitor("reset halt").as_bytes()),
+                    reset_reply("halted")
+                );
+                for packet in [
+                    b"vFlashErase:8000000,1000".as_slice(),
+                    b"vFlashErase:8001000,1000",
+                    b"vFlashWrite:8000003:abc",
+                    b"vFlashWrite:8000ffe:de\x80",
+                    b"vFlashWrite:8001001:f",
+                ] {
+                    assert_eq!(send(packet), "OK");
+                }
+                assert!(!seen().lock().unwrap().contains(&"flash"));
+                assert_eq!(send(b"vFlashDone"), "OK");
+                assert_eq!(send(b"Z1,8001000,4"), "OK");
+                assert_eq!(send(b"z1,8001000,4"), "OK");
+                assert_eq!(
+                    send(monitor("reset run").as_bytes()),
+                    reset_reply("running")
+                );
+                let calls = seen().lock().unwrap().clone();
+                assert_eq!(
+                    calls,
+                    [
+                        "attach",
+                        "halt",
+                        "target_description",
+                        "configure_flash",
+                        "reset",
+                        "flash",
+                        "set_breakpoint",
+                        "clear_breakpoint",
+                        "reset"
+                    ]
+                );
+                session.close();
+            }
         }
 
         #[test]

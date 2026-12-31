@@ -726,6 +726,48 @@ mod tests {
     }
 
     #[test]
+    fn gd32vw553_exact_part_selects_one_hart_and_both_riscv_jtag_transports() {
+        let boards = Boards::bundled();
+        for part in [
+            "GD32VW553HIQ6",
+            "GD32VW553HIQ7",
+            "GD32VW553HMQ6",
+            "GD32VW553HMQ7",
+            "GD32VW553KIQ6",
+            "GD32VW553KIQ7",
+            "GD32VW553KMQ6",
+            "GD32VW553KMQ7",
+        ] {
+            let mut args = Args::try_parse_from(["probex-gdbserver", "--device", part]).unwrap();
+            let board = configured_device(&boards, args.device.as_deref(), None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(boards.riscv_code_flash(board).unwrap().name(), part);
+            for wire in [Wire::Jtag, Wire::Cjtag] {
+                args.transport = Some(wire);
+                let config = args.config(&boards, board, None).unwrap();
+                assert_eq!(config.transport, wire.transport());
+                assert_eq!(config.harts, [0]);
+            }
+            args.transport = Some(Wire::WchSdi);
+            assert!(args.config(&boards, board, None).is_err());
+        }
+        assert!(configured_device(&boards, Some("GD32VW553"), None).is_err());
+    }
+
+    #[test]
+    fn hpm6e8y_selects_dual_harts_and_sip_script() {
+        let args = Args::try_parse_from(["probex-gdbserver", "--device", "HPM6E8Y"]).unwrap();
+        let boards = Boards::bundled();
+        let target = configured_device(&boards, args.device.as_deref(), None).unwrap().unwrap();
+        let config = args.config(&boards, target, None).unwrap();
+        assert_eq!(config.harts, [0, 1]);
+        let script = config.script.unwrap();
+        assert!(script.has("InitTarget"));
+        assert!(script.has("HandleBeforeFlashProg"));
+    }
+
+    #[test]
     fn an_omitted_hart_list_follows_the_board() {
         let args = Args::try_parse_from(["probex-gdbserver", "--board", "hpm6e00evk"]).unwrap();
         let boards = Boards::bundled();

@@ -507,7 +507,7 @@ mod ai_box_tests {
                     app.probe_selection_revision
                 )
         );
-        assert!(!app.target_actions.has_confirmation() && !app.transfer_busy());
+        assert!(!app.transfer_busy());
         assert!(app.embedded_mcp.is_none());
     }
 

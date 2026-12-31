@@ -184,11 +184,13 @@ Choose the application for your target. The **Programmer** page in `probex-deskt
   3. For unlisted Cortex-M devices or extra Flash regions (e.g., external QSPI / Data Flash), expand **Import a device pack** to load a local CMSIS `.pack` / `.zip` / `.pdsc` / `.flm` or J-Link XML.
   4. Click **Check image** to validate the file and address ranges locally. Confirm the target and Flash range before choosing **Program & Verify**. After success you can open GDB Server or dock RTT or UART.
   5. For repeated builds, enable **Watch file**. Changes trigger a notification by default. **Automatically program changed image** requires explicit opt-in and pauses after a programming failure or emergency stop. Automatic success shows a notification and keeps watching. Cancellation pauses automatic mode. Changing the Flash bank, programming method or base address cancels queued programming and pauses automatic mode. Check the destination before enabling it again. Press **Esc** to close a finished transfer.
-  6. Use **Export project…** in Programmer or Settings to save a `.probex-project.json` file. Keep its referenced images, scripts and symbols with the project. Reopen the file with **Open project…** or drop it onto Desktop. Close any erase or reset prompt first. Projects retain explicit Direct Watch architecture, hart and MEM-AP selections.
+  6. Use **Export project…** in Programmer or Settings to save a `.probex-project.json` file. Keep its referenced images, scripts and symbols with the project. Reopen the file with **Open project…** or drop it onto Desktop. Reset and erase actions start with one click. Projects retain explicit Direct Watch architecture, hart and MEM-AP selections.
 - **Standalone SPI NOR Flash (`probex-spi-programmer`)**: Reads JEDEC ID and SFDP directly without an MCU, supports erase/program/verify, generic 3-/4-byte SFDP flashing, and QE / Block Protection status bits.
 - **FPGA (`probex-fpga-programmer`)**: Supports AMD/Xilinx, Gowin, Lattice, Efinix, Anlogic, Intel/Altera, GateMate, and ForgeFPGA boards for volatile SRAM load or persistent Flash programming, with onboard-debugger isolation reminders.
 
 #### 2. Command-Line Flashing (`probex-cli`)
+
+Use `--device hpm6e8y` for HPM6E8Y debugging and programming. Its 4 MiB SiP NOR uses XPI0 pin group 2 at `0x80000000–0x803FFFFF`. The HPM6E00EVK profile targets 16 MiB of external NOR.
 
 ```bash
 # Flash an HPMicro RISC-V board (uses built-in SDK XPI profile, BIN example, verifies by default)
@@ -231,6 +233,7 @@ probex-gdbserver
 
 # Start directly for RISC-V (listens on 127.0.0.1:3333 by default)
 probex-gdbserver --device hpm6e00evk --probe any --transport jtag --clock-hz 1000000
+probex-gdbserver --device hpm6e8y --probe any --transport jtag --clock-hz 1000000
 
 # Start directly for Arm Cortex-M
 probex-gdbserver --transport swd --device STM32F030C6 --probe any --clock-hz 1000000

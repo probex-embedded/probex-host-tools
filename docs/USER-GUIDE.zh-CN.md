@@ -184,11 +184,13 @@ probex-cli devices
   3. 需要目录外的 Cortex-M 芯片或外部 QSPI/Data Flash 时，展开 **导入设备包** 加载本地 CMSIS `.pack` / `.zip` / `.pdsc` / `.flm` / J-Link XML。
   4. 点击 **检查镜像** 在本机核对文件和地址范围。确认目标与烧录范围后再点击 **烧录并校验**。成功后可打开 GDB 服务器或停靠 RTT、UART 控制台。
   5. 反复编译时可勾选 **监视固件文件**。文件变化默认只提示。**镜像变更后自动烧录** 需要单独勾选，烧录失败或急停后自动暂停。自动烧录成功后显示通知并继续监视。取消也会暂停自动模式。切换 Flash Bank、烧录方式或基址会取消排队中的烧录并暂停自动模式。请核对写入位置后再启用。传输结束后按 **Esc** 关闭结果窗。
-  6. 在烧录器或设置页点击 **导出项目…** 保存 `.probex-project.json`。迁移时请一并保留引用的镜像、脚本和符号文件。点击 **打开项目…** 或拖入文件即可恢复。请先关闭擦除或复位确认窗。项目保留本地实时采样中手动选择的架构、Hart 和 MEM-AP。
+  6. 在烧录器或设置页点击 **导出项目…** 保存 `.probex-project.json`。迁移时请一并保留引用的镜像、脚本和符号文件。点击 **打开项目…** 或拖入文件即可恢复。点击复位并运行、擦除扇区或擦除整片或整区后，操作立即执行。项目保留本地实时采样中手动选择的架构、Hart 和 MEM-AP。
 - **外部 SPI NOR Flash（`probex-spi-programmer`）**：无需经过 MCU，直接读取 JEDEC ID 与 SFDP 自动匹配芯片，支持擦写校验以及 QE / 区块保护位设置。
 - **FPGA（`probex-fpga-programmer`）**：支持 Xilinx/AMD、高云、莱迪思、易灵思、安路、Intel/Altera、GateMate、ForgeFPGA 等开发板的 SRAM 易失性加载或 Flash 持久化烧录，并附带板载下载器隔离提示。
 
 #### 2. 命令行烧录（`probex-cli`）
+
+HPM6E8Y 请指定 `--device hpm6e8y`。4 MiB SiP NOR 使用 XPI0 第二组引脚，地址范围为 `0x80000000–0x803FFFFF`。HPM6E00EVK 的 16 MiB 外置 Flash 配置不适用。
 
 ```bash
 # 烧录 HPMicro RISC-V 开发板（使用板卡内置 SDK XPI 配置，此例使用 .bin，默认写后校验）
@@ -231,6 +233,7 @@ probex-gdbserver
 
 # 直接启动 RISC-V 调试（以 HPM6E00EVK 为例，默认监听 127.0.0.1:3333）
 probex-gdbserver --device hpm6e00evk --probe any --transport jtag --clock-hz 1000000
+probex-gdbserver --device hpm6e8y --probe any --transport jtag --clock-hz 1000000
 
 # 直接启动 Arm Cortex-M 调试（以 STM32F030C6 为例）
 probex-gdbserver --transport swd --device STM32F030C6 --probe any --clock-hz 1000000

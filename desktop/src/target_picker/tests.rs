@@ -504,3 +504,37 @@ fn same_named_pack_boards_keep_the_selected_id_across_reordering() {
     picker.rebuild(&catalog, &boards, true);
     assert_eq!(picker.pack_board(), Some(0));
 }
+
+#[test]
+fn vw553_board_selection_keeps_the_same_density_for_programming_and_gdb() {
+    let catalog = Catalog::bundled_shared();
+    let boards = Boards::bundled();
+    let mut programmer = Picker::default();
+    let mut debugger = Picker::default();
+    programmer.rebuild(&catalog, &boards, true);
+    debugger.rebuild(&catalog, &boards, false);
+    for (board, part) in [
+        ("GD32VW553H-EVAL", "GD32VW553HMQ7"),
+        ("GD32VW553K-START", "GD32VW553KMQ7"),
+    ] {
+        let index = programmer
+            .entries
+            .iter()
+            .position(|entry| entry.board && entry.programmable && entry.label.starts_with(board))
+            .unwrap();
+        programmer.select(index);
+        debugger.restore(programmer.selection().as_ref());
+        assert_eq!(debugger.target(), Some(&Target::Board(board.into())));
+        let Target::Catalog { device, .. } = programmer.target().unwrap() else {
+            panic!("missing Flash target")
+        };
+        assert_eq!(catalog.devices[*device].name, part);
+        let profile = boards.riscv_code_flash(board).unwrap();
+        assert_eq!(profile, RiscvCodeFlash::for_part(part).unwrap());
+        assert_eq!(profile.geometry(), (4 << 20, 4096, 4096));
+        assert_eq!(
+            profile.transports(),
+            [TransportType::Jtag4Wire, TransportType::Cjtag2WireOscan1]
+        );
+    }
+}

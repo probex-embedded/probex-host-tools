@@ -141,6 +141,8 @@ impl App {
             hpm_address: "0x80000000".into(),
             hpm_params: None,
             transfer: None,
+            jtag_queries: VecDeque::new(),
+            jtag_result: None,
             dfp_queries: VecDeque::new(),
             tx,
             rx,
@@ -322,6 +324,7 @@ impl App {
             self.tcp_mode = false;
             self.last_usb = id.clone();
         }
+        self.jtag_result = None;
         let previous = std::mem::replace(&mut self.selected, id);
         if self.devices.iter().any(|probe| probe.id == previous) {
             if let Some(hardware) = self
@@ -333,7 +336,6 @@ impl App {
             }
         }
         self.hardware = self.hardware_cache.remove(&self.selected);
-        self.target_actions.invalidate_confirmation();
         self.probe_selection_revision = self.probe_selection_revision.wrapping_add(1);
         self.inspector.clear_readings();
         self.file_watch.disarm();
@@ -593,6 +595,7 @@ impl App {
                         self.handle_broker_event(event);
                     }
                 }
+                Message::Jtag(query) => self.jtag_queries.push_back(*query),
                 Message::Async(result) => self.apply_async_result(result),
                 Message::PreferencesFailed(error) => self.error = Some(error),
                 Message::Watch(event) => self.handle_watch_event(event),

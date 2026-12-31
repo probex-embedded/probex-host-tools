@@ -25,6 +25,17 @@ pub(crate) fn report_flash_progress(
     done: usize,
     total: usize,
 ) {
+    report_segment_progress(tx, phase, done, total, 0, usize::MAX);
+}
+
+pub(crate) fn report_segment_progress(
+    tx: &Sender<Message>,
+    phase: probex_core::FlashPhase,
+    done: usize,
+    total: usize,
+    completed: usize,
+    segment_len: usize,
+) {
     use probex_core::FlashPhase::*;
     let label = match phase {
         LoaderSetup => "LoaderSetup",
@@ -40,7 +51,7 @@ pub(crate) fn report_flash_progress(
         label, done, total,
     )));
     if matches!(phase, Program | Verify | Done) {
-        let _ = tx.send(Message::TransferBytes(done));
+        let _ = tx.send(Message::TransferBytes(completed + done.min(segment_len)));
     }
 }
 

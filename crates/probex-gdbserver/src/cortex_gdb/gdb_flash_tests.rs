@@ -60,6 +60,7 @@ fn gd32_main_flash_gdb_map_advertises_both_erase_granularities() {
         ("GD32F103ZG", 0x80000),
         ("GD32F303ZG", 0x80000),
         ("GD32F403ZG", 0x80000),
+        ("GD32F503RGT6", 0x80000),
         ("GD32F207IK", 0x280000),
     ] {
         let device = catalog

@@ -116,7 +116,6 @@ impl App {
             .ok_or("Select a debugger and an available Code Flash clock")?;
         let id = self.selected.clone();
         let tx = self.tx.clone();
-        let runtime = self.runtime.clone();
         let (task_id, cancel) = self
             .begin_probe_task(
                 crate::task_manager::TaskKind::CortexFlash,
@@ -124,6 +123,7 @@ impl App {
                 true,
             )
             .ok_or("probe is busy")?;
+        let runtime = self.jtag_runtime(&self.program_target, &cancel);
         self.transfer = Some(Transfer {
             task_id: Some(task_id),
             running: true,

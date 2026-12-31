@@ -118,7 +118,7 @@ impl App {
             return;
         };
         let config = CaptureConfig {
-            runtime: self.runtime.clone(),
+            runtime: self.jtag_runtime(&self.gdb_target, &cancel),
             probe: self.selected.clone(),
             wch_target: self
                 .gdb_board()

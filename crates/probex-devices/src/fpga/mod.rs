@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 
+use crate::xvc;
 use probex_core::util::{read_bounded_file as read_file, Progress};
 use probex_core::ProbeInfo;
 use probex_runtime::RuntimeClient;
@@ -32,7 +33,6 @@ mod max_cpld;
 mod pango;
 pub mod qorc;
 pub mod versal;
-mod xvc;
 
 pub use arria::BootSlot as ArriaBootSlot;
 pub use dual_nor::{DualNor, Lane as NorLane};
@@ -1739,21 +1739,9 @@ fn identify_chain(
     jtag: &mut xvc::Jtag,
     log: &impl Fn(String),
 ) -> Result<u32, String> {
-    // TAP reset, idle, select DR, capture DR, shift DR.
-    jtag.shift(9, &[0x5f, 0], &[0, 0])?;
-    let bytes = (board.tap_chain.len() + 1) * 4;
-    let captured = jtag.shift((bytes * 8) as u32, &vec![0; bytes], &vec![255; bytes])?;
-    jtag.shift(5, &[31], &[0])?;
-    let (idcodes, trailing) = captured.split_at(bytes - 4);
-    // Raw shift-DR reads from TDO first. Board profiles and the loader
-    // number the chain from TDI first.
-    let mut codes = idcodes
-        .chunks_exact(4)
-        .rev()
-        .map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+    let (codes, extra_taps) = jtag.scan_idcodes(board.tap_chain.len())?;
     let mut detected = 0;
-    for (index, tap) in board.tap_chain.iter().enumerate() {
-        let code = codes.next().ok_or("Incomplete JTAG chain reply")?;
+    for (index, (tap, code)) in board.tap_chain.iter().zip(codes).enumerate() {
         log(format!(
             "TAP {index} · {} · {code:#010x} · IR {} bits",
             tap.name, tap.ir
@@ -1768,7 +1756,7 @@ fn identify_chain(
             detected = code;
         }
     }
-    if trailing != [255; 4] {
+    if extra_taps {
         return Err("The JTAG chain contains more TAPs than the selected board profile".into());
     }
     Ok(detected)

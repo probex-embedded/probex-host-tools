@@ -36,6 +36,7 @@ fn mock_spi_hardware() -> ProbeHardware {
             arm_jtag: None,
             wch_sdi: None,
             wch_rvswd: None,
+            arm_memap_dmi: None,
             available_transports: vec![1],
         },
         tunnels: vec![(0x11, 1, 3)],

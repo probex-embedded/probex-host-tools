@@ -17,6 +17,9 @@ fn parse_wire(s: &str) -> Result<TransportType, ToolError> {
         }
         "wch_sdi" | "sdi" => Ok(TransportType::WchSdi),
         "wch_rvswd" | "rvswd" => Ok(TransportType::WchRvswd),
+        "arm-memap" | "arm-memap-dmi" | "arm_memap" | "arm_memap_dmi" => {
+            Ok(TransportType::ArmMemapDmi)
+        }
         other => Err(ToolError::invalid_params(format!(
             "unknown transport '{other}'"
         ))),
@@ -101,6 +104,7 @@ pub(super) fn handle_session_open(ctx: &mut McpContext, args: &Value) -> Result<
                 harts,
                 independent_harts: harts_list.len() > 1,
                 defer_discovery,
+                connect_under_reset: parse::opt_bool(args, "connect_under_reset", false),
                 profile: Default::default(),
             };
             let request = if observe {

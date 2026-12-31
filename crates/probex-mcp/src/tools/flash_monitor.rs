@@ -546,7 +546,7 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
                 None => None,
             };
             let wch = probex_targets::Boards::bundled()
-                .wch_program(
+                .code_flash_program(
                     resolved_board.as_deref().unwrap_or_default(),
                     session_transport,
                     base,
@@ -554,12 +554,7 @@ fn handle_flash(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> 
                 )
                 .map_err(ToolError::invalid_params)?;
             let (base, xpi_manifest) = if let Some((profile, address)) = wch {
-                configure_manifest(
-                    ctx,
-                    session_id,
-                    profile.manifest_reference().to_owned(),
-                    false,
-                )?;
+                configure_manifest(ctx, session_id, profile.manifest_reference(), false)?;
                 (address, None)
             } else {
                 let manifest = maybe_configure_flash(

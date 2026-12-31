@@ -92,6 +92,7 @@ pub fn target(cli: &Cli) -> Result<Target, Failure> {
         return Err(Failure::usage("--observe does not support raw scans"));
     }
     target.observe = cli.observe;
+    target.connect_under_reset = cli.connect_under_reset;
     target.daemon_policy = cli.daemon_policy()?;
     target.human_output = cli.output_format() == crate::output::Format::Text
         && cli.interactive()
@@ -139,6 +140,10 @@ fn clocks(caps: &ProbeCapabilities, wire: Wire) -> &[u32] {
             .as_ref()
             .map_or(&[], |caps| &caps.reference_clocks_hz),
         TransportType::WchRvswd => caps.wch_rvswd.as_ref().map_or(&[], |caps| &caps.clocks_hz),
+        TransportType::ArmMemapDmi => caps
+            .arm_memap_dmi
+            .as_ref()
+            .map_or(&[], |caps| &caps.clocks_hz),
     }
 }
 
@@ -629,5 +634,47 @@ mod tests {
             }));
         assert_eq!(selected.device.as_deref(), Some("hpm6e00evk"));
         commands::connect(&selected, &mut None).unwrap();
+    }
+
+    #[test]
+    fn ag32_cli_options_select_arm_memap_and_forward_connect_under_reset() {
+        for (device, expected_board, transport_arg) in [
+            ("ag32vf407", "ag32vf407", "arm-memap"),
+            ("AG32VF303", "ag32vf303", "arm-memap-dmi"),
+        ] {
+            let cli = Cli::try_parse_from([
+                "probex-cli",
+                "--non-interactive",
+                "--device",
+                device,
+                "--transport",
+                transport_arg,
+                "--connect-under-reset",
+                "connect",
+            ])
+            .unwrap();
+            let selected = target(&cli)
+                .unwrap()
+                .with_client(RuntimeClient::with_responder(|request, _| match request {
+                    IpcRequest::Attach { config, .. } => {
+                        assert_eq!(config.transport.0, TransportType::ArmMemapDmi);
+                        assert!(config.connect_under_reset);
+                        IpcResponse::Opened {
+                            opened: SessionOpened {
+                                wch: None,
+                                session: SessionId(9),
+                                transport: TransportType::ArmMemapDmi,
+                                clock_hz: 10_000_000,
+                            },
+                        }
+                    }
+                    IpcRequest::Detach { .. } => IpcResponse::Ok,
+                    other => panic!("unexpected request {other:?}"),
+                }));
+            assert_eq!(selected.device.as_deref(), Some(expected_board));
+            assert_eq!(selected.transport, TransportType::ArmMemapDmi);
+            assert!(selected.connect_under_reset);
+            commands::connect(&selected, &mut None).unwrap();
+        }
     }
 }

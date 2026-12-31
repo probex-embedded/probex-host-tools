@@ -196,6 +196,7 @@ impl CoreInfo<'_> {
             TransportType::Cjtag2WireOscan1 => "cJTAG",
             TransportType::WchSdi => "WCH SDI",
             TransportType::WchRvswd => "WCH RVSWD",
+            TransportType::ArmMemapDmi => "ARM MEM-AP DMI",
         };
         let clock = format!("{:.6}", f64::from(self.clock_hz) / 1_000_000.0);
         let clock = clock.trim_end_matches('0').trim_end_matches('.');

@@ -62,6 +62,10 @@ struct Cli {
     #[arg(long, global = true, value_enum, ignore_case = true)]
     transport: Option<Wire>,
 
+    /// Assert hardware reset and halt at reset vector during attach (connect-under-reset).
+    #[arg(long, global = true)]
+    connect_under_reset: bool,
+
     /// Output format. JSON/JSONL stdout is machine-readable and contains no prose.
     #[arg(long, global = true, value_enum, default_value_t = FormatArg::Text)]
     format: FormatArg,
@@ -215,11 +219,19 @@ enum Wire {
     WchSdi,
     #[value(alias = "wch_rvswd")]
     WchRvswd,
+    #[value(alias = "arm-memap-dmi", alias = "arm_memap_dmi", alias = "arm_memap")]
+    ArmMemap,
 }
 
 impl Wire {
     // Cortex-M commands use a separate dispatch path.
-    const RISCV: [Self; 4] = [Self::Jtag, Self::Cjtag, Self::WchSdi, Self::WchRvswd];
+    const RISCV: [Self; 5] = [
+        Self::Jtag,
+        Self::Cjtag,
+        Self::WchSdi,
+        Self::WchRvswd,
+        Self::ArmMemap,
+    ];
 
     fn transport(self) -> TransportType {
         match self {
@@ -229,6 +241,7 @@ impl Wire {
             Self::Cjtag => TransportType::Cjtag2WireOscan1,
             Self::WchSdi => TransportType::WchSdi,
             Self::WchRvswd => TransportType::WchRvswd,
+            Self::ArmMemap => TransportType::ArmMemapDmi,
         }
     }
 

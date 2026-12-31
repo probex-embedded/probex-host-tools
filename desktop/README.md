@@ -83,6 +83,14 @@ In **USB** mode, select a local probe. If it is missing, use **Refresh probes** 
 
 ![akaLink Lite J103 pinout for JTAG and SWD + VCOM](docs/akalink-pinout-en.png)
 
+### GD32VW553 offline preview
+
+Choose the complete part marking in **Programmer** and **GDB Server**. For H and K packages, `IQ6` and `IQ7` have 2 MiB, while `MQ6` and `MQ7` have 4 MiB. GDB profiles map `GD32VW553H-EVAL` to `GD32VW553HMQ7` and `GD32VW553K-START` to `GD32VW553KMQ7`. Verify the physical marking. The shared DTM ID cannot establish density.
+
+- Select four-wire JTAG or two-wire cJTAG. Start at 1 MHz with hart 0. Enable **Allow GDB load** for downloads and see the [GDB example](../crates/probex-gdbserver/README.md#gd32vw553-risc-v).
+- Main Flash starts at `0x08000000`. Partial writes preserve and verify the rest of each 4 KiB page. An explicit GDB erase leaves unwritten bytes in erased pages at `0xFF`. Check the image address against the bootloader and NVDS partitions.
+- The [bundled loader](../flashloader/gd32vw553/README.md) has passed offline tests. Hardware watchdog mode, read protection, protected destination pages, encryption and active offset mapping block programming. Physical timing, caches and resets remain unverified.
+
 ---
 
 ## 2. Chip Programmer

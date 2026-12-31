@@ -83,6 +83,14 @@ Linux 压缩包包含 ProbeX Desktop、SPI NOR 烧录器和 FPGA 烧录器的菜
 
 ![akaLink Lite J103 引脚图（JTAG 和 SWD + VCOM）](docs/akalink-pinout-zh-CN.png)
 
+### GD32VW553 离线预览
+
+在**烧录器**和 **GDB 服务器**页按丝印选择完整料号。H、K 两种封装的 `IQ6` 和 `IQ7` 为 2 MiB，`MQ6` 和 `MQ7` 为 4 MiB。GDB 档案 `GD32VW553H-EVAL` 对应 `GD32VW553HMQ7`，`GD32VW553K-START` 对应 `GD32VW553KMQ7`。共用的 DTM ID 无法核实容量，板上实物有差异时以丝印为准。
+
+- 选择四线 JTAG 或两线 cJTAG，初次验证建议 1 MHz、Hart 0。使用 GDB 下载时开启**允许 GDB load**，参见 [GDB 示例](../crates/probex-gdbserver/README.zh-CN.md#gd32vw553-risc-v)。
+- 主 Flash 从 `0x08000000` 开始，按 4 KiB 页擦除。普通局部写入会保留页内其余内容并校验整页。GDB 显式擦除页内未写入的字节为 `0xFF`。请按实际分区选择镜像地址，避免覆盖引导程序和 NVDS。
+- [内置下载算法](../flashloader/gd32vw553/README.md) 仅经过离线验证。硬件看门狗、读保护、目标页写保护、加密或活动的地址偏移映射会阻止烧录。实板擦写时序、缓存和复位行为尚未验证。
+
 ---
 
 ## 2. 芯片烧录（Programmer）

@@ -703,7 +703,11 @@ impl Session {
                 "Built-in flash programming is disabled".into(),
             ));
         }
-        let regions = if self.boards.riscv_code_flash(&self.board).is_none() {
+        let staged = self.flash.take();
+        let code_flash = self.boards.riscv_code_flash(&self.board);
+        let runs = if let Some(profile) = code_flash {
+            staged.code_flash_runs(profile)?
+        } else {
             let mut banks = self.script_banks();
             if banks.is_empty() {
                 if let Ok(declared) = probex_targets::xpi::banks(&self.board) {
@@ -714,52 +718,16 @@ impl Session {
                     );
                 }
             }
-            (!banks.is_empty()).then_some(banks)
-        } else {
-            None
+            staged
+                .xpi_runs(&banks)
+                .map_err(crate::flash::CommitError::Staging)?
         };
-        let runs = self
-            .flash
-            .take()
-            .runs(regions.as_deref())
-            .map_err(crate::flash::CommitError::Staging)?;
         self.hook("HandleBeforeFlashProg", &[])
             .map_err(|e| crate::flash::CommitError::Daemon("E03".into(), e))?;
         let result = (|| {
-            if let Some(profile) = self.boards.riscv_code_flash(&self.board) {
-                let mut view = None;
-                let mut canonical = runs
-                    .into_iter()
-                    .map(|(base, image)| {
-                        profile
-                            .flash_address(u64::from(base), image.len())
-                            .filter(|&addr| {
-                                let offset = i64::from(addr) - i64::from(base);
-                                *view.get_or_insert(offset) == offset
-                            })
-                            .map(|addr| (addr, image))
-                            .ok_or_else(|| {
-                                crate::flash::CommitError::Daemon(
-                                    "E03".into(),
-                                    format!(
-                                        "{base:#010x} is outside the selected {} Code Flash view",
-                                        profile.name()
-                                    ),
-                                )
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                canonical.sort_unstable_by_key(|(addr, _)| *addr);
-                if canonical.windows(2).any(|pair| {
-                    u64::from(pair[0].0) + pair[0].1.len() as u64 > u64::from(pair[1].0)
-                }) {
-                    return Err(crate::flash::CommitError::Daemon(
-                        "E03".into(),
-                        "Overlapping Code Flash writes".into(),
-                    ));
-                }
+            if code_flash.is_some() {
                 let mut bytes = 0;
-                for (base, image) in canonical {
+                for (base, image) in runs {
                     self.request_flash(base, &image)?;
                     bytes += image.len();
                 }

@@ -212,6 +212,12 @@ impl App {
                         );
                     }
                 });
+            if matches!(profile, RiscvCodeFlash::Gd32vw553(_)) {
+                ui.weak(l.t(
+                    "Flash size comes from the part number. Check the I (2 MiB) or M (4 MiB) code before erasing.",
+                    "容量取自料号。擦写前请核对芯片丝印，I 为 2 MiB，M 为 4 MiB。",
+                ));
+            }
             kit::caption(ui, l.t("Clock", "时钟"));
             let link = Link::Riscv(self.code_flash_transport);
             let clocks = self

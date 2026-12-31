@@ -50,6 +50,26 @@ probex-gdbserver --probe tcp://192.168.11.30:7799 \
 
 在 GDB 中执行 `target remote 127.0.0.1:3333`。`--bind` 和 `--port` 控制 GDB 客户端连接的监听地址。`7799` 是探针端口。`--list-probes` 和 `any` 只查找本机 USB 探针。
 
+### GD32VW553 RISC-V
+
+按芯片丝印选择完整型号。后缀为 `IQ6`、`IQ7` 的型号带 2 MiB Flash，后缀为 `MQ6`、`MQ7` 的型号带 4 MiB Flash。两线连接时，将 `--transport jtag` 换成 `--transport cjtag`。
+
+```sh
+probex-gdbserver --device GD32VW553HMQ7 --probe any --transport jtag --clock-hz 1000000
+```
+
+将程序链接到从 `0x08000000` 开始的主 Flash。GDB 显式请求擦除时以 4 KiB 页为单位，擦除页内没有写入数据的字节会变为 `0xFF`。在 RISC-V GDB 中打开 ELF 后，先[延长远程响应超时](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Remote-Configuration.html)，为擦除和校验预留时间。
+
+```gdb
+set remotetimeout 3600
+target remote 127.0.0.1:3333
+monitor reset halt
+load
+monitor reset run
+```
+
+主 Flash 中的代码需要硬件断点，例如 `hbreak main`。
+
 ### PSoC 6 Cortex-M4
 
 构建时启用 `cortex-m` feature，再选择内置的 PSoC 6 Cortex-M4 档案。GDB `load` 经 CM0+ 的 ROM 服务写入主 Flash，完成后停住 Cortex-M4，可在同一个会话继续调试。

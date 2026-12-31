@@ -49,6 +49,26 @@ probex-gdbserver --probe tcp://192.168.11.30:7799 \
 
 In GDB, run `target remote 127.0.0.1:3333`. `--bind` and `--port` configure the listener for GDB clients. Port `7799` belongs to the probe. `--list-probes` and `any` only use the local USB inventory.
 
+### GD32VW553 RISC-V
+
+Choose the full part number printed on the chip. The `IQ6` and `IQ7` variants have 2 MiB of Flash, and the `MQ6` and `MQ7` variants have 4 MiB. For a two-wire connection, replace `--transport jtag` with `--transport cjtag`.
+
+```sh
+probex-gdbserver --device GD32VW553HMQ7 --probe any --transport jtag --clock-hz 1000000
+```
+
+Link the image for main Flash at `0x08000000`. Each explicit erase covers complete 4 KiB pages. Bytes in those pages omitted from the download become `0xFF`. Open the ELF in RISC-V GDB and [allow time for erase and verification](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Remote-Configuration.html).
+
+```gdb
+set remotetimeout 3600
+target remote 127.0.0.1:3333
+monitor reset halt
+load
+monitor reset run
+```
+
+For a breakpoint in main Flash, use a hardware trigger such as `hbreak main`.
+
 ### PSoC 6 Cortex-M4
 
 Build with the `cortex-m` feature and select the built-in PSoC 6 Cortex-M4 profile. GDB `load` programs main Flash through the CM0+ ROM service, then halts Cortex-M4 for debugging in the same session.

@@ -264,6 +264,9 @@ impl App {
                 self.loader_generation = self.loader_generation.wrapping_add(1);
                 self.loader_pending = false;
                 self.program_mode = ProgrammerMode::Hpm;
+                if self.hpm_board != board {
+                    self.hpm_clock = Self::default_hpm_clock(&board);
+                }
                 self.hpm_board = board;
                 self.hpm_params = None;
                 self.hpm_hart = 0;

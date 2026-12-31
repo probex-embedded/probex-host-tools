@@ -157,7 +157,7 @@ impl App {
                 .hardware
                 .as_ref()
                 .map_or(&[][..], |info| link.clocks(&info.support));
-            let clk = kit::selected_clock(self.hpm_clock, clocks)
+            let clk = super::hpm::flash_clock(&self.hpm_board, self.hpm_clock, clocks)
                 .map(clock_label)
                 .unwrap_or_else(|| l.t("Auto", "自动").to_owned());
             return (

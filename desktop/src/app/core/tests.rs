@@ -303,6 +303,20 @@ fn flash_cleanup_failure_keeps_last_sample_and_never_becomes_a_success() {
 }
 
 #[test]
+fn hpm_rate_counts_image_bytes_once_across_segments_and_padded_sectors() {
+    use probex_core::FlashPhase::*;
+    let mut app = build_app(&egui::Context::default(), empty_usb());
+    wait_for_discovery(&mut app);
+    app.transfer = Some(Transfer::new(TransferKind::Programmer, 1, "Attach"));
+    report_segment_progress(&app.tx, Program, 4096, 4096, 0, 512);
+    report_segment_progress(&app.tx, Verify, 4096, 4096, 0, 512);
+    report_segment_progress(&app.tx, Done, 512, 512, 0, 512);
+    report_segment_progress(&app.tx, Done, 128, 128, 512, 128);
+    app.poll();
+    assert_eq!(app.transfer.as_ref().unwrap().bytes, Some(640));
+}
+
+#[test]
 fn flash_cleanup_does_not_reuse_a_previous_segments_progress() {
     use probex_core::FlashPhase;
     let mut app = build_app(&egui::Context::default(), empty_usb());

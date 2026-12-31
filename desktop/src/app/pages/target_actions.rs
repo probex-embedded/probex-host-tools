@@ -302,9 +302,13 @@ impl App {
             };
             (link, self.cortex.clock_hz, 0, None)
         };
-        let clock = link
-            .selected_clock(rate, link.clocks(&hardware.support))
-            .ok_or("No supported target clock for this debug interface")?;
+        let clocks = link.clocks(&hardware.support);
+        let clock = if self.program_mode == ProgrammerMode::Hpm {
+            super::hpm::flash_clock(&self.hpm_board, rate, clocks)
+        } else {
+            link.selected_clock(rate, clocks)
+        }
+        .ok_or("No supported target clock for this debug interface")?;
         Ok(match (link, flash) {
             (Link::Riscv(transport), Some(flash)) => Backend::Riscv(RiscvBackend {
                 transport,

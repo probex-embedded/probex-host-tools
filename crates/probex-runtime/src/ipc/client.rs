@@ -734,6 +734,7 @@ mod tests {
         .unwrap();
 
         let runtime = RuntimeClient {
+            jtag_selector: None,
             backend: crate::runtime::ClientBackend::Daemon(Arc::new(client)),
         };
         let dir = tempfile::tempdir().unwrap();
@@ -901,6 +902,7 @@ mod tests {
         )
         .unwrap();
         let runtime = RuntimeClient {
+            jtag_selector: None,
             backend: crate::runtime::ClientBackend::Daemon(Arc::new(client)),
         };
         let mut port = runtime.open_spi_port("any", 1).unwrap();
@@ -1134,6 +1136,7 @@ mod tests {
         ));
 
         let runtime = RuntimeClient {
+            jtag_selector: None,
             backend: crate::runtime::ClientBackend::Daemon(Arc::new(client)),
         };
         let info = runtime.dm_info(probex_proto::SessionId(1)).unwrap();

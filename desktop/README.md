@@ -83,6 +83,15 @@ In **USB** mode, select a local probe. If it is missing, use **Refresh probes** 
 
 ![akaLink Lite J103 pinout for JTAG and SWD + VCOM](docs/akalink-pinout-en.png)
 
+### Four-wire RISC-V JTAG chains
+
+Use a probe with RISC-V tunnel 1.32 or a later 1.x version. Choose **Scan RISC-V JTAG chain** on the **Debugger** page to test the connection. TAPs appear in TDO-to-TDI order, starting with TAP 0 nearest TDO. The test releases the probe when it finishes. Programming, GDB, RTT, Inspector and Direct Watch perform discovery in their own sessions. You can start any of these operations without a separate scan.
+
+- Desktop connects automatically to a single verified DTM that matches the target. If several DTMs respond, choose by TAP index, even when their IDCODEs match. TAPs without an IDCODE appear as BYPASS.
+- When IR boundaries are ambiguous, check the device manual, BSDL or board documentation. Pick one of the displayed candidates (up to 12) or type comma-separated widths in TAP order, such as `5,8`. Click **Verify layout** to have the probe test the DTMs. Only verified TAPs matching the selected chip ID are enabled. The limit is 16 TAPs and 64 IR bits in total.
+- For GD32VF103 and GD32VW553, Desktop checks the chip profile against both TAP IDs in order and the measured IR boundaries before automatically verifying `5,5`. Some HPMicro board profiles supply only the expected DTM ID, so discovery still determines the layout. Each new session verifies the chain again. Click **Cancel** or press **Esc** to stop the connection.
+- Older probe firmware retains the previous connection flow. cJTAG, SWD and WCH interfaces skip this dialog.
+
 ### GD32VW553 offline preview
 
 Choose the complete part marking in **Programmer** and **GDB Server**. For H and K packages, `IQ6` and `IQ7` have 2 MiB, while `MQ6` and `MQ7` have 4 MiB. GDB profiles map `GD32VW553H-EVAL` to `GD32VW553HMQ7` and `GD32VW553K-START` to `GD32VW553KMQ7`. Verify the physical marking. The shared DTM ID cannot establish density.

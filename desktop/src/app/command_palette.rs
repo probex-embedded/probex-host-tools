@@ -162,6 +162,7 @@ impl App {
             || self.target_dialog.is_some()
             || self.transfer.is_some()
             || !self.dfp_queries.is_empty()
+            || !self.jtag_queries.is_empty()
             || (self.mission.approvals_allowed() && !self.mission.pending_approvals.is_empty())
             || self.voltage_confirmation.is_some()
             || self.bootloader_confirmation.is_some()

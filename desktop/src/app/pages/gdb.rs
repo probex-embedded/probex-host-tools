@@ -140,6 +140,10 @@ impl App {
             target_picker::links_for_device(device)
         } else if let Some(board) = self.gdb_board() {
             target_picker::links_for_board(&self.boards, &board)
+        } else if let (Some(target), Some(catalog)) =
+            (self.gdb_target.target(), self.cortex.catalog.as_deref())
+        {
+            jtag_profile::standalone_links(target, catalog, &self.boards)
         } else {
             Vec::new()
         }
@@ -325,7 +329,15 @@ impl App {
             && self.gdb_core_count() == 2
     }
 
+    pub(crate) fn has_gdb_profile(&self) -> bool {
+        self.gdb_device().is_some() || self.gdb_board().is_some()
+    }
+
     pub(crate) fn gdb_connection_settings(&mut self, ui: &mut egui::Ui, l: Language) {
+        if !self.has_gdb_profile() {
+            ui.label(l.t("GDB target profile unavailable", "该目标暂无 GDB 调试档案"));
+            return;
+        }
         let Some(link) = self.debug_link_settings(ui, l) else {
             return;
         };
@@ -423,7 +435,10 @@ impl App {
             .gdb_board()
             .is_some_and(|board| Script::default_board_source(&board).is_some())
         {
-            l.t("Built-in HPM6E00 board script", "内置 HPM6E00 板卡脚本")
+            l.t(
+                "Built-in HPM6E00 board script",
+                "内置 HPM6E00 板卡脚本",
+            )
         } else {
             l.t("Optional .hpscript override", "可选 .hpscript 覆盖")
         };
@@ -496,6 +511,7 @@ impl App {
                                 && !self.pending
                                 && self.gdb_task.is_none()
                                 && !self.busy()
+                                && self.has_gdb_profile()
                                 && self.gdb_connection().is_some(),
                             l.t("Start server", "启动服务"),
                         )

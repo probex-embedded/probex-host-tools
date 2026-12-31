@@ -83,6 +83,15 @@ Linux 压缩包包含 ProbeX Desktop、SPI NOR 烧录器和 FPGA 烧录器的菜
 
 ![akaLink Lite J103 引脚图（JTAG 和 SWD + VCOM）](docs/akalink-pinout-zh-CN.png)
 
+### 四线 RISC-V JTAG 链
+
+使用支持 RISC-V 隧道 1.32 或更高 1.x 版本的探针。在**调试器**页点**扫描 RISC-V JTAG 链**即可测试连接。扫描结果按 TDO 到 TDI 排列，TAP 0 最靠近 TDO。测试结束后会释放探针。进行烧录、GDB 调试、RTT、在线检视或 Direct Watch 时，桌面端在本次连接中完成探测和选择，无需先单独扫描。
+
+- 只有一个已验证的 DTM 且与所选目标匹配时，桌面端会自动连接。存在多个 DTM 时，按 TAP 编号选择，即使 IDCODE 相同也能区分。没有 IDCODE 的 TAP 显示为 BYPASS。
+- 如果 IR 边界有歧义，按芯片手册、BSDL 或板级资料确认布局。弹窗列出最多 12 个候选。可以点选候选，也可以按 TAP 顺序输入逗号分隔的位数，例如 `5,8`。点**验证布局**后，探针才会按该布局检测 DTM。仅已验证且符合所选芯片 ID 的 TAP 可用。支持 1–16 个 TAP，总 IR 最长 64 位。
+- 选择 GD32VF103 或 GD32VW553 后，桌面端可用芯片档案核对双 TAP 链。实测 ID 顺序和 IR 边界符合档案时，自动验证 `5,5`。有些 HPMicro 板卡档案只提供预期 DTM ID，布局仍需探测。更换会话后重新验证。**取消**或 **Esc** 会结束本次连接。
+- 旧版探针继续沿用原有连接方式。cJTAG、SWD 和 WCH 接口不使用此弹窗。
+
 ### GD32VW553 离线预览
 
 在**烧录器**和 **GDB 服务器**页按丝印选择完整料号。H、K 两种封装的 `IQ6` 和 `IQ7` 为 2 MiB，`MQ6` 和 `MQ7` 为 4 MiB。GDB 档案 `GD32VW553H-EVAL` 对应 `GD32VW553HMQ7`，`GD32VW553K-START` 对应 `GD32VW553KMQ7`。共用的 DTM ID 无法核实容量，板上实物有差异时以丝印为准。

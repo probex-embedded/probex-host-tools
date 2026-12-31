@@ -182,6 +182,9 @@ impl App {
         if self.gdb_task.is_some() {
             return Err("GDB Server is already starting or running".into());
         }
+        if !self.has_gdb_profile() {
+            return Err("GDB target profile unavailable".into());
+        }
         let (link, clock_hz) = self
             .gdb_connection()
             .ok_or("Select a supported target, debug interface and clock")?;
@@ -206,10 +209,7 @@ impl App {
         };
         let dual_attach = self.gdb_dual_attach;
         if dual_attach && !self.can_attach_both_harts(link) {
-            return Err(
-                "Select HPM6E00EVK or HPM6E8Y, four-wire JTAG and Hart 0 for dual-hart attach"
-                    .into(),
-            );
+            return Err("Select HPM6E00EVK or HPM6E8Y, four-wire JTAG and Hart 0 for dual-hart attach".into());
         }
         let board = self.gdb_board().unwrap_or_default();
         let hart = if cortex.is_some() || self.boards.riscv_code_flash(&board).is_some() {
@@ -218,16 +218,22 @@ impl App {
             self.gdb_hart.ok_or("Select a target core")?
         };
         // Hart 0 performs the default HPM6E00 reset sequence for Hart 1.
-        let secondary_endpoint = matches!(board.as_str(), "hpm6e00evk" | "hpm6e8y")
-            && hart == 1
-            && self.gdb_script.trim().is_empty();
+        let secondary_endpoint =
+            matches!(board.as_str(), "hpm6e00evk" | "hpm6e8y") && hart == 1 && self.gdb_script.trim().is_empty();
         let transport = match link {
             Link::Riscv(transport) => transport,
             _ => TransportType::Jtag4Wire,
         };
+        let (task, cancel) = self
+            .begin_probe_task(
+                TaskKind::GdbServer,
+                format!("GDB server :{}", self.gdb_port),
+                true,
+            )
+            .ok_or("probe is busy")?;
         let launch = Launch {
             repaint: ctx.clone(),
-            runtime: self.runtime.clone(),
+            runtime: self.jtag_runtime(&self.gdb_target, &cancel),
             cortex,
             secondary_endpoint,
             dual_attach,
@@ -257,13 +263,6 @@ impl App {
                 run_on_disconnect: !dual_attach && !secondary_endpoint,
             },
         };
-        let (task, cancel) = self
-            .begin_probe_task(
-                TaskKind::GdbServer,
-                format!("GDB server :{}", self.gdb_port),
-                true,
-            )
-            .ok_or("probe is busy")?;
         self.gdb_task = Some(task);
         let tx = self.tx.clone();
         let ctx = ctx.clone();

@@ -405,6 +405,9 @@ impl App {
             self.cortex.device,
             self.cortex.jtag,
             self.hpm_hart,
+            self.hpm_clock,
+            self.code_flash_clock,
+            probex_runtime::kind_byte_of(self.code_flash_transport),
         ))
     }
 
@@ -474,7 +477,7 @@ impl App {
         }
         let probe = self.selected.clone();
         let owner = self.flash_scope();
-        let runtime = self.runtime.clone();
+        let runtime = self.jtag_runtime(&self.program_target, &cancel);
         let tx = self.tx.clone();
         self.run_async(
             Operation::TargetAction,

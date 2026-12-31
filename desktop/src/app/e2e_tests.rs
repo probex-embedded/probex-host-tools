@@ -5,6 +5,7 @@ use crate::daemon_control::DaemonSession;
 use probex_runtime::RuntimeClient;
 
 mod fixtures;
+mod jtag;
 mod layout;
 mod mcu_link;
 mod packs;

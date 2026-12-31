@@ -162,7 +162,15 @@ impl App {
                         format!("{} · {}", l.t("Probe is busy", "探针正忙"), active.label)
                     })?;
                 *task = Some(id);
-                Ok(cancel)
+                let selector = JtagUi::new(
+                    &self.tx,
+                    self.hardware.as_ref(),
+                    selected,
+                    &self.rtt_target,
+                    self.cortex.catalog.as_deref(),
+                    &self.boards,
+                );
+                Ok((cancel, selector))
             },
         );
     }

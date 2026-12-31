@@ -277,6 +277,12 @@ impl Session {
                     hart,
                     &mut script_globals,
                 )
+                .and_then(|_| {
+                    if transport == TransportType::Jtag4Wire && client.has_jtag_selector() {
+                        client.select_jtag_dtm(id).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })
                 .and_then(
                     |_| match client.request(&IpcRequest::CompleteAttach { session: id }) {
                         Ok(IpcResponse::Ok) => Ok(()),

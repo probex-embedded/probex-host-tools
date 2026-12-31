@@ -167,7 +167,6 @@ impl App {
             .and_then(|info| kit::selected_clock(self.hpm_clock, link.clocks(&info.support)))
             .ok_or("Select a debugger with a supported JTAG clock")?;
         let tx = self.tx.clone();
-        let runtime = self.runtime.clone();
         let owner = self.flash_scope();
         let (task_id, cancel) = self
             .begin_probe_task(
@@ -176,6 +175,7 @@ impl App {
                 true,
             )
             .ok_or("probe is busy")?;
+        let runtime = self.jtag_runtime(&self.program_target, &cancel);
         self.transfer = Some(Transfer {
             task_id: Some(task_id),
             running: true,

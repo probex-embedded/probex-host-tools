@@ -119,6 +119,7 @@ pub(crate) struct LedBrightness {
 }
 
 pub(crate) enum Message {
+    Jtag(Box<super::jtag_dialog::JtagDialog>),
     Debuggers(Result<Vec<ProbeInfo>, String>),
     Hardware(u64, String, Result<Box<Hardware>, String>),
     LedBrightness(String, Result<u8, String>),
@@ -541,6 +542,8 @@ pub(crate) struct App {
     pub(crate) hpm_address: String,
     pub(crate) hpm_params: Option<[String; 5]>,
     pub(crate) transfer: Option<Transfer>,
+    pub(crate) jtag_queries: VecDeque<super::jtag_dialog::JtagDialog>,
+    pub(crate) jtag_result: Option<(egui::Id, Result<String, String>)>,
     pub(crate) dfp_queries: VecDeque<(Option<u64>, programmer::DfpQuery, String)>,
     pub(crate) tx: Sender<Message>,
     pub(crate) rx: Receiver<Message>,

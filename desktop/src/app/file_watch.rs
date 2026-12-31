@@ -377,7 +377,7 @@ impl App {
                     )
                     .into();
                 if reset && self.auto_probe_available() {
-                    self.reset_after_programming();
+                    self.request_target_reset();
                 }
             }
             Some(Completion::Failed) => {

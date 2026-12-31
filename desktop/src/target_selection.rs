@@ -322,7 +322,6 @@ impl App {
         &mut self,
         selection: Option<Selection>,
     ) -> Result<(), String> {
-        self.target_actions.invalidate_confirmation();
         self.record_target_workspace();
         if selection != self.prefs.shared_target {
             self.jtag_result = None;

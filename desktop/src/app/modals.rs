@@ -94,7 +94,7 @@ impl App {
                         && !inline_gdb
                         && page == Page::Programmer
                     {
-                        reset = ui.button(l.t("Reset & Run…", "复位并运行…")).clicked();
+                        reset = ui.button(l.t("Reset & Run", "复位并运行")).clicked();
                         for (uart, label) in [
                             (false, l.t("Dock RTT", "停靠 RTT")),
                             (true, l.t("Dock UART", "停靠 UART")),

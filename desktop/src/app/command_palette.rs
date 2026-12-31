@@ -79,7 +79,7 @@ impl Command {
             Self::Validate => l.t("Validate image", "校验镜像"),
             Self::Page(page) => page.title(l),
             Self::Uart => l.t("Open UART console", "打开 UART 串口"),
-            Self::Reset => l.t("Reset & Run…", "复位并运行…"),
+            Self::Reset => l.t("Reset & Run", "复位并运行"),
             Self::Uf2 => l.t("Enter UF2 Bootloader…", "进入 UF2 Bootloader…"),
             Self::Theme(theme) => theme.name(l),
             Self::Language(Language::English) => "English",
@@ -166,7 +166,6 @@ impl App {
             || (self.mission.approvals_allowed() && !self.mission.pending_approvals.is_empty())
             || self.voltage_confirmation.is_some()
             || self.bootloader_confirmation.is_some()
-            || self.target_actions.has_confirmation()
             || self.inspector.has_confirmation()
     }
 

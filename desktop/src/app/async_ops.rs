@@ -381,7 +381,6 @@ impl App {
         self.runtime = client;
         self.mission.replace_daemon(session.status.clone(), policy);
         self._daemon_session = session;
-        self.target_actions.invalidate_confirmation();
         self.file_watch.disarm();
         self.inspector.clear_target();
         self.async_ops.rebind();

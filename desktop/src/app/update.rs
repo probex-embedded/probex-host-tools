@@ -110,7 +110,6 @@ impl App {
         self.dfp_query_modal(ctx);
         self.voltage_modal(ctx);
         self.bootloader_modal(ctx);
-        self.target_action_modal(ctx);
         self.inspector_confirmation(ctx);
         self.approval_modal(ctx);
         if self

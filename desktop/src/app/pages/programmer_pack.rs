@@ -21,7 +21,6 @@ impl App {
         device: usize,
         bank: Option<usize>,
     ) -> Result<(), String> {
-        self.target_actions.invalidate_confirmation();
         self.loader_generation = self.loader_generation.wrapping_add(1);
         self.loader_pending = false;
         let Some(bank) = self.cortex.select(device, bank)? else {

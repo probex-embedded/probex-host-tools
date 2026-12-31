@@ -471,7 +471,6 @@ impl App {
                                         match result {
                                             Ok(source) => {
                                                 app.cortex.script_path.clear();
-                                                app.target_actions.invalidate_confirmation();
                                                 app.file_watch.pause_automatic();
                                                 app.cortex.dfp_override = Some(source);
                                                 app.cortex.prepared = None;

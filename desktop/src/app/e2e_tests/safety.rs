@@ -4,78 +4,6 @@ use super::*;
 use crate::app::async_ops::Operation;
 
 #[test]
-fn erase_confirmation_cannot_follow_a_dropped_or_in_flight_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(".probex-project.json");
-    let next = hpm_board("hpm5300evk");
-    std::fs::write(
-        &path,
-        serde_json::json!({
-            "schema_version":1,"target":next,"programmer":{"base_address":"0x80001000"}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let ctx = egui::Context::default();
-    let mut app = mock_app(&ctx);
-    await_frame(&mut app, &ctx, |app| !app.pending);
-    app.sync_target_selection(Some(hpm_selection())).unwrap();
-    app.selected = "mock".into();
-    app.page = Page::Programmer;
-    app.request_bank_erase();
-    frame(
-        &mut app,
-        &ctx,
-        egui::RawInput {
-            dropped_files: vec![egui::DroppedFile {
-                path: Some(path.clone()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-        [1280., 800.],
-    );
-    assert!(!app.async_ops.in_flight(Operation::ProjectOpen));
-    assert!(app.target_actions.has_confirmation());
-    app.target_actions.invalidate_confirmation();
-
-    // Finish reading the project after the confirmation has appeared.
-    app.load_project(path.clone());
-    app.request_bank_erase();
-    await_frame(&mut app, &ctx, |app| {
-        !app.async_ops.in_flight(Operation::ProjectOpen)
-    });
-    assert_eq!(app.program_target.selection(), Some(hpm_selection()));
-    assert!(app.error.is_some());
-    app.target_actions.invalidate_confirmation();
-    app.load_project(path);
-    await_frame(&mut app, &ctx, |app| {
-        !app.async_ops.in_flight(Operation::ProjectOpen)
-    });
-    assert_eq!(app.program_target.selection(), Some(next));
-    assert_eq!(app.hpm_address, "0x80001000");
-    assert!(!app.target_actions.has_confirmation());
-}
-
-#[test]
-fn probe_bank_and_target_changes_cancel_pending_erase() {
-    let ctx = egui::Context::default();
-    let mut app = mock_app(&ctx);
-    await_frame(&mut app, &ctx, |app| !app.pending);
-    app.selected = "mock".into();
-    app.request_bank_erase();
-    app.cortex.bank += 1;
-    run_events(&mut app, &ctx, vec![]);
-    assert!(!app.target_actions.has_confirmation());
-    app.request_bank_erase();
-    app.sync_target_selection(Some(hpm_selection())).unwrap();
-    assert!(!app.target_actions.has_confirmation());
-    app.request_bank_erase();
-    app.select_probe(String::new());
-    assert!(!app.target_actions.has_confirmation());
-}
-
-#[test]
 fn escape_dismisses_only_finished_transfers() {
     let ctx = egui::Context::default();
     let mut app = mock_app(&ctx);
@@ -115,7 +43,7 @@ fn worker_unwind_releases_operation_and_dispatches_latest_file() {
 }
 
 #[test]
-fn switching_from_sequence_back_to_flm_reloads_the_bank_and_invalidates_erase() {
+fn switching_from_sequence_back_to_flm_reloads_the_bank() {
     let ctx = egui::Context::default();
     let mut app = mock_app(&ctx);
     // Model an imported pack offering both methods, using a real bundled FLM.
@@ -143,14 +71,10 @@ fn switching_from_sequence_back_to_flm_reloads_the_bank_and_invalidates_erase() 
     app.select_cortex_device(device, Some(0)).unwrap();
     await_frame(&mut app, &ctx, |app| !app.loader_pending);
     assert!(app.cortex.loader.is_some(), "{:?}", app.error);
-    app.request_bank_erase();
     app.select_flash_method(Some(0));
     assert!(app.cortex.sequence_flash().is_some());
     assert!(app.cortex.loader.is_none());
-    assert!(!app.target_actions.has_confirmation());
-    app.request_bank_erase();
     app.select_flash_method(None);
-    assert!(!app.target_actions.has_confirmation());
     assert!(app.loader_pending);
     await_frame(&mut app, &ctx, |app| !app.loader_pending);
     assert!(app.cortex.sequence_flash().is_none());
@@ -315,4 +239,23 @@ fn fault_inspector_adapts_to_selected_target_architecture() {
     assert!(rv_labels.iter().any(|s| s == "mcause"));
     assert!(!rv_labels.iter().any(|s| s == "Arm Cortex-M (SCB)"));
     assert!(!rv_labels.iter().any(|s| s == "CFSR"));
+}
+
+#[test]
+fn reset_and_bank_erase_start_on_first_request() {
+    for erase in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = mock_app(&ctx);
+        await_frame(&mut app, &ctx, |app| !app.pending);
+        app.sync_target_selection(Some(hpm_selection())).unwrap();
+        app.selected = "mock".into();
+        app.hardware = Some(fixtures::full_hardware());
+        if erase {
+            app.request_bank_erase();
+        } else {
+            app.request_target_reset();
+        }
+        assert!(app.async_ops.in_flight(Operation::TargetAction), "{:?}", app.error);
+        assert_eq!(app.transfer.is_some(), erase);
+    }
 }

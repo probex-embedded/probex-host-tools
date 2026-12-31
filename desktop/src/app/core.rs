@@ -336,7 +336,6 @@ impl App {
             }
         }
         self.hardware = self.hardware_cache.remove(&self.selected);
-        self.target_actions.invalidate_confirmation();
         self.probe_selection_revision = self.probe_selection_revision.wrapping_add(1);
         self.inspector.clear_readings();
         self.file_watch.disarm();

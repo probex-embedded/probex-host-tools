@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Added built-in GD32F503 main Flash programming for all 40 listed parts, including both erase page sizes on 1 MiB devices.
+
 - Updated the English and Chinese connection guides, Desktop screenshots
   and command help for USB and ProbeX Ethernet.
 

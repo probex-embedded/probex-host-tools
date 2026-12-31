@@ -56,32 +56,36 @@ impl FlashBankGeometry {
 
     pub(crate) fn from_code_flash(profile: RiscvCodeFlash) -> Self {
         let (capacity, sector, _) = profile.geometry();
-        let groups = if sector > 0 && capacity >= sector {
-            vec![SectorGroup {
-                start: RiscvCodeFlash::BASE,
-                end: u64::from(RiscvCodeFlash::BASE) + u64::from(capacity),
-                sector_size: sector,
-                count: capacity / sector,
-            }]
-        } else {
-            Vec::new()
-        };
-        Self {
-            label: profile.name().to_owned(),
-            start: RiscvCodeFlash::BASE,
-            size: capacity,
-            page_size: None,
-            erased_byte: Some(0xff),
-            groups,
-        }
+        Self::uniform(
+            profile.name().to_owned(),
+            RiscvCodeFlash::BASE,
+            capacity,
+            sector,
+            None,
+        )
     }
 
     pub(crate) fn from_hpm_bank(bank: &probex_targets::xpi::FlashBank, size: u32) -> Self {
-        let sector = 4096u32;
-        let groups = if size >= sector {
+        Self::uniform(
+            bank.name.to_ascii_uppercase(),
+            bank.config.flash_base,
+            size,
+            4096,
+            Some(256),
+        )
+    }
+
+    pub(crate) fn uniform(
+        label: String,
+        start: u32,
+        size: u32,
+        sector: u32,
+        page_size: Option<u32>,
+    ) -> Self {
+        let groups = if sector > 0 && size >= sector {
             vec![SectorGroup {
-                start: bank.config.flash_base,
-                end: u64::from(bank.config.flash_base) + u64::from(size),
+                start,
+                end: u64::from(start) + u64::from(size),
                 sector_size: sector,
                 count: size / sector,
             }]
@@ -89,10 +93,10 @@ impl FlashBankGeometry {
             Vec::new()
         };
         Self {
-            label: bank.name.to_ascii_uppercase(),
-            start: bank.config.flash_base,
+            label,
+            start,
             size,
-            page_size: Some(256),
+            page_size,
             erased_byte: Some(0xff),
             groups,
         }

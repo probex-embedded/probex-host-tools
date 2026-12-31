@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::*;
+use super::programmer_map::FlashBankGeometry;
 use crate::app::async_ops::Operation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +98,7 @@ impl TransferSummary {
                 TransferKind::Programmer => l.t("Programming failed", "烧录失败"),
                 TransferKind::TargetErase => l.t("Erase failed", "擦除失败"),
                 TransferKind::TargetReadback => l.t("Readback failed", "回读失败"),
+                TransferKind::TargetVerify => l.t("Verification failed", "校验失败"),
                 _ => l.t("Transfer failed", "传输失败"),
             }
             .into();
@@ -105,6 +107,7 @@ impl TransferSummary {
             TransferKind::Programmer => l.t("Program", "烧录"),
             TransferKind::TargetErase => l.t("Erase", "擦除"),
             TransferKind::TargetReadback => l.t("Readback", "回读"),
+            TransferKind::TargetVerify => l.t("Verify", "校验"),
             _ => l.t("Transfer", "传输"),
         };
         let rate = self
@@ -121,17 +124,28 @@ impl TransferSummary {
     }
 }
 
+pub(crate) struct Identification {
+    pub key: egui::Id,
+    pub result: Result<String, String>,
+    pub bank: Option<FlashBankGeometry>,
+}
+
 #[derive(Default)]
 pub(crate) struct ProgrammerWorkbench {
     inspect_key: Option<ImageInspectKey>,
     pub(super) image_check: Option<super::programmer_actions::ImageCheck>,
     pub(crate) inspection: Option<Result<ImageInspection, String>>,
-    pub(crate) last_identify: Option<(egui::Id, Result<String, String>)>,
+    pub(crate) last_identify: Option<Identification>,
     pub(crate) last_transfer: Option<TransferSummary>,
     pub(crate) sectors_open: bool,
 }
 
 impl ProgrammerWorkbench {
+    pub(crate) fn clear_target_results(&mut self) {
+        self.last_identify = None;
+        self.last_transfer = None;
+    }
+
     pub(crate) fn invalidate_image(&mut self) {
         self.inspect_key = None;
         self.inspection = None;
@@ -145,7 +159,10 @@ impl ProgrammerWorkbench {
     pub(crate) fn record_transfer(&mut self, job: &Transfer, outcome: &Result<(), String>) {
         if !matches!(
             job.kind,
-            TransferKind::Programmer | TransferKind::TargetErase | TransferKind::TargetReadback
+            TransferKind::Programmer
+                | TransferKind::TargetErase
+                | TransferKind::TargetReadback
+                | TransferKind::TargetVerify
         ) {
             return;
         }
@@ -213,7 +230,30 @@ pub(crate) fn inspect_image_file(
 }
 
 impl App {
+    pub(super) fn detected_bank(&self) -> Option<&FlashBankGeometry> {
+        self.workbench
+            .last_identify
+            .as_ref()
+            .filter(|info| info.key == self.identify_key())
+            .and_then(|info| info.bank.as_ref())
+    }
+
+    pub(crate) fn finish_identify_with_bank(
+        &mut self,
+        key: egui::Id,
+        result: Result<String, String>,
+        bank: Option<FlashBankGeometry>,
+    ) {
+        if self.identify_key() == key {
+            self.workbench.last_identify = Some(Identification { key, result, bank });
+        }
+    }
+
     pub(crate) fn sync_programmer_image_inspection(&mut self) {
+        if self.program_mode == ProgrammerMode::Zynq {
+            self.workbench.invalidate_image();
+            return;
+        }
         let (path_str, base_address, arch) = if self.program_mode == ProgrammerMode::Hpm {
             (
                 self.hpm_image.trim().to_owned(),

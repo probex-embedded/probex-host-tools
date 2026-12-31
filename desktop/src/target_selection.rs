@@ -249,6 +249,10 @@ impl App {
 
     pub(super) fn apply_program_target(&mut self) -> Result<(), String> {
         let Some(target) = self.program_target.target().cloned() else {
+            // A debug-only core can have no corresponding Programmer entry.
+            if self.program_mode == ProgrammerMode::Zynq {
+                self.program_mode = ProgrammerMode::Cortex;
+            }
             // A reimport can remove the active board while its loader is in flight.
             self.loader_generation = self.loader_generation.wrapping_add(1);
             self.loader_pending = false;
@@ -260,6 +264,15 @@ impl App {
         };
         self.note.clear();
         match target {
+            Target::Zynq(_) => {
+                self.loader_generation = self.loader_generation.wrapping_add(1);
+                self.loader_pending = false;
+                self.program_mode = ProgrammerMode::Zynq;
+                self.file_watch.disarm();
+                self.workbench.invalidate_image();
+                self.cortex.loader = None;
+                self.cortex.dfp_sequence = None;
+            }
             Target::Board(board) => {
                 self.loader_generation = self.loader_generation.wrapping_add(1);
                 self.loader_pending = false;
@@ -328,6 +341,11 @@ impl App {
         self.record_target_workspace();
         if selection != self.prefs.shared_target {
             self.jtag_result = None;
+            if self.program_mode == ProgrammerMode::Zynq
+                || selection.as_ref().is_some_and(Selection::programming_only)
+            {
+                self.workbench.clear_target_results();
+            }
             self.direct_watch.reset_target();
             self.inspector.clear_target();
             self.file_watch.disarm();
@@ -342,6 +360,7 @@ impl App {
             self.gdb_port = 3333;
             self.hpm_image.clear();
             self.hpm_clock = 1_000_000;
+            self.zynq = Default::default();
         }
         self.program_target.restore(selection.as_ref());
         self.gdb_target.restore(selection.as_ref());
@@ -367,6 +386,9 @@ impl App {
             return;
         }
         let Some(target) = self.rtt_target.target() else {
+            if self.program_mode == ProgrammerMode::Zynq {
+                self.rtt.set_target(None);
+            }
             return;
         };
         let Some(catalog) = self.cortex.catalog.as_ref() else {

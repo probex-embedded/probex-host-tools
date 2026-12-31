@@ -26,3 +26,4 @@ pub(crate) mod programmer_map;
 mod programmer_pack;
 mod settings;
 pub(crate) mod target_actions;
+pub(crate) mod zynq;

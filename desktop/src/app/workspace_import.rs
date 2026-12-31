@@ -4,6 +4,10 @@ use super::*;
 
 impl App {
     pub(crate) fn handle_file_drop(&mut self, ctx: &egui::Context) {
+        // A native drop bypasses egui's modal input capture.
+        if self.program_mode == ProgrammerMode::Zynq && self.transfer.is_some() {
+            return;
+        }
         let (files, hovering) = ctx.input(|input| {
             (
                 input.raw.dropped_files.clone(),
@@ -87,6 +91,19 @@ impl App {
                 self.page = Page::Inspector;
             }
             (Page::Inspector, "elf" | "axf") => self.load_inspector_elf(path),
+            (Page::Programmer, _) if self.program_mode == ProgrammerMode::Zynq => {
+                if !super::pages::zynq::EXTENSIONS.contains(&extension.as_str()) {
+                    self.error = Some(
+                        l.t(
+                            "Select a BIN, HEX, IHEX, MCS, ELF or AXF image",
+                            "请选择 BIN、HEX、IHEX、MCS、ELF 或 AXF 镜像",
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+                self.zynq.image = value.clone();
+            }
             (Page::Programmer, "hpscript") => {
                 self.cortex.script_path = value.clone();
                 self.cortex.prepared = None;

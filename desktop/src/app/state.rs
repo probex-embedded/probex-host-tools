@@ -85,6 +85,13 @@ impl Page {
 pub(crate) enum ProgrammerMode {
     Cortex,
     Hpm,
+    Zynq,
+}
+
+impl ProgrammerMode {
+    pub(crate) fn programming_only(self) -> bool {
+        matches!(self, Self::Zynq)
+    }
 }
 
 pub(crate) struct Hardware {
@@ -535,6 +542,7 @@ pub(crate) struct App {
     pub(crate) loader_pending: bool,
     pub(crate) program_mode: ProgrammerMode,
     pub(crate) program_target: Picker,
+    pub(crate) zynq: super::pages::zynq::ZynqForm,
     pub(crate) hpm_board: String,
     pub(crate) hpm_hart: u32,
     pub(crate) hpm_clock: u32,

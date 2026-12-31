@@ -78,6 +78,8 @@ impl Preferences {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct TargetWorkspace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ps_clock: Option<probex_devices::zynq::PsClock>,
     firmware_path: String,
     bin_base_address: String,
     clock_hz: Option<u32>,
@@ -205,27 +207,39 @@ impl App {
         let Some(target) = &self.prefs.shared_target else {
             return false;
         };
-        let workspace = TargetWorkspace {
-            firmware_path: self.cortex.firmware.clone(),
-            bin_base_address: self.cortex.address.clone(),
-            clock_hz: Some(self.cortex.clock_hz),
-            link: Some(if self.cortex.jtag {
-                Link::ArmJtag
-            } else {
-                Link::ArmSwd
-            }),
-            code_flash_clock: Some(self.code_flash_clock),
-            code_flash_transport: Some(self.code_flash_transport),
-            gdb_port: self.gdb_port,
-            gdb_clock: Some(self.gdb_hz),
-            gdb_link: self.gdb_link,
-            gdb_script: self.gdb_script.clone(),
-            target_script: self.cortex.script_path.clone(),
-            svd_path: self.svd.clone(),
-            rtt: self.rtt.workspace(),
-            hpm_image: self.hpm_image.clone(),
-            hpm_address: self.hpm_address.clone(),
-            hpm_clock: Some(self.hpm_clock),
+        let workspace = if self.program_mode == ProgrammerMode::Zynq {
+            TargetWorkspace {
+                firmware_path: self.zynq.image.clone(),
+                bin_base_address: self.zynq.address.clone(),
+                clock_hz: Some(self.zynq.tck),
+                link: Some(Link::ArmJtag),
+                ps_clock: Some(self.zynq.ps_clock),
+                ..Default::default()
+            }
+        } else {
+            TargetWorkspace {
+                firmware_path: self.cortex.firmware.clone(),
+                bin_base_address: self.cortex.address.clone(),
+                clock_hz: Some(self.cortex.clock_hz),
+                link: Some(if self.cortex.jtag {
+                    Link::ArmJtag
+                } else {
+                    Link::ArmSwd
+                }),
+                code_flash_clock: Some(self.code_flash_clock),
+                code_flash_transport: Some(self.code_flash_transport),
+                gdb_port: self.gdb_port,
+                gdb_clock: Some(self.gdb_hz),
+                gdb_link: self.gdb_link,
+                gdb_script: self.gdb_script.clone(),
+                target_script: self.cortex.script_path.clone(),
+                svd_path: self.svd.clone(),
+                rtt: self.rtt.workspace(),
+                hpm_image: self.hpm_image.clone(),
+                hpm_address: self.hpm_address.clone(),
+                hpm_clock: Some(self.hpm_clock),
+                ..Default::default()
+            }
         };
         let key = target.workspace_key();
         if self.prefs.target_profiles.get(&key) == Some(&workspace) {
@@ -245,6 +259,15 @@ impl App {
         else {
             return;
         };
+        if self.program_mode == ProgrammerMode::Zynq {
+            self.zynq.restore(
+                workspace.firmware_path,
+                workspace.bin_base_address,
+                workspace.clock_hz,
+                workspace.ps_clock,
+            );
+            return;
+        }
         self.cortex.firmware = workspace.firmware_path;
         if !workspace.bin_base_address.trim().is_empty() {
             self.cortex.address = workspace.bin_base_address;
@@ -285,6 +308,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zynq_workspace_round_trips_alongside_other_targets() {
+        let prefs: Preferences = serde_json::from_value(serde_json::json!({
+            "target_profiles": {
+                "ps": {
+                    "firmware_path": "app.mcs",
+                    "bin_base_address": "0xFC012000",
+                    "clock_hz": 0,
+                    "ps_clock": "Mhz50"
+                },
+                "arm": {"firmware_path": "other.axf", "clock_hz": 2_000_000}
+            }
+        }))
+        .unwrap();
+        let saved = serde_json::to_value(&prefs).unwrap();
+        let ps = &saved["target_profiles"]["ps"];
+        assert_eq!(ps["firmware_path"], "app.mcs");
+        assert_eq!(ps["bin_base_address"], "0xFC012000");
+        assert_eq!(ps["clock_hz"], 0);
+        assert_eq!(ps["ps_clock"], "Mhz50");
+        assert!(saved["target_profiles"]["arm"].get("ps_clock").is_none());
+        let restored: Preferences = serde_json::from_value(saved).unwrap();
+        assert!(prefs.target_profiles == restored.target_profiles);
+        assert_eq!(restored.target_profiles["arm"].firmware_path, "other.axf");
+    }
 
     #[test]
     fn sparse_workspace_preserves_addresses_and_distinguishes_automatic_clocks() {

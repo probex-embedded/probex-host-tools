@@ -52,6 +52,7 @@ pub(super) fn for_target(
     boards: &Boards,
 ) -> Option<JtagProfile> {
     match target {
+        Target::Zynq(_) => None, // PS QSPI checks the raw DAP/PL chain itself.
         Target::Catalog { device, .. } => {
             // Use the selected row, never a display label or a family fallback.
             let device = catalog.devices.get(*device)?;

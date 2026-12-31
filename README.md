@@ -91,7 +91,7 @@ probex-cli --probe tcp://192.168.11.30:7799 probe-info
 
 - **Probes** include ProbeX Ethernet (HPM5E00EVK, `profile_id = 7`), ProbeX PLUS, onboard ProbeX OB, and the ProbeX Lite USB family (HSLink Pro v1.2.1, `3` and akaLink Lite, `6`).
 - **Target Coverage**:
-  - **MCUs / SoCs**: HPMicro, STM32, NXP (i.MX RT / MCX / LPC / Kinetis), Renesas RA, GD32 / GD32VF, WCH CH32 (`wch-sdi` / `wch-rvswd`; see [WCH core families](docs/WCH-cores.md)), Nordic nRF, Infineon PSoC 6, ArteryTek, NSING, XHSC, and more—plus external CMSIS-Pack / `.flm` / J-Link XML import.
+  - **MCUs / SoCs**: HPMicro, STM32, NXP (i.MX RT / MCX / LPC / Kinetis), Renesas RA, GD32 / GD32VF, WCH CH32 (`wch-sdi` / `wch-rvswd`; see [WCH core families](docs/WCH-cores.md)), Nordic nRF, Infineon PSoC 6, [Zynq-7000](flashloader/zynq7000/README.md) (PS QSPI programming in Desktop only), ArteryTek, NSING, XHSC, and more—plus external CMSIS-Pack / `.flm` / J-Link XML import.
   - **External Memory & FPGAs**: Generic SPI NOR Flash (JEDEC / SFDP) and AMD/Xilinx, Gowin, Lattice, Efinix, Anlogic, Intel/Altera, GateMate, and ForgeFPGA boards.
 - **[Device, Flash and breakpoint support](docs/flash-support.md)** covers 7,193 device or processor records with loadable algorithms and 8,086 bank bindings. GDB Flash software breakpoints are opt-in.
 - **HPM XPI NOR Flashloader ([`flashloader/`](flashloader/))**:

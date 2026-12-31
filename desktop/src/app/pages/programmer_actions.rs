@@ -121,12 +121,15 @@ impl App {
                 self.inline_image_check(ui);
             });
         });
-        let path = if self.program_mode == ProgrammerMode::Hpm {
-            &mut self.hpm_image
-        } else {
-            &mut self.cortex.firmware
+        let (path, hint) = match self.program_mode {
+            ProgrammerMode::Zynq => (
+                &mut self.zynq.image,
+                ".bin / .hex / .ihex / .mcs / .elf / .axf",
+            ),
+            ProgrammerMode::Hpm => (&mut self.hpm_image, ".bin / .hex / .elf"),
+            ProgrammerMode::Cortex => (&mut self.cortex.firmware, ".bin / .hex / .elf"),
         };
-        crate::shared::form::file_input(ui, l, label, path, ".bin / .hex / .elf", extensions);
+        crate::shared::form::file_input(ui, l, label, path, hint, extensions);
     }
 
     pub(super) fn inline_image_check(&mut self, ui: &mut egui::Ui) {
@@ -139,18 +142,20 @@ impl App {
         }
     }
 
-    fn has_programmer_backend(&self) -> bool {
-        self.program_mode == ProgrammerMode::Hpm
-            || self.cortex.loader.is_some()
+    pub(super) fn has_programmer_backend(&self) -> bool {
+        matches!(
+            self.program_mode,
+            ProgrammerMode::Hpm | ProgrammerMode::Zynq
+        ) || self.cortex.loader.is_some()
             || self.cortex.code_flash().is_some()
             || self.cortex.sequence_flash().is_some()
     }
 
     pub(crate) fn current_program_image(&self) -> &str {
-        if self.program_mode == ProgrammerMode::Hpm {
-            &self.hpm_image
-        } else {
-            &self.cortex.firmware
+        match self.program_mode {
+            ProgrammerMode::Zynq => &self.zynq.image,
+            ProgrammerMode::Hpm => &self.hpm_image,
+            ProgrammerMode::Cortex => &self.cortex.firmware,
         }
     }
 
@@ -161,6 +166,9 @@ impl App {
     }
 
     pub(crate) fn can_program_image(&self) -> bool {
+        if self.program_mode == ProgrammerMode::Zynq {
+            return self.zynq_image_ready() && self.zynq_ready();
+        }
         self.program_image_ready()
             && !self.transfer_busy()
             && self.hardware.is_some()
@@ -169,7 +177,8 @@ impl App {
     }
 
     pub(crate) fn can_validate_program_image(&self) -> bool {
-        self.program_image_ready()
+        self.program_mode != ProgrammerMode::Zynq
+            && self.program_image_ready()
             && self.can_edit_programmer()
             && !self
                 .async_ops
@@ -179,6 +188,9 @@ impl App {
     pub(crate) fn program_image(&mut self) {
         if !self.can_program_image() {
             return;
+        }
+        if self.program_mode == ProgrammerMode::Zynq {
+            return self.start_zynq(super::zynq::Action::Program);
         }
         let image = if self.program_mode == ProgrammerMode::Hpm {
             &self.hpm_image
@@ -202,6 +214,9 @@ impl App {
     }
 
     pub(crate) fn program_staged_image(&mut self, image: tempfile::NamedTempFile) -> Option<u64> {
+        if self.program_mode == ProgrammerMode::Zynq {
+            return None;
+        }
         let input = if self.program_mode == ProgrammerMode::Hpm {
             &mut self.hpm_image
         } else {
@@ -246,19 +261,23 @@ impl App {
             )
             .show(ctx, |ui| {
                 let hpm = self.program_mode == ProgrammerMode::Hpm;
+                let zynq = self.program_mode == ProgrammerMode::Zynq;
                 let validating = self
                     .async_ops
                     .in_flight(crate::app::async_ops::Operation::ValidateImage);
                 let has_loader = self.has_programmer_backend();
                 let valid = self.program_image_ready();
-                let needs_pack = self.cortex.catalog.as_ref().is_some_and(|catalog| {
-                    let device = &catalog.devices[self.cortex.device];
-                    device.banks.is_empty()
-                        && device.dfp_flash.is_empty()
-                        && device.pack_url.is_some()
-                        && probex_cortex::catalog::is_cortex_m(&device.core)
-                });
-                let status = if validating {
+                let needs_pack = !zynq
+                    && self.cortex.catalog.as_ref().is_some_and(|catalog| {
+                        let device = &catalog.devices[self.cortex.device];
+                        device.banks.is_empty()
+                            && device.dfp_flash.is_empty()
+                            && device.pack_url.is_some()
+                            && probex_cortex::catalog::is_cortex_m(&device.core)
+                    });
+                let status = if zynq {
+                    self.zynq_status(l)
+                } else if validating {
                     l.t("Validating image…", "正在校验镜像…")
                 } else if !hpm && self.cortex.metadata_only() {
                     l.t(
@@ -297,7 +316,17 @@ impl App {
                     {
                         self.program_image();
                     }
-                    if ui
+                    if zynq {
+                        if ui
+                            .add_enabled(
+                                self.can_program_image(),
+                                egui::Button::new(l.t("Verify only", "仅校验")),
+                            )
+                            .clicked()
+                        {
+                            self.start_zynq(super::zynq::Action::Verify);
+                        }
+                    } else if ui
                         .add_enabled(
                             self.can_validate_program_image(),
                             egui::Button::new(l.t("Check image", "检查镜像")),

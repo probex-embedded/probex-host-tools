@@ -94,6 +94,7 @@ impl Command {
             Self::Validate => app.page == Page::Programmer && app.can_validate_program_image(),
             Self::Reset => {
                 app.page == Page::Programmer
+                    && !app.program_mode.programming_only()
                     && app.program_target.target().is_some()
                     && app.hardware.is_some()
                     && !app.busy()

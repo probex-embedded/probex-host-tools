@@ -209,7 +209,10 @@ impl App {
         };
         let dual_attach = self.gdb_dual_attach;
         if dual_attach && !self.can_attach_both_harts(link) {
-            return Err("Select HPM6E00EVK or HPM6E8Y, four-wire JTAG and Hart 0 for dual-hart attach".into());
+            return Err(
+                "Select HPM6E00EVK or HPM6E8Y, four-wire JTAG and Hart 0 for dual-hart attach"
+                    .into(),
+            );
         }
         let board = self.gdb_board().unwrap_or_default();
         let hart = if cortex.is_some() || self.boards.riscv_code_flash(&board).is_some() {
@@ -218,8 +221,9 @@ impl App {
             self.gdb_hart.ok_or("Select a target core")?
         };
         // Hart 0 performs the default HPM6E00 reset sequence for Hart 1.
-        let secondary_endpoint =
-            matches!(board.as_str(), "hpm6e00evk" | "hpm6e8y") && hart == 1 && self.gdb_script.trim().is_empty();
+        let secondary_endpoint = matches!(board.as_str(), "hpm6e00evk" | "hpm6e8y")
+            && hart == 1
+            && self.gdb_script.trim().is_empty();
         let transport = match link {
             Link::Riscv(transport) => transport,
             _ => TransportType::Jtag4Wire,

@@ -435,10 +435,7 @@ impl App {
             .gdb_board()
             .is_some_and(|board| Script::default_board_source(&board).is_some())
         {
-            l.t(
-                "Built-in HPM6E00 board script",
-                "内置 HPM6E00 板卡脚本",
-            )
+            l.t("Built-in HPM6E00 board script", "内置 HPM6E00 板卡脚本")
         } else {
             l.t("Optional .hpscript override", "可选 .hpscript 覆盖")
         };

@@ -255,7 +255,11 @@ fn reset_and_bank_erase_start_on_first_request() {
         } else {
             app.request_target_reset();
         }
-        assert!(app.async_ops.in_flight(Operation::TargetAction), "{:?}", app.error);
+        assert!(
+            app.async_ops.in_flight(Operation::TargetAction),
+            "{:?}",
+            app.error
+        );
         assert_eq!(app.transfer.is_some(), erase);
     }
 }

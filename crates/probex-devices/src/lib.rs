@@ -4,3 +4,5 @@
 pub mod fpga;
 pub mod spi;
 pub mod spi_sfdp;
+mod xvc;
+pub mod zynq;

@@ -1,0 +1,13 @@
+{
+  "abi": 1,
+  "crc32": 3382198979,
+  "layout": {
+    "_data_buffer": 65536,
+    "_mailbox": 49152,
+    "_sector_buffer": 131072,
+    "_stack_top": 65536,
+    "_start": 16384
+  },
+  "size": 2236,
+  "source_sha256": "eda576837095761831135c01e1f00217476ca42c071f3e87bd52c95625efb608"
+}

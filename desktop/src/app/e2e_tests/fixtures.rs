@@ -150,10 +150,12 @@ pub(super) fn render_settled(
     size: [f32; 2],
 ) -> Vec<egui::epaint::ClippedShape> {
     let mut shapes = Vec::new();
+    // A popup can span several calls with pointer events between them.
+    let start = ctx.input(|input| input.time);
     for step in 0..4 {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
-            time: Some(f64::from(step + 1)),
+            time: Some(start + f64::from(step + 1)),
             ..Default::default()
         };
         shapes = ctx.run(input, |ctx| app.update_frame(ctx)).shapes;

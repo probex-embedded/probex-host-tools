@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{device_label, kit, manufacturer_label, manufacturer_select, Language};
 use probex_cortex::catalog::{is_cortex_m, Catalog, Device};
 use probex_cortex::development_boards;
+use probex_devices::zynq;
 
 #[path = "target_picker/ui.rs"]
 mod ui;
@@ -19,11 +20,13 @@ mod ui;
 pub(crate) enum Target {
     Catalog { device: usize, bank: Option<usize> },
     Board(String),
+    Zynq(zynq::Device),
 }
 
 impl Target {
     pub fn riscv_board(&self, catalog: &Catalog, boards: &Boards) -> Option<String> {
         match self {
+            Self::Zynq(_) => None,
             Self::Board(name) => Some(name.clone()),
             Self::Catalog { device, .. } => {
                 let part = catalog.devices.get(*device)?;
@@ -171,6 +174,14 @@ struct Entry {
 }
 
 impl Entry {
+    fn architecture(&self) -> &'static str {
+        match self.target {
+            Target::Zynq(_) => "Cortex-A",
+            _ if self.arm => "Cortex-M",
+            _ => "RISC-V",
+        }
+    }
+
     fn new(
         target: Target,
         arm: bool,
@@ -254,6 +265,12 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    pub(crate) fn programming_only(&self) -> bool {
+        self.vendor == "AMD / Xilinx"
+            && !self.board
+            && zynq::Device::for_part(&self.label).is_some()
+    }
+
     pub(crate) fn label(&self) -> &str {
         &self.label
     }
@@ -266,7 +283,7 @@ impl Selection {
 #[derive(Clone, Default)]
 pub(crate) struct Picker {
     entries: Arc<Vec<Entry>>,
-    arm: Option<bool>,
+    architecture: Option<&'static str>,
     board: Option<bool>,
     vendor: Option<String>,
     series: Option<String>,
@@ -506,6 +523,21 @@ impl Picker {
                 entry
                     .search
                     .push_str(&format!(" {} ap{}", d.core.to_ascii_lowercase(), d.ap));
+            }
+        }
+        if programming {
+            for &device in zynq::DEVICES {
+                let mut entry = Entry::new(
+                    Target::Zynq(device),
+                    true,
+                    false,
+                    "AMD / Xilinx",
+                    "Zynq-7000",
+                    device.name.into(),
+                )
+                .processor(device.name.into(), Some("Cortex-A9".into()), true);
+                entry.search.push_str(" zynq7000 arm cortex-a9 ps qspi");
+                entries.push(entry);
             }
         }
         entries.sort_by(|a, b| {

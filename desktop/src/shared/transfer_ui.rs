@@ -14,8 +14,10 @@ use crate::{task_manager::ProbeTaskManager, ui_kit as kit};
 pub enum TransferKind {
     #[default]
     Programmer,
+    TargetDetect,
     TargetErase,
     TargetReadback,
+    TargetVerify,
     SpiNor,
     Fpga,
 }
@@ -58,7 +60,10 @@ impl Transfer {
     pub fn is_target_action(&self) -> bool {
         matches!(
             self.kind,
-            TransferKind::TargetErase | TransferKind::TargetReadback
+            TransferKind::TargetDetect
+                | TransferKind::TargetErase
+                | TransferKind::TargetReadback
+                | TransferKind::TargetVerify
         )
     }
 
@@ -180,8 +185,10 @@ pub fn draw_transfer_modal(
     let modal = kit::window_modal(ctx, "flash-progress").show(ctx, |ui| {
         ui.set_width((screen.width() - 36.).clamp(0., 460.));
         ui.heading(match job.kind {
+            TransferKind::TargetDetect => l.t("Detect Flash", "探测 Flash"),
             TransferKind::TargetErase => l.t("Erase target flash", "擦除目标 Flash"),
             TransferKind::TargetReadback => l.t("Read target flash", "回读目标 Flash"),
+            TransferKind::TargetVerify => l.t("Verify target flash", "校验目标 Flash"),
             TransferKind::Fpga => l.t("FPGA operation", "FPGA 操作"),
             TransferKind::SpiNor => l.t("SPI NOR operation", "SPI NOR 操作"),
             TransferKind::Programmer => l.t("Flash Program & Verify", "Flash 烧录与校验"),

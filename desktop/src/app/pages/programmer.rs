@@ -18,6 +18,9 @@ impl CortexForm {
 
 impl App {
     pub(crate) fn active_flash_geometry(&self) -> Option<FlashBankGeometry> {
+        if self.program_mode == ProgrammerMode::Zynq {
+            return self.detected_bank().cloned();
+        }
         if self.program_mode == ProgrammerMode::Hpm {
             let banks = probex_targets::xpi::banks(&self.hpm_board).unwrap_or_default();
             let active = number(&self.hpm_address)
@@ -55,20 +58,24 @@ impl App {
         self.sync_programmer_image_inspection();
         let active_bank = self.active_flash_geometry();
 
-        kit::page_header(
-            ui,
-            l.t("Programmer", "烧录器"),
+        let description = if self.program_mode == ProgrammerMode::Zynq {
+            "AMD / Xilinx · Zynq-7000 SoC"
+        } else {
             l.t(
                 "Inspect firmware segments, Flash geometry and target parameters before programming.",
                 "检视固件分段、Flash 几何布局与目标连接参数，完成烧录与校验。",
-            ),
-            |ui| self.project_buttons(ui),
-        );
+            )
+        };
+        kit::page_header(ui, l.t("Programmer", "烧录器"), description, |ui| {
+            self.project_buttons(ui)
+        });
 
         self.programmer_telemetry_strip(ui, active_bank.as_ref());
 
-        if self.program_mode == ProgrammerMode::Hpm {
-            return self.hpm(ui, active_bank.as_ref());
+        match self.program_mode {
+            ProgrammerMode::Hpm => return self.hpm(ui, active_bank.as_ref()),
+            ProgrammerMode::Zynq => return self.zynq_programmer(ui, active_bank.as_ref()),
+            ProgrammerMode::Cortex => (),
         }
         if self.loader_pending {
             ui.horizontal(|ui| {
@@ -154,7 +161,6 @@ impl App {
     ) {
         let l = self.prefs.language;
         let image_span = self.workbench.inspected().and_then(|info| info.span());
-        let bank_span = bank.map(|b| (b.start, b.size));
         let action_range = self.current_action_range();
         let inspection = self.workbench.inspected().cloned();
 
@@ -173,7 +179,7 @@ impl App {
                     );
                     ui.separator();
                 }
-                self.target_range_controls(ui, image_span, bank_span);
+                self.target_range_controls(ui, image_span, bank);
             },
         );
     }

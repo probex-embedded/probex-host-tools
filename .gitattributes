@@ -4,3 +4,13 @@ crates/rv32-breakpoint-step/vendor/** -text -whitespace
 *.tsv -text -whitespace
 desktop/assets/**/*LICENSE.txt -text -whitespace
 desktop/assets/*NOTICE.txt -text -whitespace
+
+# Zynq loader sources and manifest use LF; the bundled image is binary.
+flashloader/zynq7000/*.c text eol=lf
+flashloader/zynq7000/*.h text eol=lf
+flashloader/zynq7000/*.S text eol=lf
+flashloader/zynq7000/*.ld text eol=lf
+flashloader/zynq7000/*.py text eol=lf
+flashloader/zynq7000/manifest.json text eol=lf
+flashloader/zynq7000/README.md text eol=lf
+flashloader/zynq7000/loader.bin binary

@@ -4,6 +4,7 @@ mod readback;
 mod riscv;
 
 use super::super::*;
+use super::{programmer_map::FlashBankGeometry, zynq};
 use crate::{
     app::async_ops::Operation,
     task_manager::{CancelToken, TaskKind},
@@ -46,15 +47,15 @@ enum TargetAction {
     Readback(Range, PathBuf),
 }
 
-struct Work<'a> {
-    cancel: &'a CancelToken,
-    tx: &'a Sender<Message>,
-    task: u64,
-    language: Language,
+pub(super) struct Work<'a> {
+    pub(super) cancel: &'a CancelToken,
+    pub(super) tx: &'a Sender<Message>,
+    pub(super) task: u64,
+    pub(super) language: Language,
 }
 
 impl Work<'_> {
-    fn report(&self, progress: programmer::Progress) {
+    pub(super) fn report(&self, progress: programmer::Progress) {
         let _ = self.tx.send(Message::TaskProgress(self.task, progress));
     }
 }
@@ -81,6 +82,13 @@ enum RiscvFlash {
 }
 
 impl App {
+    fn target_operation_ready(&self) -> bool {
+        if self.program_mode == ProgrammerMode::Zynq {
+            return self.zynq_ready();
+        }
+        !self.transfer_busy() && !self.pending && self.hardware.is_some()
+    }
+
     pub(crate) fn action_context(&self) -> ActionContext {
         ActionContext {
             probe: self.selected.clone(),
@@ -118,19 +126,19 @@ impl App {
 
     pub(crate) fn target_quick_buttons(&mut self, ui: &mut egui::Ui) {
         let l = self.prefs.language;
-        let idle = !self.transfer_busy() && !self.pending && self.hardware.is_some();
-        if ui
-            .add_enabled(
-                idle,
-                egui::Button::new(l.t("Connect / Read ID", "连接并读 ID")),
-            )
-            .clicked()
-        {
+        let idle = self.target_operation_ready();
+        let identify = if self.program_mode == ProgrammerMode::Zynq {
+            l.t("Detect Flash", "探测 Flash")
+        } else {
+            l.t("Connect / Read ID", "连接并读 ID")
+        };
+        if ui.add_enabled(idle, egui::Button::new(identify)).clicked() {
             self.run_target_action(TargetAction::Identify);
         }
-        if ui
-            .add_enabled(idle, egui::Button::new(l.t("Reset & Run", "复位并运行")))
-            .clicked()
+        if !self.program_mode.programming_only()
+            && ui
+                .add_enabled(idle, egui::Button::new(l.t("Reset & Run", "复位并运行")))
+                .clicked()
         {
             self.request_target_reset();
         }
@@ -140,17 +148,12 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         image_span: Option<(u32, u32)>,
-        bank_span: Option<(u32, u32)>,
+        bank: Option<&FlashBankGeometry>,
     ) {
         let l = self.prefs.language;
-        let idle = !self.transfer_busy()
-            && !self.pending
-            && !self.loader_pending
-            && self.hardware.is_some();
-        let has_erase = self.program_mode == ProgrammerMode::Hpm
-            || self.cortex.loader.is_some()
-            || self.cortex.sequence_flash().is_some()
-            || self.cortex.code_flash().is_some();
+        let idle = self.target_operation_ready() && !self.loader_pending;
+        let has_erase = self.has_programmer_backend();
+        let ps = self.program_mode == ProgrammerMode::Zynq;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             ui.label(egui::RichText::new(l.t("Address", "地址")).small().weak());
@@ -177,7 +180,7 @@ impl App {
                     self.set_target_action_range(start, size);
                 }
             }
-            if let Some((start, size)) = bank_span {
+            if let Some(bank) = bank {
                 if ui
                     .small_button(l.t("= Bank", "= 整区"))
                     .on_hover_text(l.t(
@@ -186,14 +189,21 @@ impl App {
                     ))
                     .clicked()
                 {
-                    self.set_target_action_range(start, size);
+                    self.set_target_action_range(bank.start, bank.size);
                 }
             }
         });
+        let range = self.current_action_range();
+        let can_read = !ps || range.is_some_and(|r| zynq::range_allowed(r, bank, false));
+        let can_erase =
+            has_erase && (!ps || range.is_some_and(|r| zynq::range_allowed(r, bank, true)));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             if ui
-                .add_enabled(idle, egui::Button::new(l.t("Readback…", "回读…")))
+                .add_enabled(
+                    idle && can_read,
+                    egui::Button::new(l.t("Readback…", "回读…")),
+                )
                 .clicked()
             {
                 match self.action_range() {
@@ -210,7 +220,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    idle && has_erase,
+                    idle && can_erase,
                     kit::soft_warning_button(ui, l.t("Erase sectors", "擦除扇区")),
                 )
                 .clicked()
@@ -220,21 +230,36 @@ impl App {
                     Err(error) => self.error = Some(error),
                 }
             }
-            if ui
-                .add_enabled(
-                    idle && has_erase,
-                    kit::soft_danger_button(ui, l.t("Erase chip / bank", "擦除整片或整区")),
-                )
-                .clicked()
+            if !ps
+                && ui
+                    .add_enabled(
+                        idle && has_erase,
+                        kit::soft_danger_button(ui, l.t("Erase chip / bank", "擦除整片或整区")),
+                    )
+                    .clicked()
             {
                 self.request_bank_erase();
             }
         });
+        if ps {
+            ui.weak(if bank.is_some() {
+                l.t("Erase immediately · Align address and length to the detected sector size.",
+                    "点击即擦除，地址和长度须按探测到的扇区大小对齐。")
+            } else {
+                l.t("Flash geometry unconfirmed. 4 KiB is only the minimum alignment. Erase starts after the device checks capacity and alignment.",
+                    "尚未确认 Flash 布局，4 KiB 仅为最小对齐单位。点击擦除后将核对实际容量和扇区对齐，通过后立即擦除。")
+            });
+        }
     }
 
     pub(crate) fn reset_target_action_range(&mut self) {
         use probex_targets::xpi;
 
+        if self.program_mode == ProgrammerMode::Zynq {
+            self.target_actions.address = format!("{:#010X}", probex_devices::zynq::BASE);
+            self.target_actions.length.clear();
+            return;
+        }
         let base = if self.program_mode == ProgrammerMode::Hpm {
             number(&self.hpm_address)
                 .ok()
@@ -328,6 +353,17 @@ impl App {
     }
 
     pub(crate) fn identify_key(&self) -> egui::Id {
+        if self.program_mode == ProgrammerMode::Zynq {
+            return egui::Id::new((
+                self.selected.as_str(),
+                self.probe_selection_revision,
+                self.async_ops.generation(),
+                self.hardware.is_some(),
+                self.program_target.label(),
+                self.zynq.ps_clock,
+                self.zynq.tck,
+            ));
+        }
         egui::Id::new((
             self.selected.as_str(),
             self.async_ops.generation(),
@@ -344,12 +380,18 @@ impl App {
     }
 
     pub(crate) fn finish_identify(&mut self, key: egui::Id, result: Result<String, String>) {
-        if self.identify_key() == key {
-            self.workbench.last_identify = Some((key, result));
-        }
+        self.finish_identify_with_bank(key, result, None);
     }
 
     fn run_target_action(&mut self, action: TargetAction) {
+        if self.program_mode == ProgrammerMode::Zynq {
+            return self.start_zynq(match action {
+                TargetAction::Identify => zynq::Action::Detect,
+                TargetAction::Readback(range, path) => zynq::Action::Read(path, range),
+                TargetAction::Erase(Some(range)) => zynq::Action::Erase(range),
+                TargetAction::Erase(None) | TargetAction::Reset => return,
+            });
+        }
         if self.loader_pending
             && matches!(&action, TargetAction::Readback(..) | TargetAction::Erase(_))
         {
@@ -600,11 +642,7 @@ fn stage_readback(
     use std::io::{BufWriter, Write as _};
 
     work.cancel.check()?;
-    let folder = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let file = tempfile::NamedTempFile::new_in(folder).map_err(format_error)?;
+    let file = readback_file(path)?;
     let mut writer = BufWriter::new(file);
     let mut done = 0usize;
     work.report(programmer::Progress::Stage("Readback", 0, length as usize));
@@ -632,8 +670,16 @@ fn stage_readback(
         .map_err(|err| format_error(err.into_error()))
 }
 
+pub(super) fn readback_file(path: &Path) -> Result<tempfile::NamedTempFile, String> {
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    tempfile::NamedTempFile::new_in(folder).map_err(format_error)
+}
+
 // Publish only after the loader, hooks and target session have all finished.
-fn save_readback(
+pub(super) fn save_readback(
     file: tempfile::NamedTempFile,
     path: &Path,
     work: &Work<'_>,

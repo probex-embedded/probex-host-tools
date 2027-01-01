@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name: Zynq-7000 QSPI NOR Flashloader
+on:
+  pull_request:
+    paths:
+      - 'flashloader/zynq7000/**'
+      - '.github/workflows/zynq7000.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test bundled and rebuilt loaders
+        working-directory: flashloader/zynq7000
+        run: |
+          python build.py --verify-source
+          python -m pip install unicorn==2.1.4
+          python test_loader.py
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi
+          python build.py
+          python test_loader.py

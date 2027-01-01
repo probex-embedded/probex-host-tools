@@ -3,6 +3,85 @@
 use super::*;
 
 #[test]
+fn zynq_project_keeps_ps_clock_separate_from_tck() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::e2e_tests::mock_app(&ctx);
+    let target = serde_json::from_value(serde_json::json!({
+        "vendor":"AMD / Xilinx", "label":"XC7Z020", "board":false, "arm":true
+    }))
+    .unwrap();
+    app.sync_target_selection(Some(target)).unwrap();
+    app.zynq.ps_clock = probex_devices::zynq::PsClock::Mhz33;
+    app.zynq.tck = 2_000_000;
+    app.zynq.address = "0xFC000800".into();
+    app.zynq.image = "app.bin".into();
+    let project = app.project_snapshot().unwrap();
+    assert_eq!(project.programmer.link, Some(Link::ArmJtag));
+    let saved = serde_json::to_string(&project).unwrap();
+    app.set_target_action_range(0xfc30_0000, 0x100000);
+    app.zynq.image = "old-project.bin".into();
+    app.zynq.ps_clock = probex_devices::zynq::PsClock::Mhz50;
+    app.pending = false;
+    app.transfer = Some(Transfer {
+        running: false,
+        outcome: Some(Ok(())),
+        ..Default::default()
+    });
+    assert!(app.apply_project(project, vec![]).is_err());
+    assert_eq!(app.current_program_image(), "old-project.bin");
+    app.transfer = None;
+    app.apply_project(serde_json::from_str(&saved).unwrap(), vec![])
+        .unwrap();
+    assert!(app.current_action_range().is_none());
+    assert_eq!(app.zynq.ps_clock, probex_devices::zynq::PsClock::Mhz33);
+    assert_eq!(app.zynq.tck, 2_000_000);
+    assert_eq!(app.zynq.address, "0xFC000800");
+    assert_eq!(app.current_program_image(), "app.bin");
+    app.zynq.address.clear();
+    let project = app.project_snapshot().unwrap();
+    app.zynq.address = "0xFC000000".into();
+    app.apply_project(project, vec![]).unwrap();
+    assert!(app.zynq.address.is_empty());
+}
+
+#[test]
+fn zynq_project_ignores_debug_files_on_import_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.probex-project.json");
+    std::fs::write(dir.path().join("image.hex"), b"fixture").unwrap();
+    let json = serde_json::json!({
+        "schema_version": 1,
+        "target": {"vendor":"AMD / Xilinx", "label":"XC7Z010", "board":false,"arm":true},
+        "programmer": {"image":"image.hex", "script":"unused.hpscript", "ps_clock":"Mhz50"},
+        "gdb": {"script":"unused.gdb", "svd":"unused.svd"},
+        "rtt": {"elf":"unused-rtt.elf"},
+        "direct_watch": {"elf":"unused-watch.elf"}
+    });
+    std::fs::write(&file, json.to_string()).unwrap();
+    let (project, missing) = Project::read(&file).unwrap();
+    assert!(missing.is_empty());
+    assert!(project.programmer.image.is_some() && project.programmer.script.is_none());
+    assert!(project.gdb.svd.is_none() && project.gdb.script.is_none());
+    assert!(project.rtt.elf.is_none() && project.direct_watch.elf.is_none());
+    let ctx = egui::Context::default();
+    let mut app = crate::app::e2e_tests::mock_app(&ctx);
+    app.pending = false;
+    app.apply_project(project, missing).unwrap();
+    assert!(!app.async_ops.in_flight(Operation::WatchSymbols));
+    assert!(!app.async_ops.in_flight(Operation::InspectorSvd));
+    app.svd = "other.svd".into();
+    app.gdb_script = "other.gdb".into();
+    app.cortex.script_path = "other.hpscript".into();
+    let snapshot = app.project_snapshot().unwrap();
+    assert!(snapshot.gdb.svd.is_none() && snapshot.gdb.script.is_none());
+    assert!(snapshot.programmer.script.is_none());
+    assert_eq!(
+        snapshot.programmer.ps_clock,
+        Some(probex_devices::zynq::PsClock::Mhz50)
+    );
+}
+
+#[test]
 fn nested_project_paths_use_forward_slashes() {
     let root = tempfile::tempdir().unwrap();
     let from = root.path().join("project");

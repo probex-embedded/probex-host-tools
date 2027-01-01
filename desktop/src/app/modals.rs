@@ -91,6 +91,7 @@ impl App {
                 |ui, result, kind, should_close| {
                     if result.is_ok()
                         && kind == TransferKind::Programmer
+                        && !self.program_mode.programming_only()
                         && !inline_gdb
                         && page == Page::Programmer
                     {

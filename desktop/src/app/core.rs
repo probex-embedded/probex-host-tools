@@ -134,6 +134,7 @@ impl App {
             loader_pending: false,
             program_mode: ProgrammerMode::Hpm,
             program_target,
+            zynq: Default::default(),
             hpm_board: String::new(),
             hpm_hart: 0,
             hpm_clock: 1_000_000,
@@ -336,6 +337,10 @@ impl App {
             }
         }
         self.hardware = self.hardware_cache.remove(&self.selected);
+        if self.program_mode == ProgrammerMode::Zynq {
+            self.workbench.clear_target_results();
+            self.reset_target_action_range();
+        }
         self.probe_selection_revision = self.probe_selection_revision.wrapping_add(1);
         self.inspector.clear_readings();
         self.file_watch.disarm();
@@ -620,6 +625,18 @@ impl App {
     }
 
     fn apply_progress(&mut self, task: Option<u64>, progress: programmer::Progress) {
+        // Attach may already be queued when the user cancels. Invalidate the
+        // previous device snapshot even when suppressing further UI progress.
+        if matches!(progress, programmer::Progress::Stage("Attach", ..))
+            && self.program_mode == ProgrammerMode::Zynq
+            && task.is_some()
+            && self
+                .transfer
+                .as_ref()
+                .is_some_and(|job| job.task_id == task && job.running)
+        {
+            self.workbench.last_identify = None;
+        }
         if task.is_some_and(|id| self.mission.tasks.cancel_requested(id)) {
             return;
         }

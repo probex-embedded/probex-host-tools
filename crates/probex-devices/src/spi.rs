@@ -94,6 +94,14 @@ impl FlashChip {
         self.vendor == "Winbond" && self.model == "W25Q128JV" && self.id == Some([0xef, 0x40, 0x18])
     }
 
+    #[cfg(feature = "bundled-assets")]
+    pub(crate) fn legacy_erase_3b(&self) -> Option<sfdp::EraseType> {
+        (!self.requires_sfdp && !self.four_byte && !self.dedicated_4b).then_some(sfdp::EraseType {
+            size: self.sector,
+            opcode: self.erase,
+        })
+    }
+
     fn address(&self, op: u8, value: u32) -> Vec<u8> {
         let bytes = value.to_be_bytes();
         let mut command = vec![op];

@@ -82,10 +82,15 @@ impl Picker {
             (0, false)
         };
         let mut recent_choice = None;
-        if !recent.is_empty() {
+        let mut recent = recent
+            .iter()
+            .filter(|s| programming || !s.programming_only())
+            .take(5)
+            .peekable();
+        if recent.peek().is_some() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(l.t("Recent", "最近目标"));
-                for selection in recent.iter().take(5) {
+                for selection in recent {
                     if ui.small_button(selection.label()).clicked() {
                         recent_choice = Some(selection);
                     }
@@ -111,11 +116,18 @@ impl Picker {
         if std::mem::take(&mut self.focus_search) {
             input.request_focus();
         }
-        let old_scope = (self.arm, self.board);
+        let old_scope = (self.architecture, self.board);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.arm, None, l.t("All architectures", "全部架构"));
-            ui.selectable_value(&mut self.arm, Some(false), "RISC-V");
-            ui.selectable_value(&mut self.arm, Some(true), "Cortex-M");
+            ui.selectable_value(
+                &mut self.architecture,
+                None,
+                l.t("All architectures", "全部架构"),
+            );
+            ui.selectable_value(&mut self.architecture, Some("RISC-V"), "RISC-V");
+            ui.selectable_value(&mut self.architecture, Some("Cortex-M"), "Cortex-M");
+            if programming {
+                ui.selectable_value(&mut self.architecture, Some("Cortex-A"), "Cortex-A");
+            }
             ui.separator();
             ui.selectable_value(&mut self.board, None, l.t("All targets", "全部目标"));
             ui.selectable_value(&mut self.board, Some(false), "MCU / SoC");
@@ -125,13 +137,14 @@ impl Picker {
                 l.t("Development board", "开发板"),
             );
         });
-        if old_scope != (self.arm, self.board) {
+        if old_scope != (self.architecture, self.board) {
             self.vendor = None;
             self.series = None;
         }
         let scope = || {
             self.entries.iter().filter(|entry| {
-                self.arm.is_none_or(|arm| entry.arm == arm)
+                self.architecture
+                    .is_none_or(|arch| entry.architecture() == arch)
                     && self.board.is_none_or(|board| entry.board == board)
             })
         };
@@ -175,7 +188,8 @@ impl Picker {
             .iter()
             .enumerate()
             .filter(|(_, e)| {
-                self.arm.is_none_or(|arm| e.arm == arm)
+                self.architecture
+                    .is_none_or(|arch| e.architecture() == arch)
                     && self.board.is_none_or(|board| e.board == board)
                     && self.vendor.as_ref().is_none_or(|v| e.manufacturer() == v)
                     && self.series.as_ref().is_none_or(|s| e.series == *s)
@@ -209,7 +223,7 @@ impl Picker {
                 .id_salt((
                     "target-matches",
                     &query,
-                    self.arm,
+                    self.architecture,
                     self.board,
                     &self.vendor,
                     &self.series,
@@ -316,11 +330,7 @@ impl Picker {
                                     );
                                 });
                             });
-                        ui.label(
-                            egui::RichText::new(if entry.arm { "Cortex-M" } else { "RISC-V" })
-                                .small()
-                                .weak(),
-                        );
+                        ui.label(egui::RichText::new(entry.architecture()).small().weak());
                     });
                     if response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)

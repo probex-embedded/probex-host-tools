@@ -32,8 +32,16 @@ impl Jtag {
         debugger: &ProbeInfo,
         ceiling: u32,
     ) -> Result<Self, String> {
+        Self::open_selector(runtime, &probe_selector(debugger), ceiling)
+    }
+
+    pub(super) fn open_selector(
+        runtime: &RuntimeClient,
+        selector: &str,
+        ceiling: u32,
+    ) -> Result<Self, String> {
         let mut session = runtime
-            .open_jtag_port(&probe_selector(debugger))
+            .open_jtag_port(selector)
             .map_err(|e| e.to_string())?;
         let (raw, mut rates) = session.capabilities().map_err(|e| e.to_string())?;
         rates.retain(|&rate| rate > 0 && rate <= ceiling);
@@ -77,6 +85,25 @@ impl Jtag {
 
     pub(super) fn hz(&self) -> u32 {
         self.hz
+    }
+
+    pub(super) fn scan_idcodes(&mut self, count: usize) -> Result<(Vec<u32>, bool), String> {
+        // Reset, Idle, Select-DR, Capture-DR, Shift-DR. Feed ones to detect extra TAPs.
+        self.shift(9, &[0x5f, 0], &[0, 0])?;
+        let bytes = (count + 1) * 4;
+        let captured = self.shift((bytes * 8) as u32, &vec![0; bytes], &vec![255; bytes])?;
+        self.shift(5, &[31], &[0])?;
+        if captured.len() != bytes {
+            return Err("Incomplete JTAG chain reply".into());
+        }
+        let (codes, trailing) = captured.split_at(bytes - 4);
+        // Shift-DR returns the TDO end first. Number devices from TDI.
+        let ids = codes
+            .chunks_exact(4)
+            .rev()
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .collect();
+        Ok((ids, trailing != [255; 4]))
     }
 
     pub(super) fn check_voltage_limits(

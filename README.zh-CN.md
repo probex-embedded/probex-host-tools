@@ -91,7 +91,7 @@ probex-cli --probe tcp://192.168.11.30:7799 probe-info
 
 - **探针**包括 ProbeX Ethernet（HPM5E00EVK，`profile_id = 7`）、ProbeX PLUS、板载 ProbeX OB，以及共用 ProbeX Lite USB 产品名的 HSLink Pro v1.2.1（`3`）和 akaLink Lite（`6`）。
 - **芯片与板卡覆盖**：
-  - **MCU / SoC**：HPMicro、STM32、NXP（i.MX RT / MCX / LPC / Kinetis）、Renesas RA、GD32 / GD32VF、WCH CH32（支持 `wch-sdi` / `wch-rvswd`，见 [WCH 内核分类](docs/WCH-cores.zh-CN.md)）、Nordic nRF、Infineon PSoC 6、ArteryTek、NSING、XHSC 等，并支持导入外部 CMSIS-Pack / `.flm` / J-Link XML。
+  - **MCU / SoC**：HPMicro、STM32、NXP（i.MX RT / MCX / LPC / Kinetis）、Renesas RA、GD32 / GD32VF、WCH CH32（支持 `wch-sdi` / `wch-rvswd`，见 [WCH 内核分类](docs/WCH-cores.zh-CN.md)）、Nordic nRF、Infineon PSoC 6、[Zynq-7000](flashloader/zynq7000/README.md)（仅支持在 Desktop 中烧录 PS QSPI）、ArteryTek、NSING、XHSC 等，并支持导入外部 CMSIS-Pack / `.flm` / J-Link XML。
   - **外部存储与可编程逻辑**：通用 SPI NOR Flash（JEDEC / SFDP），以及 AMD/Xilinx、Gowin、Lattice、Efinix、Anlogic、Intel/Altera、GateMate、ForgeFPGA 等 FPGA 开发板。
 - **[芯片、Flash 算法与软断点](docs/flash-support.zh-CN.md)**：内置 7,193 条可加载算法的器件或处理器记录、8,086 条 Bank 绑定，支持按地址规划多区域烧录。GDB Flash 软断点默认关闭。
 - **HPM XPI NOR Flashloader（[`flashloader/`](flashloader/)）**：

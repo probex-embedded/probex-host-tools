@@ -264,15 +264,18 @@ impl App {
             .map(|(catalog, _, _)| catalog)
             .or(self.cortex.catalog.as_deref());
         let selected = self.program_target.target();
+        if matches!(selected, Some(Target::Zynq(_))) {
+            return; // PS QSPI has no debug session context.
+        }
         let device = selected.and_then(|target| match target {
             Target::Catalog { device, .. } => {
                 catalog.and_then(|catalog| catalog.devices.get(*device))
             }
-            Target::Board(_) => None,
+            Target::Board(_) | Target::Zynq(_) => None,
         });
         let board = selected.and_then(|target| match target {
             Target::Board(name) => Some(name.clone()),
-            Target::Catalog { .. } => None,
+            Target::Catalog { .. } | Target::Zynq(_) => None,
         });
         let chip = device.map(|device| device.name.clone());
         let core = match device {
@@ -294,7 +297,7 @@ impl App {
                     let size = bank.size?;
                     probex_proto::AddressRange::new(u64::from(bank.start), u64::from(size))
                 }
-                Target::Board(_) => None,
+                Target::Board(_) | Target::Zynq(_) => None,
             })
             .into_iter()
             .collect::<Vec<_>>();

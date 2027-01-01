@@ -66,7 +66,7 @@ impl App {
                     .workbench
                     .last_identify
                     .as_ref()
-                    .is_some_and(|(key, _)| *key != self.identify_key())
+                    .is_some_and(|id| id.key != self.identify_key())
                 {
                     self.workbench.last_identify = None;
                 }
@@ -77,8 +77,8 @@ impl App {
                     ui.add_space(4.);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.;
-                        if let Some((_, result)) = &self.workbench.last_identify {
-                            match result {
+                        if let Some(id) = &self.workbench.last_identify {
+                            match &id.result {
                                 Ok(id) => {
                                     kit::badge(ui, "ID", colors.success);
                                     ui.add(
@@ -90,11 +90,12 @@ impl App {
                                     );
                                 }
                                 Err(reason) => {
-                                    kit::badge(
-                                        ui,
-                                        l.t("Read ID failed", "读取 ID 失败"),
-                                        colors.danger,
-                                    );
+                                    let failed = if self.program_mode == ProgrammerMode::Zynq {
+                                        l.t("Detect failed", "探测失败")
+                                    } else {
+                                        l.t("Read ID failed", "读取 ID 失败")
+                                    };
+                                    kit::badge(ui, failed, colors.danger);
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(reason)
@@ -151,6 +152,17 @@ impl App {
             .selection()
             .map(|sel| sel.label().to_owned())
             .unwrap_or_default();
+        if self.program_mode == ProgrammerMode::Zynq {
+            let tck = self
+                .zynq_connection()
+                .map(|c| clock_label(c.tck))
+                .unwrap_or_else(|| "—".into());
+            return (
+                target_label,
+                "Cortex-A9 · PS QSPI".into(),
+                format!("JTAG · {tck}"),
+            );
+        }
         if self.program_mode == ProgrammerMode::Hpm {
             let link = Link::Riscv(TransportType::Jtag4Wire);
             let clocks = self

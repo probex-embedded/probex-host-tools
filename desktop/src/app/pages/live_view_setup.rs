@@ -134,6 +134,15 @@ impl App {
     pub(crate) fn direct_watch_ui(&mut self, ui: &mut egui::Ui) {
         let l = self.prefs.language;
         let running = self.direct_watch.task.is_some();
+        if !running && self.program_mode.programming_only() {
+            kit::card(ui, l.t("Direct Watch", "本地实时采样"), |ui| {
+                ui.weak(l.t(
+                    "Zynq supports PS QSPI programming only.",
+                    "Zynq 目前仅支持 PS QSPI 烧录。",
+                ));
+            });
+            return;
+        }
         let loading = self.async_ops.in_flight(Operation::WatchSymbols);
         let mut load_elf = None;
         let mut symbol = None;

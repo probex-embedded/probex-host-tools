@@ -285,6 +285,13 @@ fn chooses_qualified_target_interfaces_and_reported_clocks() {
         ]
     );
     assert_eq!(
+        links_for_board(&boards, "ch32h417qeu6"),
+        [
+            Link::Riscv(TransportType::WchSdi),
+            Link::Riscv(TransportType::WchRvswd)
+        ]
+    );
+    assert_eq!(
         links_for_device(&Catalog::psoc6().devices[0]),
         [Link::ArmSwd, Link::ArmJtag]
     );

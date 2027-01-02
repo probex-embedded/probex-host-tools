@@ -24,4 +24,4 @@ V3V 在图中标为向量扩展，V5F + V3F 为双核。CH32V407 与 CH32V467 �
 
 [共享分类表](https://github.com/probex-embedded/probex-backend/blob/main/crates/probex-targets/wch-cores.tsv)按系列精确匹配内置器件。图中未列出的 CH32V004、CH32X033、CH32X034 保留原目录标签。未收录的订货号不会自动添加下载算法或调试配置。
 
-本次实测的 CH32X315 支持执行断点，数据观察点未命中。CH32V407 的执行断点与数据观察点均通过验证。实际行为仍按芯片 ID、marchid、mimpid 及探测结果决定。
+本次实测的 CH32X315 支持执行断点，数据观察点未命中。CH32V407 与 CH32H417QEU6 双核（hart 0 QingKe V3F，`marchid 0xdc68d866`、`mimpid 0xdc688002`；hart 1 QingKe V5F，`marchid 0xdc68d8ae`、`mimpid 0xdc688001`）的执行断点与数据观察点均通过验证。CH32H417 上电默认处于 25 MHz HSI 参考时钟的单线 SDI 模式（`CPBR 0x11678401` / `0x11678403`），自动 RVSWD 速率限制在 `<= 1 MHz` 以适配 25 MHz HSI 启动，并从共享 SRAM（`0x20100000`）运行 8 KiB 双 Bank Code Flash 烧录算法。实际行为仍按芯片 ID、marchid、mimpid 及探测结果决定。

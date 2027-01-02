@@ -617,6 +617,28 @@ mod tests {
     }
 
     #[test]
+    fn ch32h417_uses_8kib_sectors_and_maps_boot_alias() {
+        let profile = probex_runtime::RiscvCodeFlash::for_part("CH32H417QEU6").unwrap();
+        let mut stage = Staging::new();
+        stage.erase(0x0000_0000, 8192);
+        stage.write(0x0000_0000, b"v3f");
+        assert_eq!(
+            stage.take().code_flash_runs(profile).unwrap(),
+            [(0x0800_0000, {
+                let mut sector = vec![0xff; 8192];
+                sector[..3].copy_from_slice(b"v3f");
+                sector
+            })]
+        );
+        // 4 KiB erase is rejected for CH32H417's 8 KiB dual-bank sectors.
+        stage.erase(0x0800_0000, 4096);
+        assert!(stage.take().code_flash_runs(profile).is_err());
+        // Range past 960 KiB (0x080f_0000) is rejected.
+        stage.write(0x080e_ffff, b"ab");
+        assert!(stage.take().code_flash_runs(profile).is_err());
+    }
+
+    #[test]
     fn gd32vw553_rejects_invalid_or_conflicting_flash_packets_before_programming() {
         let profile = probex_runtime::RiscvCodeFlash::for_part("GD32VW553KIQ6").unwrap();
         let mut stage = Staging::new();
